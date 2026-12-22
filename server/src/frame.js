@@ -88,6 +88,32 @@ function matches(patterns, args) {
   return patterns.some(row => row.length === args.length && row.every((r,i) =>
     typeof r === "string" ? r === args[i] : typeof r === "function" ? r(args[i]) : r.test(args[i])));
 }
+
+/**
+ * 请求子操作与应答形状关联检查（08 交接 §1）。
+ * decode 只校验单帧形状，这里补上「这个请求应该得到哪种结果」。
+ */
+export function replyMatchesRequest(cmd, reqArgs, replyArgs) {
+  if (!Array.isArray(reqArgs) || !Array.isArray(replyArgs)) return false;
+  if (cmd === "USER") {
+    const sub = reqArgs[0];
+    if (sub === "ADD" || sub === "DEL") return replyArgs.length === 0;
+    if (sub === "LIST") return replyArgs.length === 1 && num(99)(replyArgs[0]);
+    return replyArgs.length === 1 && /^[\p{L}\p{N} _.-]{1,24}$/u.test(replyArgs[0]);
+  }
+  if (cmd === "TEMPPW") {
+    const sub = reqArgs[0];
+    if (sub === "ADD" || sub === "DEL" || sub === "CLR") return replyArgs.length === 0;
+    if (sub === "LIST") return replyArgs.length === 1 && num(32)(replyArgs[0]);
+    return replyArgs.length === 4 && ref.test(replyArgs[0]);
+  }
+  if (cmd === "MODE") {
+    return reqArgs.length === 1
+      ? replyArgs.length === 1 && flag.test(replyArgs[0])
+      : replyArgs.length === 0;
+  }
+  return true;
+}
 function valid([v, seq, kind, cmd, args, ts], length) {
   if (v !== 5 || !Number.isSafeInteger(seq) || seq < 1 || typeof cmd !== "string" ||
       !Array.isArray(args) || !args.every(s => typeof s === "string")) return false;
