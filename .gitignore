@@ -1,0 +1,39 @@
+# ── 本机资料与 WSL（不进库）────────────────────────────
+资料/
+Ubuntu_2404.0.5.0_x64/
+_scratch/
+
+# ── PlatformIO / GCC ──────────────────────────────────
+.pio/
+firmware/build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.a
+
+# ── Keil（若用 CubeMX 导出 Keil 工程）─────────────────
+*.uvguix.*
+*.uvoptx
+*.uvprojx.bak
+Objects/
+Listings/
+
+# ── Node ──────────────────────────────────────────────
+node_modules/
+server/data/
+npm-debug.log*
+
+# ── 本地私有配置（密码、WiFi、服务器地址）─────────────
+*.local.h
+.env
+.env.*
+!.env.example
+
+# ── 系统垃圾 ──────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*
