@@ -1,0 +1,199 @@
+// 数据持久化：data/*.json（01 §7.1、02 §3.3）。
+// 写文件一律「临时文件 + rename」，避免进程被杀时留下半截 JSON。
+// 所有文件都是服务器侧数据，不进 git（.gitignore 已排除 server/data/）。
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import { log } from "./log.js";
+
+/**
+ * @param {string} filePath
+ * @param {any} fallback 文件不存在时返回的初始值
+ */
+async function readJson(filePath, fallback) {
+  try {
+    const text = await fs.readFile(filePath, "utf8");
+    if (!text.trim()) return structuredClone(fallback);
+    return JSON.parse(text);
+  } catch (err) {
+    if (err.code === "ENOENT") return structuredClone(fallback);
+    log.error("STORE", `读取 ${path.basename(filePath)} 失败（按空数据启动）：${err.message}`);
+    // 备份坏文件，免得下次写入把它覆盖掉、无从追查
+    try {
+      await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`);
+    } catch {
+      // 备份失败不阻塞启动
+    }
+    return structuredClone(fallback);
+  }
+}
+
+/** 原子写：先写 .tmp 再 rename。 */
+async function writeJsonAtomic(filePath, data) {
+  const tmp = `${filePath}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
+  await fs.rename(tmp, filePath);
+}
+
+/**
+ * 数据仓库。内存里是唯一活对象，落盘由 save() 触发（节流 + 关键路径立即落盘）。
+ */
+export class Store {
+  /**
+   * @param {string} dataDir
+   * @param {{maxRecords:number}} cfg
+   */
+  constructor(dataDir, cfg) {
+    this.dir = dataDir;
+    this.maxRecords = cfg.maxRecords;
+
+    this.files = {
+      records: path.join(dataDir, "records.json"),
+      users: path.join(dataDir, "users.json"),
+      attendance: path.join(dataDir, "attendance.json"),
+      labels: path.join(dataDir, "labels.json"),
+    };
+
+    /** 开锁记录（环形，新的在后）。 */
+    this.records = [];
+    /** 用户表：{ id, name, createdAt }[]。 */
+    this.users = [];
+    /** 考勤：{ [date]: { [userId]: { in, out } } }，由服务端按自然日计算。 */
+    this.attendance = {};
+    /** 备注名：{ cards: {"1A2B3C4D": "门禁卡"}, fps: {"3": "右手食指"} }。 */
+    this.labels = { cards: {}, fps: {} };
+
+    this._timers = new Map();
+  }
+
+  async init() {
+    await fs.mkdir(this.dir, { recursive: true });
+    const [records, users, attendance, labels] = await Promise.all([
+      readJson(this.files.records, []),
+      readJson(this.files.users, []),
+      readJson(this.files.attendance, {}),
+      readJson(this.files.labels, { cards: {}, fps: {} }),
+    ]);
+    this.records = Array.isArray(records) ? records : [];
+    this.users = Array.isArray(users) ? users : [];
+    this.attendance = attendance && typeof attendance === "object" ? attendance : {};
+    this.labels = {
+      cards: labels?.cards ?? {},
+      fps: labels?.fps ?? {},
+      ...(labels?.users ? { users: labels.users } : {}),
+    };
+    log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个`);
+    return this;
+  }
+
+  /** 每个文件串行写，写入期间收到的新事件合并到下一次快照。 */
+  save(name) {
+    const file = this.files[name];
+    if (!file) throw new Error(`unknown store file: ${name}`);
+    const pending = this._timers.get(name);
+    if (pending) {
+      pending.dirty = true;
+      return pending.promise;
+    }
+    const job = {dirty:false};
+    this._timers.set(name,job);
+    job.promise = (async () => {
+      try {
+        do {
+          job.dirty = false;
+          await writeJsonAtomic(file,this[name]);
+        } while (job.dirty);
+      } catch (err) {
+        log.error("STORE", `写入 ${name}.json 失败：${err.message}`);
+      } finally {
+        this._timers.delete(name);
+      }
+    })();
+    return job.promise;
+  }
+
+  async flush() {
+    await Promise.all(Object.keys(this.files).map(name => this.save(name)));
+  }
+
+  // ── 记录 ────────────────────────────────────────────────
+
+  /**
+   * 追加一条开锁记录。按设备和事件号去重。
+   * @param {{ts:number, kind:string, method?:string, id?:string, user?:string, result:string, source?:string}} rec
+   * @returns {boolean} true = 新增，false = 重复被丢弃
+   */
+  addRecord(rec) {
+    if (rec.eventId && this.records.some(r => r.deviceId === rec.deviceId && r.eventId === rec.eventId)) {
+      return false;
+    }
+    this.records.push(rec);
+    if (this.records.length > this.maxRecords) {
+      this.records.splice(0, this.records.length - this.maxRecords);
+    }
+    this.save("records");
+    return true;
+  }
+
+  /** 按筛选条件取记录（新的在前）。 */
+  queryRecords({ method, result, from, to, user, limit = 500 } = {}) {
+    const out = [];
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      const r = this.records[i];
+      if (method && r.method !== method) continue;
+      if (result && r.result !== result) continue;
+      if (user && String(r.user ?? "--") !== String(user)) continue;
+      if (from && r.ts < from) continue;
+      if (to && r.ts > to) continue;
+      out.push(r);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /** 最近一条成功开锁记录。 */
+  lastUnlock() {
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      if (this.records[i].kind === "UNLOCK" && this.records[i].result === "ok") return this.records[i];
+    }
+    return null;
+  }
+
+  /** 某天某用户的打卡统计；打卡 = 每次认证成功的记录（01 §3.1 F15）。 */
+  markAttendance(dateKey, userId, ts) {
+    if (!userId || userId === "--") return;
+    const day = (this.attendance[dateKey] ??= {});
+    const entry = (day[userId] ??= { in: null, out: null });
+    if (!entry.in || ts < entry.in) entry.in = ts;
+    if (!entry.out || ts > entry.out) entry.out = ts;
+    this.save("attendance");
+  }
+
+  // ── 用户 ────────────────────────────────────────────────
+
+  findUser(id) {
+    return this.users.find((u) => String(u.id) === String(id)) ?? null;
+  }
+
+  upsertUser(id, name) {
+    const existing = this.findUser(id);
+    if (existing) {
+      existing.name = name;
+      this.save("users", { immediate: true });
+      return existing;
+    }
+    const user = { id: Number(id), name, createdAt: Date.now() };
+    this.users.push(user);
+    this.users.sort((a, b) => a.id - b.id);
+    this.save("users", { immediate: true });
+    return user;
+  }
+
+  removeUser(id) {
+    const idx = this.users.findIndex((u) => String(u.id) === String(id));
+    if (idx < 0) return false;
+    this.users.splice(idx, 1);
+    this.save("users", { immediate: true });
+    return true;
+  }
+}

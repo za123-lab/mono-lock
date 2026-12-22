@@ -1,0 +1,502 @@
+// --mock 虚拟门锁（01 §7.1：不带板子也能演示网页）。
+//
+// 按协议 v5 原生接入：自己开 TCP 客户端连回 127.0.0.1:4001，
+// 用 RFC 7464 记录（0x1E + JSON 数组 + 0x0A）收发。
+// 走的是和真板子完全相同的服务端代码路径，因此能真正验证协议实现。
+//
+// 与真机的差别只在：不启用 TLS、身份是 mock-01、初始数据是演示数据。
+
+import net from "node:net";
+import { LineSplitter, decode, encode } from "./frame.js";
+import { log } from "./log.js";
+
+/** 设备身份：必须与服务端配置的 deviceId 一致，否则握手会被断开。 */
+const DEVICE_ID = "mock-01";
+const FW = "1.0.0-mock";
+
+/** 协议 §3 容量上限（项目预算，非实测）。 */
+const MAX_CARDS = 256;
+const MAX_TEMPS = 32;
+
+/** 设备侧持久状态（内存）。 */
+class MockState {
+  constructor() {
+    this.userPin = "123456";
+    this.adminPin = "888888";
+    /** @type {{uid:string,user:string|null}[]} 按当前列表顺序，index 即协议里的 index */
+    this.cards = [
+      { uid: "1A2B3C4D", user: "1" },
+      { uid: "5E6F7A8B", user: "2" },
+    ];
+    /** @type {{page:string,user:string|null}[]} 指纹模板，page 是模块内真实 pageID */
+    this.fps = [{ page: "3", user: "1" }];
+    /** @type {Map<string,{name:string}>} 用户表 1~99 */
+    this.users = new Map([
+      ["1", { name: "张三" }],
+      ["2", { name: "李四" }],
+    ]);
+    /** @type {Map<string,{pin:string,expire:number,maxUses:number,left:number,created:number}>} ref → 临时项 */
+    this.temps = new Map();
+
+    this.state = 0; // S_IDLE
+    this.authed = false;
+    this.authedAt = 0;
+    this.adminFails = 0;
+    this.adminLockUntil = 0;
+    this.peek = true;
+    this.synced = true; // mock 视为已对时
+    this.lockoutUntil = 0;
+
+    /** 录入进行中：{kind:"card"|"fp", user?:string} */
+    this.pending = null;
+    /** 请求号 → 原应答，用于同号去重（协议 §6.1） */
+    this.replyCache = new Map();
+    /** 事件 id：严格递增、允许跳号、掉电不复用 */
+    this.eventId = 0;
+  }
+}
+
+export class MockDevice {
+  /** @param {{tcpPort:number}} cfg */
+  constructor(cfg) {
+    this.cfg = cfg;
+    this.st = new MockState();
+    this.socket = null;
+    this.splitter = new LineSplitter();
+    /** 服务端请求号 → 上次应答（同号不同内容回 CONFLICT） */
+    this.timers = new Set();
+    this.scriptTimer = null;
+  }
+
+  async start() {
+    await this._connect();
+    this._startScripted();
+    return this;
+  }
+
+  stop() {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    clearInterval(this.scriptTimer);
+    this.socket?.destroy();
+  }
+
+  _later(fn, ms) {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      fn();
+    }, ms);
+    this.timers.add(t);
+  }
+
+  _connect() {
+    return new Promise((resolve) => {
+      const sock = net.createConnection({ port: this.cfg.tcpPort, host: "127.0.0.1" });
+      this.socket = sock;
+      this.splitter.reset();
+
+      sock.on("connect", () => {
+        log.info("MOCK", "虚拟门锁已连上服务端，发送 HELLO");
+        this._send("request", "HELLO", [DEVICE_ID, FW], 1);
+        resolve();
+      });
+      sock.on("data", (chunk) => {
+        const { lines } = this.splitter.push(chunk);
+        for (const line of lines) {
+          const f = decode(line);
+          if (!f) {
+            log.warn("MOCK", `收到非法 v5 记录：${String(line).slice(0, 120)}`);
+            continue;
+          }
+          log.debug("MOCK", `← ${f.kind} ${f.cmd} ${JSON.stringify(f.args)}`);
+          try {
+            this._handle(f);
+          } catch (e) {
+            // 单条请求异常不能打断整条链路，否则演示时表现为“页面全无响应”
+            log.error("MOCK", `处理 ${f.cmd} 异常：${e.stack ?? e.message}`);
+          }
+        }
+      });
+      sock.on("error", (e) => log.warn("MOCK", `连接错误：${e.message}`));
+      sock.on("close", () => {
+        if (this.stopped) return;
+        log.warn("MOCK", "与服务端断开，2 s 后重连");
+        this._later(() => this._connect(), 2000);
+      });
+    });
+  }
+
+  /** 发一条记录。失败（超长）只记日志，不打断演示。 */
+  _send(kind, op, args = [], id = 0, ts) {
+    try {
+      const seq = id || this._nextRequestId();
+      const wire = encode(seq, kind, op, args, ts);
+      const sock = this.socket;
+      if (!sock || sock.destroyed || !sock.writable) {
+        log.warn("MOCK", `socket 不可写，丢弃 ${kind} ${op}`);
+        return 0;
+      }
+      sock.write(wire);
+      log.debug("MOCK", `→ ${kind} ${op} ${JSON.stringify(args)}`);
+      return seq;
+    } catch (e) {
+      log.error("MOCK", `发 ${op} 失败 args=${JSON.stringify(args)}：${e.message}`);
+      return 0;
+    }
+  }
+
+  _nextRequestId() {
+    this._rid = (this._rid ?? 1000) + 1;
+    return this._rid;
+  }
+
+  /** 设备主动事件：id 严格递增，带 UTC 毫秒时间戳。 */
+  _event(op, args) {
+    const id = ++this.st.eventId;
+    this._send("event", op, args, id + 1000, Date.now());
+    log.debug("MOCK", `EVT ${op} ${args.join(" ")}`);
+  }
+
+  _setState(n) {
+    if (this.st.state === n) return;
+    this.st.state = n;
+    this._event("STATE", [String(n)]);
+    if (n === 4) this._later(() => this._setState(0), 5000);
+    if (n === 5) this._later(() => this._setState(0), 2000);
+  }
+
+  _reply(seq, op, args) {
+    // 同号去重：缓存原应答供重发回放
+    const key = `${seq}|${op}`;
+    this.st.replyCache.set(key, args);
+    if (this.st.replyCache.size > 16) {
+      this.st.replyCache.delete(this.st.replyCache.keys().next().value);
+    }
+    this._send("reply", op, args, seq);
+  }
+
+  _error(seq, op, code) {
+    const key = `${seq}|${op}`;
+    this.st.replyCache.set(key, { error: code });
+    this._send("error", op, [String(code)], seq);
+  }
+
+  /** 用户输入 PIN 后的解锁判定（本地键盘流程，演示用）。 */
+  submitLocalPin(pin) {
+    const st = this.st;
+    if (st.state !== 0) return;
+    if (st.lockoutUntil > Date.now()) return;
+    const pwd = String(pin);
+
+    // 精确命中
+    if (pwd === st.userPin) return this._unlock("P");
+    // 防窥混串：16 位以内，连续 6 位命中
+    if (st.peek && pwd.length <= 16 && pwd.length > 6 && pwd.includes(st.userPin)) {
+      return this._unlock("P");
+    }
+    // 临时密码
+    if (/^\d{6}$/.test(pwd)) {
+      for (const [ref, t] of st.temps) {
+        if (t.pin !== pwd) continue;
+        if (t.expire * 1000 <= Date.now()) continue;
+        if (t.maxUses !== 0 && t.left <= 0) continue;
+        if (t.maxUses !== 0) t.left -= 1;
+        st.temps.set(ref, t);
+        return this._unlock("T");
+      }
+    }
+
+    st.adminFails += 1;
+    this._setState(5);
+    this._later(() => this._event("DENY", ["P", "--"]), 100);
+  }
+
+  _unlock(method, extra) {
+    this._setState(4);
+    this._later(() => this._event("UNLOCK", [method, ...(extra ?? [])]), 120);
+  }
+
+  /** 处理服务端发来的 request。 */
+  _handle(f) {
+    const st = this.st;
+
+    if (f.kind === "reply" && f.cmd === "HELLO") {
+      log.info("MOCK", "HELLO 已确认，虚拟门锁就绪");
+      return;
+    }
+    if (f.kind !== "request") return;
+
+    const { seq, cmd, args } = f;
+
+    // 同号同指令 → 回放原结果，不重执行（协议 §6.1）
+    const cached = st.replyCache.get(`${seq}|${cmd}`);
+    if (cached) {
+      if (typeof cached === "object" && cached.error) this._send("error", cmd, [String(cached.error)], seq);
+      else this._send("reply", cmd, cached, seq);
+      log.debug("MOCK", `重复请求 ${seq} ${cmd} → 回放`);
+      return;
+    }
+
+    // 握手前只接受 HELLO
+    if (cmd === "HELLO") {
+      this._reply(seq, "HELLO", [String(Math.floor(Date.now() / 1000))]);
+      return;
+    }
+
+    // 权限门（04 §3）：
+    //   PING/STAT 免授权；
+    //   TIME/SYNC 是服务端内部指令，由已认证服务端发出，不经管理员授权门；
+    //   AUTH 本身就是"取得授权"的指令，绝不能要求已授权（否则永久死锁）；
+    //   其余全部要求已 AUTH。
+    const NO_AUTH_GATE = ["PING", "STAT", "TIME", "SYNC", "AUTH"];
+    const needAuth = !NO_AUTH_GATE.includes(cmd);
+    if (needAuth) {
+      if (st.adminLockUntil > Date.now()) return this._error(seq, cmd, 11);
+      if (!st.authed || Date.now() - st.authedAt > 300_000) {
+        st.authed = false;
+        return this._error(seq, cmd, 8);
+      }
+      // 录入期间只接受 PING/STAT（协议 §3）
+      if (st.state === 6 || st.state === 7) {
+        return this._error(seq, cmd, 1);
+      }
+      st.authedAt = Date.now();
+    }
+
+    switch (cmd) {
+      case "PING":
+        return this._reply(seq, "PING", []);
+
+      case "STAT":
+        return this._reply(seq, "STAT", [String(st.state), String(st.cards.length), String(st.fps.length)]);
+
+      case "AUTH": {
+        if (args[0] === st.adminPin) {
+          st.authed = true;
+          st.authedAt = Date.now();
+          st.adminFails = 0;
+          return this._reply(seq, "AUTH", []);
+        }
+        st.adminFails += 1;
+        if (st.adminFails >= 5) {
+          st.adminLockUntil = Date.now() + 300_000;
+          st.adminFails = 0;
+          return this._error(seq, "AUTH", 11);
+        }
+        return this._error(seq, "AUTH", 8);
+      }
+
+      case "TIME":
+        st.synced = true;
+        return this._reply(seq, "TIME", []);
+
+      case "SYNC": {
+        // 本版无逐事件 ACK；mock 不缓存历史，直接回 0
+        return this._reply(seq, "SYNC", [String(st.eventId)]);
+      }
+
+      case "UNLOCK":
+        if (st.state !== 0) return this._error(seq, "UNLOCK", 1);
+        this._unlock("U");
+        return this._reply(seq, "UNLOCK", []);
+
+      case "SETPW":
+        if (!/^\d{6}$/.test(args[0] ?? "")) return this._error(seq, "SETPW", 7);
+        st.userPin = args[0];
+        return this._reply(seq, "SETPW", []);
+
+      case "SETAPW":
+        if (!/^\d{6}$/.test(args[0] ?? "")) return this._error(seq, "SETAPW", 7);
+        st.adminPin = args[0];
+        // 改密后撤销所有授权（协议 §3）
+        st.authed = false;
+        return this._reply(seq, "SETAPW", []);
+
+      case "CARDS":
+        return this._reply(seq, "CARDS", [String(st.cards.length)]);
+
+      case "CARD": {
+        const i = Number(args[0]);
+        if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARD", 4);
+        return this._reply(seq, "CARD", [st.cards[i].uid]);
+      }
+
+      case "CARDADD": {
+        if (st.state !== 0) return this._error(seq, "CARDADD", 1);
+        if (st.cards.length >= MAX_CARDS) return this._error(seq, "CARDADD", 3);
+        const user = args[0];
+        if (user && !st.users.has(user)) return this._error(seq, "CARDADD", 13);
+        this._setState(6);
+        st.pending = { kind: "card", user };
+        // 3 秒后模拟一次刷卡
+        this._later(() => {
+          st.pending = null;
+          const uid = Array.from({ length: 8 }, () => "0123456789ABCDEF"[Math.floor(Math.random() * 16)]).join("");
+          st.cards.push({ uid, user: user ?? null });
+          this._event("CARDADD", ["OK", uid]);
+          this._setState(0);
+        }, 3000);
+        return this._reply(seq, "CARDADD", ["WAIT"]);
+      }
+
+      case "CARDDEL": {
+        const i = Number(args[0]);
+        if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARDDEL", 4);
+        st.cards.splice(i, 1);
+        return this._reply(seq, "CARDDEL", []);
+      }
+
+      case "CARDCLR":
+        st.cards = [];
+        return this._reply(seq, "CARDCLR", []);
+
+      case "FPCNT":
+        return this._reply(seq, "FPCNT", [String(st.fps.length)]);
+
+      case "FPLIST": {
+        // 真实 pageID 列表（04 §3）：按 page 升序，未绑定用户记 "--"，最多 20 组
+        const list = [...st.fps]
+          .sort((a, b) => Number(a.page) - Number(b.page))
+          .slice(0, 20)
+          .map((f) => `${f.page},${f.user ?? "--"}`);
+        return this._reply(seq, "FPLIST", list);
+      }
+
+      case "FPADD": {
+        if (st.state !== 0) return this._error(seq, "FPADD", 1);
+        this._setState(7);
+        st.pending = { kind: "fp" };
+        this._later(() => {
+          st.pending = null;
+          // 模拟模块分配的 pageID：取未占用的最小可用值
+          const used = new Set(st.fps.map((f) => f.page));
+          let page = 0;
+          while (used.has(String(page))) page++;
+          st.fps.push({ page: String(page), user: null });
+          this._event("FPADD", ["OK", String(page)]);
+          this._setState(0);
+        }, 4000);
+        return this._reply(seq, "FPADD", ["WAIT"]);
+      }
+
+      case "FPDEL": {
+        const page = String(args[0]);
+        const i = st.fps.findIndex((f) => f.page === page);
+        if (i < 0) return this._error(seq, "FPDEL", 5);
+        st.fps.splice(i, 1);
+        return this._reply(seq, "FPDEL", []);
+      }
+
+      case "FPCLR":
+        st.fps = [];
+        return this._reply(seq, "FPCLR", []);
+
+      case "FPBIND": {
+        const [page, user] = args;
+        const fp = st.fps.find((f) => f.page === page);
+        if (!fp) return this._error(seq, "FPBIND", 5);
+        if (!st.users.has(user)) return this._error(seq, "FPBIND", 13);
+        fp.user = user;
+        return this._reply(seq, "FPBIND", []);
+      }
+
+      case "USER": {
+        const sub = args[0];
+        if (sub === "ADD") {
+          const [, id, name] = args;
+          if (!/^[1-9]\d?$/.test(id ?? "")) return this._error(seq, "USER", 13);
+          if (st.users.has(id)) return this._error(seq, "USER", 13);
+          if (st.users.size >= 99) return this._error(seq, "USER", 13);
+          st.users.set(id, { name });
+          return this._reply(seq, "USER", []);
+        }
+        if (sub === "LIST") return this._reply(seq, "USER", [String(st.users.size)]);
+        if (sub === "DEL") {
+          const id = args[1];
+          if (!st.users.has(id)) return this._error(seq, "USER", 13);
+          st.users.delete(id);
+          // 原子解绑：卡与指纹保留、绑定清空（协议 §3）
+          for (const c of st.cards) if (c.user === id) c.user = null;
+          for (const f of st.fps) if (f.user === id) f.user = null;
+          return this._reply(seq, "USER", []);
+        }
+        // USER <id> → 用户名
+        const u = st.users.get(sub);
+        if (!u) return this._error(seq, "USER", 13);
+        return this._reply(seq, "USER", [u.name]);
+      }
+
+      case "MODE": {
+        if (args[0] !== "PEEK") return this._error(seq, "MODE", 7);
+        if (args.length === 1) return this._reply(seq, "MODE", [st.peek ? "1" : "0"]);
+        if (!["0", "1"].includes(args[1])) return this._error(seq, "MODE", 7);
+        st.peek = args[1] === "1";
+        return this._reply(seq, "MODE", []);
+      }
+
+      case "TEMPPW": {
+        const sub = args[0];
+        if (sub === "ADD") {
+          const [, pinVal, expire, maxUses] = args;
+          if (!/^\d{6}$/.test(pinVal ?? "")) return this._error(seq, "TEMPPW", 7);
+          if (!st.synced) return this._error(seq, "TEMPPW", 7);
+          if (Number(expire) * 1000 <= Date.now()) return this._error(seq, "TEMPPW", 7);
+          if (st.temps.size >= MAX_TEMPS) return this._error(seq, "TEMPPW", 12);
+          const ref = "t" + Array.from({ length: 16 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+          st.temps.set(ref, {
+            pin: pinVal,
+            expire: Number(expire),
+            maxUses: Number(maxUses),
+            left: Number(maxUses),
+            created: Date.now(),
+          });
+          return this._reply(seq, "TEMPPW", []);
+        }
+        if (sub === "LIST") return this._reply(seq, "TEMPPW", [String(st.temps.size)]);
+        if (sub === "CLR") {
+          st.temps.clear();
+          return this._reply(seq, "TEMPPW", []);
+        }
+        if (sub === "DEL") {
+          if (!st.temps.delete(args[1])) return this._error(seq, "TEMPPW", 4);
+          return this._reply(seq, "TEMPPW", []);
+        }
+        // TEMPPW <index> → ref,expire,maxUses,left
+        const list = [...st.temps.entries()].sort((a, b) => a[1].created - b[1].created);
+        const item = list[Number(sub)];
+        if (!item) return this._error(seq, "TEMPPW", 4);
+        const [ref, t] = item;
+        return this._reply(seq, "TEMPPW", [ref, String(t.expire), String(t.maxUses), String(t.maxUses === 0 ? 0 : t.left)]);
+      }
+
+      default:
+        return this._error(seq, cmd, 7);
+    }
+  }
+
+  /**
+   * 启动后 30 秒内随机产生几条本地刷卡/失败事件，
+   * 让页面一打开就有内容；之后停止，避免演示时记录乱跳。
+   */
+  _startScripted() {
+    const begin = Date.now();
+    const tick = () => {
+      if (Date.now() - begin > 30_000) {
+        clearInterval(this.scriptTimer);
+        return;
+      }
+      const st = this.st;
+      if (st.state !== 0 || !st.cards.length) return;
+      if (Math.random() < 0.6) {
+        const c = st.cards[Math.floor(Math.random() * st.cards.length)];
+        this._setState(4);
+        this._later(() => this._event("UNLOCK", ["R", c.uid, c.user ?? "--"]), 100);
+      } else {
+        this._setState(5);
+        this._later(() => this._event("DENY", ["P", "--"]), 100);
+      }
+    };
+    this.scriptTimer = setInterval(tick, 6000);
+    this._later(tick, 1500);
+  }
+}

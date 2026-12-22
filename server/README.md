@@ -1,5 +1,37 @@
-# server/ 本地服务端（Node.js 单进程）
+# 本地服务端
 
-职责：TCP :4001 接 ESP8266（协议见 docs/04）、WebSocket/HTTP :8080 接浏览器并托管 web/、data/*.json 落盘。
-启动：`npm ci && npm start`；`npm start -- --mock` 为无板子演示模式。
-规范：见 docs/02 §3.3。
+Node.js ≥ 20，先在本目录运行 `npm ci` 和 `npm run check`。设备端口采用 [v5](../docs/04-通信协议.md)，页面仅在 <http://127.0.0.1:8080> 开放。模拟模式使用本机回环与独立演示数据。旧浏览器会话控制、日志与模拟业务缺口详见 [交接表](../docs/08-v5实施交接与验收.md)，目前只限测试。
+
+## 真机模式的配置
+
+| 环境变量 | 内容 |
+|---|---|
+| LOCK_CA | 用来验证设备证书的 CA PEM 文件路径 |
+| LOCK_CERT | 服务端证书链 PEM 文件路径 |
+| LOCK_KEY | 服务端私钥 PEM 文件路径，仅运行账户可读 |
+| LOCK_ID | 预登记设备 ID，必须与 HELLO 首参一致 |
+| LOCK_SHA256 | 设备叶证书 SHA-256 指纹，32 组两位十六进制以冒号分隔 |
+
+缺少配置时拒绝启动真机监听。禁止提交证书私钥或把演示口令用于真机。测试通过情况见 08 §4。
+
+## 启动参数
+
+```bash
+node index.js                                    # 需先配置以下五个 LOCK_* 环境变量
+node index.js --mock --data ./data/demo          # 演示：虚拟门锁，管理员密码 888888
+node index.js --tcp 4101 --web 8180              # 换端口
+DATA_DIR=/path/to/data node index.js             # 指定数据目录
+LOG_LEVEL=warn node index.js                     # 过渡期限制日志等级
+```
+
+| 参数 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `--mock` | `MOCK=1` | 关 | 虚拟门锁模式 |
+| `--tcp` | `PORT_TCP` | 4001 | 设备接入端口 |
+| `--web` | `PORT_WEB` | 8080 | HTTP + WebSocket 端口 |
+| `--host` | `HOST` | 0.0.0.0 | 仅真机设备端口，建议显式指定实验网卡 |
+| `--data` | `DATA_DIR` | `server/data` | 记录落盘目录 |
+| `--log-level` | `LOG_LEVEL` | warn | 迁移期间仅 warn / error |
+
+> Windows 提示：`127.0.0.1:4001` 常被别的常驻程序（如 QQ 的本地代理）占用，`netstat` 会显示端口已被监听。
+> 它只绑 loopback，不影响局域网设备接入，但本机脚本连 127.0.0.1:4001 会被它截走 —— 联调时用 `--tcp 4101` 换开即可。

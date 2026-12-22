@@ -1,0 +1,100 @@
+// 全局配置：环境变量优先，其次命令行参数，最后默认值。
+// 不把 WiFi 密码、管理员密码写进仓库；管理员密码由 MCU 侧 AUTH 决定（协议 §7）。
+
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** 仓库根目录（server/ 的上一级）。 */
+export const ROOT = path.resolve(here, "..", "..");
+
+/**
+ * 解析命令行：支持 `--key value` 与 `--flag`。
+ * @param {string[]} argv
+ */
+export function parseArgs(argv) {
+  /** @type {Record<string, string|boolean>} */
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith("--")) continue;
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (next && !next.startsWith("--")) {
+      out[key] = next;
+      i++;
+    } else {
+      out[key] = true;
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {string[]} argv
+ */
+export function loadConfig(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const num = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+
+  const mock = Boolean(args.mock) || process.env.MOCK === "1";
+
+  return {
+    /**
+     * 设备 TCP 端口（协议 §1）。
+     * 注意：Windows 上 127.0.0.1:4001 常被别的常驻程序（例如 QQ 的本地代理）占着，
+     * 而它的绑定只覆盖 loopback，`netstat` 会显示成「已占用」但局域网仍可连通。
+     * 这两个端口都可用 `--tcp` / `--web` 或环境变量覆盖。
+     */
+    tcpPort: num(args.tcp ?? process.env.PORT_TCP, 4001),
+    /** HTTP + WebSocket 共用端口（协议 §1）。 */
+    webPort: num(args.web ?? process.env.PORT_WEB, 8080),
+    /** 监听地址；0.0.0.0 仅用于真机设备端口。 */
+    host: args.host ?? process.env.HOST ?? "0.0.0.0",
+    /** 静态页面根目录。 */
+    webDir: path.join(ROOT, "web"),
+    /** 数据目录：records/users/attendance/labels 落这里（不进 git）。 */
+    dataDir: path.resolve(args.data ?? process.env.DATA_DIR ?? path.join(ROOT, "server", "data")),
+    /** 心跳间隔：服务端每 10 s 发 PING（协议 §6）。 */
+    pingMs: num(process.env.PING_MS, 10_000),
+    /** 下行静默超时：每个周期都发 PING，判断设备失联靠应答缺失，不靠「没流量」。 */
+    deviceSilenceMs: num(process.env.DEVICE_SILENCE_MS, 30_000),
+    /** 只读查询超时与重发次数（协议 §6）：3 s 未应答重发同一帧（seq 不变），最多 2 次。 */
+    cmdTimeoutMs: num(process.env.CMD_TIMEOUT_MS, 3_000),
+    cmdRetries: num(process.env.CMD_RETRIES, 2),
+    /** 浏览器管理员会话时长：300 s 无管理动作失效（协议 §6）。 */
+    sessionMs: num(process.env.SESSION_MS, 300_000),
+    /** 对时间隔：每小时重发 TIME（协议 §6）。 */
+    timeSyncMs: num(process.env.TIME_SYNC_MS, 3_600_000),
+    /** 记录环形上限（01 §7.1）。 */
+    maxRecords: num(process.env.MAX_RECORDS, 2000),
+    /** 浏览器日志环形上限。 */
+    maxLogs: num(process.env.MAX_LOGS, 500),
+    /** mock 模式：不带板子演示。 */
+    mock,
+    deviceId: mock ? "mock-01" : process.env.LOCK_ID,
+    fingerprint: process.env.LOCK_SHA256?.toUpperCase(),
+    ca: process.env.LOCK_CA,
+    cert: process.env.LOCK_CERT,
+    key: process.env.LOCK_KEY,
+    /**
+     * 允许跨源访问管理页面的 Origin 白名单（04 §7、07 §2）。
+     * 默认空 = 只允许同源；mock 演示可设 `--allow-origin *` 放开。
+     */
+    allowedOrigins: String(args["allow-origin"] ?? process.env.ALLOW_ORIGIN ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    // 旧 ws/mock 的 info/debug 含密码。ws.js 已改为只记操作名/结果/时延（08 §2 P0），
+    // 所以开发期可显式开启 debug；默认仍压到 warn，避免把敏感参数漏进日志。
+    logLevel: (args["log-level"] ?? process.env.LOG_LEVEL) === "debug"
+      ? "debug"
+      : (args["log-level"] ?? process.env.LOG_LEVEL) === "error"
+        ? "error"
+        : "warn",
+  };
+}

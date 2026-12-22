@@ -1,0 +1,164 @@
+// 协议业务层：把 MCU 的 EVT 翻译成记录、打卡、页面推送（协议 §4、§7）。
+// 只做「记录 + 统计」，不做业务裁决——密码/卡片/指纹的增删改归 MCU。
+
+
+import { LOCK_STATE_TEXT } from "./frame.js";
+import { log } from "./log.js";
+
+/** 开锁方式 → 中文。 */
+export const METHOD_TEXT = Object.freeze({
+  P: "密码",
+  R: "刷卡",
+  F: "指纹",
+  U: "远程",
+  T: "临时密码",
+});
+
+/** 本地自然日键（YYYY-MM-DD），考勤按自然日切分（01 §3.1 F15）。 */
+export function dateKey(ts) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** 绑定用户归一：`--`、空、越界都当成「未绑定」。 */
+function normUser(v) {
+  if (v === undefined || v === null) return "--";
+  const s = String(v).trim();
+  if (!s || s === "--" || s === "-") return "--";
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 99 ? String(n) : "--";
+}
+
+export class Protocol {
+  /**
+   * @param {import("./store.js").Store} store
+   * @param {import("./device.js").DeviceLink} device
+   * @param {(msg:object)=>void} broadcast 推给所有浏览器
+   */
+  constructor(store, device, broadcast) {
+    this.store = store;
+    this.device = device;
+    this.broadcast = broadcast;
+  }
+
+  /**
+   * 处理一条 MCU 事件帧。
+   * @param {{seq:number, name:string, args:string[]}} frame
+   */
+  handleEvent(frame) {
+    const { name, args, ts, seq } = frame;
+
+    switch (name) {
+      case "UNLOCK":
+        return this._onUnlock(args, ts, seq);
+      case "DENY":
+        return this._onDeny(args, ts, seq);
+      case "STATE":
+        return this._onState(args, ts);
+      case "CARDADD":
+        return this._onCardAdd(args, ts);
+      case "FPADD":
+        return this._onFpAdd(args, ts);
+      default:
+        log.warn("PROTO", `未知事件 ${name}，仅记录`);
+        this.broadcast({ type: "event", name, args, ts });
+    }
+  }
+
+  /** EVT UNLOCK <P|R|F|U|T> [id] [userID]（协议 §4.2） */
+  _onUnlock(args, ts, seq) {
+    const [method = "P", a, b] = args;
+    // P/U 无 id；R 跟 UID；F 跟 pageID；T 无 id。userID 在尾部。
+    const hasId = method === "R" || method === "F";
+    const id = hasId ? a : null;
+    const user = normUser(hasId ? b : a);
+
+    const rec = {
+      ts,
+      deviceId:this.device.cfg.deviceId, eventId:seq,
+      kind: "UNLOCK",
+      method,
+      id,
+      user,
+      result: "ok",
+      source: "event",
+    };
+    const added = this.store.addRecord(rec);
+
+    if (added) {
+      // 认证成功 = 一次打卡；密码方式没有绑定用户，不计考勤
+      if (ts && user !== "--") this.store.markAttendance(dateKey(ts), user, ts);
+      log.info("PROTO", `开锁 ${METHOD_TEXT[method] ?? method}${id ? ` ${id}` : ""}${user !== "--" ? ` 用户 ${user}` : ""}`);
+    }
+
+    this.broadcast({ type: "event", name: "UNLOCK", args, ts });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+  }
+
+  /** EVT DENY <P|R|F> [userID] */
+  _onDeny(args, ts, seq) {
+    const [method = "P", a] = args;
+    const rec = { ts, deviceId:this.device.cfg.deviceId, eventId:seq, kind: "DENY", method, id: null, user: normUser(a), result: "deny", source: "event" };
+    if (this.store.addRecord(rec)) {
+      log.info("PROTO", `验证失败 ${METHOD_TEXT[method] ?? method}`);
+    }
+    this.broadcast({ type: "event", name: "DENY", args, ts });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+  }
+
+  /** EVT STATE <n>：只推送不落盘（协议 §7）。 */
+  _onState(args, ts) {
+    const n = Number(args[0]);
+    if (!Number.isInteger(n)) return;
+    this.device.stat.state = n;
+    this.device.stat.at = ts;
+    log.debug("PROTO", `状态 → ${LOCK_STATE_TEXT[n] ?? n}`);
+    this.broadcast({ type: "event", name: "STATE", args: [String(n)], ts, text: LOCK_STATE_TEXT[n] ?? String(n) });
+    this.broadcast({ type: "state", ...this.device.state() });
+  }
+
+  /** EVT CARDADD OK <uid8> | FAIL <code> */
+  _onCardAdd(args, ts) {
+    const [verdict = "", detail = ""] = args;
+    if (verdict === "OK") {
+      log.info("PROTO", `录卡成功 ${detail}`);
+    } else {
+      log.warn("PROTO", `录卡失败 code=${detail}`);
+    }
+    this.broadcast({ type: "event", name: "CARDADD", args, ts });
+  }
+
+  /** EVT FPADD OK <id> | FAIL <code> */
+  _onFpAdd(args, ts) {
+    const [verdict = "", detail = ""] = args;
+    if (verdict === "OK") {
+      log.info("PROTO", `指纹录入成功 pageID=${detail}`);
+    } else {
+      log.warn("PROTO", `指纹录入失败 code=${detail}`);
+    }
+    this.broadcast({ type: "event", name: "FPADD", args, ts });
+  }
+
+  /**
+   * 从 STAT 应答里同步设备状态：`OK STAT <state> <cards> <fps>`。
+   * @param {string} data
+   */
+  applyStat(data) {
+    const parts = String(data ?? "").trim().split(/\s+/);
+    // 应答前可能带 "STAT"，也可能只是 OK <state> <cards> <fps>，两种都收
+    const nums = parts.map(Number).filter((n) => Number.isFinite(n));
+    if (nums.length < 3) return false;
+    const [state, cards, fps] = nums.slice(-3);
+    this.device.stat = { state, cards, fps, at: Date.now() };
+    this.broadcast({ type: "state", ...this.device.state() });
+    return true;
+  }
+
+  /** 管理指令成功 → MCU 侧会话刷新，同步更新服务端视图。 */
+  noteAdminAction(ok) {
+    if (ok) this.device.adminSessionAt = Date.now();
+  }
+}
