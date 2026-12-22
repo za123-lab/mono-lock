@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+      - name: Syntax check server
+        working-directory: server
+        run: npm run check
+      - name: Syntax check web
+        run: |
+          node --check web/app.js
+          node --check web/ws.js
+          node --check web/ui.js
+      - name: Run server tests
+        working-directory: server
+        run: npm test
