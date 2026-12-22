@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>联网电子锁 · 上位机</title>
+    <meta name="description" content="二周目联网电子锁上位机：远程开锁、密码/卡片/指纹管理、开锁记录、用户考勤与临时密码。" />
+    <link rel="stylesheet" href="/styles.css" />
+    <!-- 只用系统已装的字体族名，不引入外部字体请求（零依赖、离线可用） -->
+  </head>
+  <body>
+    <!-- 断线横幅：细条，不弹模态框 -->
+    <div class="banner" id="banner" role="status" aria-live="polite">
+      <span class="dot"></span>
+      <span id="banner-text">设备离线</span>
+    </div>
+
+    <!-- 登录页 -->
+    <section class="gate" id="gate">
+      <div class="gate__card">
+        <div>
+          <p class="eyebrow">GEC-M4 · STM32F407ZET6 · 协议 v5.0</p>
+          <h1 class="gate__mark">联网电子锁<br />管理台</h1>
+        </div>
+        <p class="gate__hint">
+          请输入 6 位管理员密码。密码会直接送到门锁的 MCU 校验，服务端不保存、不回显；认证成功后 300 秒内无操作需重新登录。
+        </p>
+        <form class="gate__row" id="login-form" novalidate>
+          <label class="field">
+            <span class="field__label">管理员密码</span>
+            <input
+              class="input input--mono"
+              id="login-pwd"
+              type="password"
+              inputmode="numeric"
+              autocomplete="current-password"
+              maxlength="6"
+              placeholder="·· ·· ··"
+              aria-describedby="login-msg"
+            />
+          </label>
+          <button class="btn btn--primary" id="login-btn" type="submit" disabled>登录</button>
+        </form>
+        <p class="gate__hint" id="login-msg" role="alert">
+          <!-- 离线时在这里提示设备状态 -->
+        </p>
+      </div>
+    </section>
+
+    <!-- 主界面 -->
+    <div class="shell" id="shell" hidden>
+      <aside class="toc">
+        <div class="toc__brand">
+          <span class="toc__mark">电子锁</span>
+          <span class="toc__sub" id="fw-label">firmware —</span>
+        </div>
+
+        <nav class="toc__nav" id="toc" aria-label="章节"></nav>
+
+        <div class="toc__foot">
+          <div class="progress"><div class="progress__bar" id="chapter-progress"></div></div>
+          <div class="toc__meta">
+            <span class="mono" id="clock">--:--:--</span>
+            <span id="conn-text">连接中</span>
+          </div>
+          <div class="toc__lock">
+            <span class="dot dot--pulse" id="toc-dot" data-on="0"></span>
+            <span id="toc-state">未连接</span>
+          </div>
+          <button class="btn btn--ghost" id="logout-btn" type="button">退出登录</button>
+        </div>
+      </aside>
+
+      <main class="main" id="main">
+        <!-- 01 概览 -->
+        <section class="chapter" id="ch-overview" data-chapter="overview">
+          <div class="cover">
+            <div class="cover__top">
+              <span class="eyebrow">Current State · 门锁状态</span>
+              <time class="eyebrow" id="cover-time">--</time>
+            </div>
+            <h1 class="cover__word" id="cover-word" data-state="locked">已锁定</h1>
+            <p class="cover__sub" id="cover-sub">等待认证</p>
+            <div class="cover__strip">
+              <div class="fact">
+                <span class="fact__k">Online</span>
+                <span class="fact__v" id="fact-online">离线</span>
+              </div>
+              <div class="fact">
+                <span class="fact__k">Cards</span>
+                <span class="fact__v" id="fact-cards">—</span>
+              </div>
+              <div class="fact">
+                <span class="fact__k">Fingerprints</span>
+                <span class="fact__v" id="fact-fps">—</span>
+              </div>
+              <div class="fact">
+                <span class="fact__k">Cards Today</span>
+                <span class="fact__v" id="fact-today">—</span>
+              </div>
+              <div class="fact">
+                <span class="fact__k">Last Unlock · 最近开锁</span>
+                <span class="fact__v is-text" id="fact-last">暂无记录</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Remote</span>
+              <h3>远程开锁</h3>
+            </div>
+            <p class="empty" style="padding: 0">
+              远程开锁只在门锁处于「待机」状态时生效，成功后门锁 5 秒自动回锁；若正在本地输入密码或录入卡片，会返回 BUSY。
+            </p>
+            <div class="form-actions">
+              <button class="btn btn--primary" id="unlock-btn" type="button" disabled>远程开锁</button>
+              <button class="btn" id="stat-btn" type="button">刷新状态</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Today</span>
+              <h3>今日打卡</h3>
+            </div>
+            <div class="rows" id="today-attendance"></div>
+          </div>
+        </section>
+
+        <!-- 02 开锁 -->
+        <section class="chapter" id="ch-unlock" data-chapter="unlock">
+          <header class="chapter__head">
+            <span class="chapter__no">02</span>
+            <h2 class="chapter__title">开锁</h2>
+            <p class="chapter__lead">
+              一次完整的开锁流程：认证 → 开锁 → 5 秒后自动回锁。所有开锁方式（密码 / 刷卡 / 指纹 / 远程 / 临时密码）都会在这里实时反映。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Control</span>
+              <h3>操作</h3>
+            </div>
+            <div class="form-actions">
+              <button class="btn btn--primary" id="unlock-btn-2" type="button" disabled>远程开锁</button>
+              <button class="btn" id="stat-btn-2" type="button">刷新状态</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">State Machine</span>
+              <h3>状态机</h3>
+            </div>
+            <div class="rows" id="state-list"></div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Recent</span>
+              <h3>最近 5 次</h3>
+            </div>
+            <div class="timeline" id="recent-timeline"></div>
+          </div>
+        </section>
+
+        <!-- 03 密码 -->
+        <section class="chapter" id="ch-password" data-chapter="password">
+          <header class="chapter__head">
+            <span class="chapter__no">03</span>
+            <h2 class="chapter__title">密码</h2>
+            <p class="chapter__lead">
+              用户密码用于本地按键输入开锁，管理员密码用于本页登录与所有远程管理操作。两者在 MCU 侧分开存储，改完立即生效。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">User</span>
+              <h3>修改用户密码</h3>
+            </div>
+            <form class="form-row" id="form-setpw">
+              <label class="field">
+                <span class="field__label">新用户密码（6 位数字）</span>
+                <input class="input input--mono" id="inp-setpw" inputmode="numeric" maxlength="6" autocomplete="off" />
+              </label>
+              <div class="form-actions">
+                <button class="btn btn--primary" type="submit">提交</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Admin</span>
+              <h3>修改管理员密码</h3>
+            </div>
+            <form class="form-row" id="form-setapw">
+              <label class="field">
+                <span class="field__label">新管理员密码（6 位数字）</span>
+                <input class="input input--mono" id="inp-setapw" inputmode="numeric" maxlength="6" autocomplete="off" />
+              </label>
+              <div class="form-actions">
+                <button class="btn btn--primary" type="submit">提交</button>
+              </div>
+            </form>
+            <p class="empty" style="padding: 0">改完请立刻用新密码重新登录，否则 300 秒后旧会话失效将无法再操作。</p>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Peek</span>
+              <h3>防窥密码</h3>
+            </div>
+            <p class="empty" style="padding: 0">
+              开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁（前后可夹任意数字）。仅对用户密码生效，管理员与临时密码仍要求精确 6 位。
+            </p>
+
+            <!-- 状态可见：当前值来自 MODE PEEK 无参查询（协议 v4.2），不用盲开关 -->
+            <div class="switch-row">
+              <div class="switch-row__state">
+                <span class="dot" id="peek-dot" data-on="0"></span>
+                <span class="switch-row__label" id="peek-state">读取中…</span>
+                <span class="switch-row__hint mono" id="peek-hint">MODE PEEK</span>
+              </div>
+              <div class="switch" role="group" aria-labelledby="peek-state">
+                <button class="switch__opt" id="peek-on" type="button" data-value="1">启用</button>
+                <button class="switch__opt" id="peek-off" type="button" data-value="0">停用</button>
+              </div>
+            </div>
+            <p class="empty" style="padding: 0" id="peek-note"></p>
+          </div>
+        </section>
+
+        <!-- 04 卡片 -->
+        <section class="chapter" id="ch-cards" data-chapter="cards">
+          <header class="chapter__head">
+            <span class="chapter__no">04</span>
+            <h2 class="chapter__title">卡片</h2>
+            <p class="chapter__lead">
+              最多登记 10 张 RFID 卡。录卡时门锁进入 30 秒等待窗口，刷卡后由门锁主动上报真实 UID；删除与清空立即生效。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Enroll</span>
+              <h3>录入 / 清空</h3>
+            </div>
+            <div class="form-row">
+              <label class="field">
+                <span class="field__label">绑定用户（可选，1~99）</span>
+                <input class="input input--sm" id="inp-card-user" inputmode="numeric" placeholder="留空则不绑定" />
+              </label>
+              <div class="form-actions">
+                <button class="btn btn--primary" id="card-add" type="button">录入新卡</button>
+                <button class="btn btn--danger" id="card-clear" type="button">清空全部</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Registered</span>
+              <h3>已登记卡片 <span class="mono" id="cards-count">—</span></h3>
+            </div>
+            <div class="rows" id="cards-list"></div>
+          </div>
+        </section>
+
+        <!-- 05 指纹 -->
+        <section class="chapter" id="ch-finger" data-chapter="finger">
+          <header class="chapter__head">
+            <span class="chapter__no">05</span>
+            <h2 class="chapter__title">指纹</h2>
+            <p class="chapter__lead">
+              录入需要按压两次，成功后台回实际保存的 pageID。指纹模块离线时所有指纹指令返回 FP_FAIL，此时下表的操作会明确报错。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Enroll</span>
+              <h3>录入 / 清空</h3>
+            </div>
+            <div class="form-actions">
+              <button class="btn btn--primary" id="fp-add" type="button">录入新指纹</button>
+              <button class="btn btn--danger" id="fp-clear" type="button">清空全部</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Registered</span>
+              <h3>已登记指纹 <span class="mono" id="fps-count">—</span></h3>
+            </div>
+            <div class="rows" id="fps-list"></div>
+            <p class="empty">指纹列表由门锁逐条回报 pageID；解绑用户请在「08 用户与考勤」的 FPBIND 里操作。</p>
+          </div>
+        </section>
+
+        <!-- 06 记录 -->
+        <section class="chapter" id="ch-records" data-chapter="records">
+          <header class="chapter__head">
+            <span class="chapter__no">06</span>
+            <h2 class="chapter__title">开锁记录</h2>
+            <p class="chapter__lead">
+              服务端按事件时间戳落盘，环形保留最近 2000 条。断线期间产生的记录由门锁缓存，重连后补传并按时间戳去重。
+            </p>
+          </header>
+
+          <div class="section">
+            <form class="form-row" id="form-records">
+              <label class="field">
+                <span class="field__label">方式</span>
+                <select class="input input--sm" id="f-method">
+                  <option value="">全部</option>
+                  <option value="P">密码</option>
+                  <option value="R">刷卡</option>
+                  <option value="F">指纹</option>
+                  <option value="U">远程</option>
+                  <option value="T">临时密码</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field__label">结果</span>
+                <select class="input input--sm" id="f-result">
+                  <option value="">全部</option>
+                  <option value="ok">成功</option>
+                  <option value="deny">失败</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field__label">用户 ID</span>
+                <input class="input input--sm" id="f-user" inputmode="numeric" placeholder="全部" />
+              </label>
+              <div class="form-actions">
+                <button class="btn" type="submit">筛选</button>
+                <button class="btn btn--ghost" id="f-reset" type="button">重置</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Timeline</span>
+              <h3>时间线 <span class="mono" id="records-count">—</span></h3>
+            </div>
+            <div class="timeline" id="records-timeline"></div>
+          </div>
+        </section>
+
+        <!-- 07 日志 -->
+        <section class="chapter" id="ch-log" data-chapter="log">
+          <header class="chapter__head">
+            <span class="chapter__no">07</span>
+            <h2 class="chapter__title">通信日志</h2>
+            <p class="chapter__lead">
+              服务端与门锁之间的帧、命令应答与连接状态。调试协议时先看这里：CRC 错的帧会被静默丢弃，只留一条丢弃日志。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="form-actions">
+              <label class="field" style="flex: 1">
+                <span class="field__label">等级过滤</span>
+                <select class="input input--sm" id="log-level">
+                  <option value="debug">全部（含帧）</option>
+                  <option value="info" selected>信息及以上</option>
+                  <option value="warn">仅警告与错误</option>
+                </select>
+              </label>
+              <button class="btn btn--ghost" id="log-clear" type="button">清空视图</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="log-view" id="log-view" aria-live="off"></div>
+          </div>
+        </section>
+
+        <!-- 08 用户与考勤 -->
+        <section class="chapter" id="ch-users" data-chapter="users">
+          <header class="chapter__head">
+            <span class="chapter__no">08</span>
+            <h2 class="chapter__title">用户与考勤</h2>
+            <p class="chapter__lead">
+              用户 ID 范围 1~99。卡片与指纹可绑定到用户，每次认证成功即记一次打卡；考勤按自然日切分，当天首次上班、最后一次下班。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Users</span>
+              <h3>用户表</h3>
+            </div>
+            <form class="form-row" id="form-user">
+              <div class="field" style="flex: 0 1 10rem">
+                <label class="field__label" for="inp-user-id">用户 ID（1~99）</label>
+                <input class="input input--sm" id="inp-user-id" inputmode="numeric" maxlength="2" />
+              </div>
+              <div class="field" style="flex: 1 1 12rem">
+                <label class="field__label" for="inp-user-name">姓名（≤ 8 字节）</label>
+                <input class="input input--sm" id="inp-user-name" maxlength="8" />
+              </div>
+              <div class="form-actions form-actions--inline">
+                <button class="btn btn--primary" type="submit">添加 / 改名</button>
+              </div>
+            </form>
+            <div class="form-row">
+              <div class="field" style="flex: 1">
+                <label class="field__label" for="inp-fpbind">指纹绑定 pageID 与用户</label>
+                <input class="input input--sm" id="inp-fpbind" placeholder="格式：pageID userID，例如 3 1" />
+              </div>
+              <div class="form-actions form-actions--inline">
+                <button class="btn" id="fp-bind" type="button">FPBIND</button>
+              </div>
+            </div>
+            <div class="rows" id="users-list"></div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Attendance</span>
+              <h3>出勤表</h3>
+            </div>
+            <div class="form-row">
+              <label class="field">
+                <span class="field__label">日期</span>
+                <input class="input input--sm input--mono" id="inp-att-date" type="date" />
+              </label>
+              <div class="form-actions">
+                <button class="btn" id="att-load" type="button">查询</button>
+                <button class="btn btn--ghost" id="att-export" type="button">导出 CSV</button>
+              </div>
+            </div>
+            <div class="rows" id="attendance-list"></div>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Users on Lock</span>
+              <h3>门锁侧用户数</h3>
+            </div>
+            <div class="form-actions">
+              <button class="btn" id="user-list-btn" type="button">USER LIST</button>
+              <span class="empty mono" id="user-list-out" style="padding: 0">—</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 09 临时密码 -->
+        <section class="chapter" id="ch-temp" data-chapter="temp">
+          <header class="chapter__head">
+            <span class="chapter__no">09</span>
+            <h2 class="chapter__title">临时密码</h2>
+            <p class="chapter__lead">
+              给访客用的限时口令。生成时指定截止时刻与可用次数（0 = 不限次），门锁按自身时钟裁决过期；对时完成前所有临时密码一律拒绝。最多 5 条。
+            </p>
+          </header>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Create</span>
+              <h3>生成</h3>
+            </div>
+            <form class="form-row" id="form-temp">
+              <label class="field">
+                <span class="field__label">6 位密码</span>
+                <input class="input input--mono" id="inp-temp-pw" inputmode="numeric" maxlength="6" placeholder="留空随机生成" />
+              </label>
+              <label class="field">
+                <span class="field__label">有效期至</span>
+                <input class="input input--sm input--mono" id="inp-temp-exp" type="datetime-local" />
+              </label>
+              <label class="field">
+                <span class="field__label">可用次数（0 = 不限）</span>
+                <input class="input input--sm" id="inp-temp-uses" inputmode="numeric" value="1" maxlength="3" />
+              </label>
+              <div class="form-actions">
+                <button class="btn btn--primary" type="submit">生成</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="section">
+            <div class="section__title">
+              <span class="eyebrow">Active</span>
+              <h3>有效口令 <span class="mono" id="temp-count">—</span></h3>
+            </div>
+            <div class="rows" id="temp-list"></div>
+            <div class="form-actions">
+              <button class="btn" id="temp-list-btn" type="button">TEMPPW LIST</button>
+              <button class="btn btn--ghost" id="temp-clear" type="button">清空全部（TEMPPW CLR）</button>
+            </div>
+            <p class="empty">
+              协议只定义了「按位数读取」与「按密码删除」，没有列表指令；下表按 index 0~4 逐条读取，读到 CARD_NF 即视为该位为空。
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="toast-area" id="toast-area" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
