@@ -18,7 +18,7 @@ const state = {
   f: null,
   fps: null,
   temps: [],
-  labels: { cards: {}, fps: {} },
+  labels: { cards: {}, fps: {}, users: {} },
   logs: [],
   logLevel: "info",
   stats: null,
@@ -27,6 +27,31 @@ const state = {
   peekErr: "",
   fpsErr: "",
 };
+
+/** 清空登录后才会拿到的敏感视图，避免会话失效后旧数据残留。 */
+function clearSensitiveState() {
+  state.records = [];
+  state.attendance = [];
+  state.users = [];
+  state.cards = null;
+  state.fps = null;
+  state.temps = [];
+  state.labels = { cards: {}, fps: {}, users: {} };
+  state.logs = [];
+  state.stats = null;
+  state.peek = null;
+  state.peekErr = "";
+  state.fpsErr = "";
+  entered = false;
+}
+
+function dropAuth(reason = "会话已失效，请重新登录") {
+  state.authed = false;
+  clearSensitiveState();
+  els.loginMsg.textContent = reason;
+  renderAuth();
+  render();
+}
 
 const link = new Link((s) => onStatus(s));
 bindReplies(link);
@@ -56,7 +81,7 @@ const ERR_TEXT = {
   7: "参数错误",
   8: "未认证",
   9: "超时",
-  10: "CRC 错误",
+  10: "冲突 / 游标不可恢复",
   11: "管理员锁定中",
   12: "临时密码已满",
   13: "用户操作失败",
@@ -113,8 +138,13 @@ function onStatus(s) {
     if (!state.authed) showGateHint();
   } else if (s === "closed") {
     setConnText("已断开");
-    state.authed = false;
-    render();
+    if (state.authed) {
+      state.authed = false;
+      clearSensitiveState();
+      els.loginMsg.textContent = "连接已断开，请重新登录。";
+      renderAuth();
+      render();
+    }
   } else {
     setConnText("连接中");
   }
@@ -161,8 +191,10 @@ async function doLogin(ev) {
 function logout() {
   link.send({ type: "logout" });
   state.authed = false;
+  clearSensitiveState();
   location.hash = "";
   renderAuth();
+  render();
 }
 
 function renderAuth() {
@@ -283,13 +315,27 @@ async function refreshPeek() {
 }
 
 async function refreshTemps() {
+  // 04 §3：TEMPPW LIST 返回有效项数量，index 为 0..31，按 ref 删除，绝不回读 PIN
+  const cnt = await link.cmd("TEMPPW", ["LIST"]);
+  if (!cnt.ok) {
+    state.temps = [];
+    return;
+  }
+  const n = Math.min(32, Number(String(cnt.data ?? "").trim().split(/\s+/).pop()) || 0);
   const list = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < n; i++) {
     const res = await link.cmd("TEMPPW", [String(i)]);
     if (!res.ok) continue;
-    // OK TEMPPW <pw6> <expireTS> <maxUses> <left>
-    const [, pw, exp, max, left] = (res.data ?? "").split(/\s+/);
-    list.push({ idx: i, pw, expire: Number(exp) * 1000, maxUses: Number(max), left: Number(left) });
+    // 应答形如 "TEMPPW <ref> <expireSec> <maxUses> <left>"
+    const [, ref, exp, max, left] = (res.data ?? "").split(/\s+/);
+    if (!ref) continue;
+    list.push({
+      idx: i,
+      ref,
+      expire: Number(exp) * 1000,
+      maxUses: Number(max),
+      left: Number(left),
+    });
   }
   state.temps = list;
 }
@@ -379,7 +425,7 @@ function renderOverview() {
   // 最近一次开锁
   const last = state.records.find((r) => r.kind === "UNLOCK" && r.result === "ok");
   els.factLast.textContent = last
-    ? `${METHOD_TEXT[last.method] ?? last.method} · ${relTime(last.ts)}`
+    ? `${METHOD_TEXT[last.method] ?? last.method} · ${last.timeStatus && last.timeStatus !== "ok" ? "时间待核" : relTime(last.ts)}`
     : "暂无记录";
 
   // 今日打卡人数
@@ -435,6 +481,11 @@ function renderTimeline(items) {
     .map((r) => {
       const method = METHOD_TEXT[r.method] ?? r.method ?? "状态";
       const result = r.result === "ok" ? "unlock" : "denied";
+      const timeText = !r.ts || r.timeStatus === "unknown"
+        ? "时间待核"
+        : r.timeStatus === "suspect"
+          ? `${fmtDate(r.ts)} ${fmtTime(r.ts)} · 时间待核`
+          : `${fmtDate(r.ts)} ${fmtTime(r.ts)}`;
       const detail =
         [
           r.id ? `credential ${r.id}` : "",
@@ -445,7 +496,7 @@ function renderTimeline(items) {
           .join(" · ") || "—";
       return `
       <div class="tl" data-result="${r.result}">
-        <span class="tl__ts">${fmtDate(r.ts)} ${fmtTime(r.ts)}</span>
+        <span class="tl__ts">${timeText}</span>
         <span class="tl__mark"></span>
         <div class="tl__body">
           <div class="tl__head">
@@ -586,6 +637,18 @@ function renderLogs() {
   els.logView.scrollTop = els.logView.scrollHeight;
 }
 
+/** 使用安全随机源生成 6 位临时密码（无模偏差）。 */
+function randomPin() {
+  const limit = Math.floor(0x1_0000_0000 / 900000) * 900000;
+  const buf = new Uint32Array(1);
+  let n = 0;
+  do {
+    crypto.getRandomValues(buf);
+    n = buf[0];
+  } while (n >= limit);
+  return String(100000 + (n % 900000));
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 }
@@ -657,11 +720,11 @@ function renderTemps() {
       <div class="row">
         <span class="row__idx">${t.idx}</span>
         <div class="row__main">
-          <span class="row__title">${t.pw}</span>
+          <span class="row__title mono">${t.ref}</span>
           <span class="row__meta">${expired ? "已过期" : `剩余 ${Math.ceil(left / 60000)} 分钟`} · 次数 ${t.maxUses === 0 ? "不限" : `${t.left}/${t.maxUses}`}</span>
         </div>
         <div class="row__actions">
-          <button class="btn btn--danger" data-temp-del="${t.pw}" type="button">删除</button>
+          <button class="btn btn--danger" data-temp-del="${t.ref}" type="button">删除</button>
         </div>
       </div>`;
         })
@@ -768,21 +831,16 @@ function bindEvents() {
     ev.preventDefault();
     const id = els.inpUserId.value.trim();
     const name = els.inpUserName.value.trim();
-    if (!/^\d{1,2}$/.test(id) || !name) {
+    if (!/^[1-9]\d?$/.test(id) || !name) {
       toast("请填写 1~99 的用户 ID 与姓名", "err");
       return;
     }
     const res = await link.cmd("USER", ["ADD", id, name]);
     if (res.ok) {
-      // 门锁只管数量，姓名在服务端缓存（01 §7.1：服务器存备注名）
-      link.send({ type: "labels", kind: "user", key: id, value: name, set: true });
-      state.users = [...state.users.filter((u) => String(u.id) !== id), { id: Number(id), name, createdAt: Date.now() }].sort(
-        (a, b) => a.id - b.id,
-      );
+      // 服务端在 USER ADD 成功后同步用户表并广播 users
       toast(`用户 ${id} 已保存`, "ok");
       els.inpUserId.value = "";
       els.inpUserName.value = "";
-      render();
     } else {
       toast(errText(res), "err");
     }
@@ -813,7 +871,7 @@ function bindEvents() {
   els.formTemp.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     let pw = els.inpTempPw.value.trim();
-    if (!pw) pw = String(Math.floor(100000 + Math.random() * 900000));
+    if (!pw) pw = randomPin();
     if (!/^\d{6}$/.test(pw)) {
       toast("临时密码需为 6 位数字", "err");
       return;
@@ -822,7 +880,9 @@ function bindEvents() {
     const expire = expLocal ? Math.floor(new Date(expLocal).getTime() / 1000) : Math.floor(Date.now() / 1000) + 3600;
     const uses = els.inpTempUses.value.trim() || "1";
     const res = await link.cmd("TEMPPW", ["ADD", pw, String(expire), uses]);
-    toast(res.ok ? `临时密码 ${pw} 已生成` : errText(res), res.ok ? "ok" : "err");
+    // 只在创建成功时回显一次 PIN，列表与后续读取只显示 ref
+    toast(res.ok ? `临时密码 ${pw} 已生成（仅本次显示）` : errText(res), res.ok ? "ok" : "err");
+    if (res.ok) els.inpTempPw.value = "";
     await refreshTemps();
     render();
   });
@@ -901,6 +961,13 @@ function exportCsv() {
 
 /* ── 服务端推送 ────────────────────────────────────────────────────────── */
 function bindServerEvents() {
+  link.on("error", (m) => {
+    if (m.code === 8) {
+      dropAuth(m.msg || "会话已失效，请重新登录");
+      toast(m.msg || "会话已失效，请重新登录", "err");
+    }
+  });
+
   link.on("hello", (m) => {
     if (m.device) state.device = { ...state.device, ...m.device };
     render();
@@ -954,9 +1021,9 @@ function bindServerEvents() {
   });
 
   link.on("labels", (m) => {
-    state.labels = { cards: m.cards ?? {}, fps: m.fps ?? {} };
+    state.labels = { cards: m.cards ?? {}, fps: m.fps ?? {}, users: m.users ?? {} };
     // 服务端还存了用户姓名（labels.users）
-    for (const [id, name] of Object.entries(m.users ?? {})) {
+    for (const [id, name] of Object.entries(state.labels.users)) {
       const cur = state.users.find((u) => String(u.id) === String(id));
       if (cur) cur.name = name;
       else state.users.push({ id: Number(id), name, createdAt: Date.now() });
