@@ -43,18 +43,29 @@ class MockState {
     this.authedAt = 0;
     this.adminFails = 0;
     this.adminLockUntil = 0;
+    this.localFails = 0;
     this.peek = true;
     this.synced = true; // mock 视为已对时
     this.lockoutUntil = 0;
 
     /** 录入进行中：{kind:"card"|"fp", user?:string} */
     this.pending = null;
-    /** 请求号 → 原应答，用于同号去重（协议 §6.1） */
+    /** 请求号 → {reqArgs, kind, data|code}，用于同号去重与 CONFLICT 检测（协议 §6.1） */
     this.replyCache = new Map();
+    /** 当前连接已接受的最大服务端请求号；淘汰后的旧号不得重新执行 */
+    this.maxReqSeq = 0;
+    /** 当前请求参数，供 _reply/_error 写入缓存 */
+    this.reqArgs = [];
     /** 事件 id：严格递增、允许跳号、掉电不复用 */
     this.eventId = 0;
+    /** 滚动事件窗口，用于 SYNC 回放（协议 §6.5/§6.6） */
+    this.events = [];
+    /** 已从窗口淘汰的最大事件号，用于判断游标缺口 */
+    this.evictedThrough = 0;
   }
 }
+
+const EVENT_WINDOW = 256;
 
 export class MockDevice {
   /** @param {{tcpPort:number}} cfg */
@@ -66,15 +77,18 @@ export class MockDevice {
     /** 服务端请求号 → 上次应答（同号不同内容回 CONFLICT） */
     this.timers = new Set();
     this.scriptTimer = null;
+    this.stopped = false;
   }
 
   async start() {
+    this.stopped = false;
     await this._connect();
     this._startScripted();
     return this;
   }
 
   stop() {
+    this.stopped = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     clearInterval(this.scriptTimer);
@@ -96,6 +110,10 @@ export class MockDevice {
       this.splitter.reset();
 
       sock.on("connect", () => {
+        // 每连接请求号独立编号：新连接清空上一连接的请求缓存与旧号游标
+        this.st.replyCache.clear();
+        this.st.maxReqSeq = 0;
+        this.st.reqArgs = [];
         log.info("MOCK", "虚拟门锁已连上服务端，发送 HELLO");
         this._send("request", "HELLO", [DEVICE_ID, FW], 1);
         resolve();
@@ -108,7 +126,7 @@ export class MockDevice {
             log.warn("MOCK", `收到非法 v5 记录：${String(line).slice(0, 120)}`);
             continue;
           }
-          log.debug("MOCK", `← ${f.kind} ${f.cmd} ${JSON.stringify(f.args)}`);
+          log.debug("MOCK", `← ${f.kind} ${f.cmd}`);
           try {
             this._handle(f);
           } catch (e) {
@@ -137,10 +155,10 @@ export class MockDevice {
         return 0;
       }
       sock.write(wire);
-      log.debug("MOCK", `→ ${kind} ${op} ${JSON.stringify(args)}`);
+      log.debug("MOCK", `→ ${kind} ${op}`);
       return seq;
     } catch (e) {
-      log.error("MOCK", `发 ${op} 失败 args=${JSON.stringify(args)}：${e.message}`);
+      log.error("MOCK", `发 ${op} 失败：${e.message}`);
       return 0;
     }
   }
@@ -150,11 +168,17 @@ export class MockDevice {
     return this._rid;
   }
 
-  /** 设备主动事件：id 严格递增，带 UTC 毫秒时间戳。 */
+  /** 设备主动事件：id 严格递增，带 UTC 毫秒时间戳，并进入滚动回放窗口。 */
   _event(op, args) {
     const id = ++this.st.eventId;
-    this._send("event", op, args, id + 1000, Date.now());
-    log.debug("MOCK", `EVT ${op} ${args.join(" ")}`);
+    const ts = Date.now();
+    this.st.events.push({ id, op, args: [...args], ts });
+    if (this.st.events.length > EVENT_WINDOW) {
+      const dropped = this.st.events.shift();
+      this.st.evictedThrough = Math.max(this.st.evictedThrough, dropped.id);
+    }
+    this._send("event", op, args, id, ts);
+    log.debug("MOCK", `EVT ${op}`);
   }
 
   _setState(n) {
@@ -163,12 +187,16 @@ export class MockDevice {
     this._event("STATE", [String(n)]);
     if (n === 4) this._later(() => this._setState(0), 5000);
     if (n === 5) this._later(() => this._setState(0), 2000);
+    if (n === 8) this._later(() => {
+      this.st.lockoutUntil = 0;
+      this._setState(0);
+    }, 60_000);
   }
 
   _reply(seq, op, args) {
     // 同号去重：缓存原应答供重发回放
     const key = `${seq}|${op}`;
-    this.st.replyCache.set(key, args);
+    this.st.replyCache.set(key, { reqArgs: [...this.st.reqArgs], kind: "reply", data: [...args] });
     if (this.st.replyCache.size > 16) {
       this.st.replyCache.delete(this.st.replyCache.keys().next().value);
     }
@@ -177,8 +205,20 @@ export class MockDevice {
 
   _error(seq, op, code) {
     const key = `${seq}|${op}`;
-    this.st.replyCache.set(key, { error: code });
+    this.st.replyCache.set(key, { reqArgs: [...this.st.reqArgs], kind: "error", code });
+    if (this.st.replyCache.size > 16) {
+      this.st.replyCache.delete(this.st.replyCache.keys().next().value);
+    }
     this._send("error", op, [String(code)], seq);
+  }
+
+  /** 发送 SYNC 待回放事件（按 id 升序）。 */
+  _sendSyncEvents(after) {
+    const pending = this.st.events
+      .filter((e) => e.id > after)
+      .sort((a, b) => a.id - b.id);
+    for (const e of pending) this._send("event", e.op, e.args, e.id, e.ts);
+    return pending.length;
   }
 
   /** 用户输入 PIN 后的解锁判定（本地键盘流程，演示用）。 */
@@ -206,12 +246,18 @@ export class MockDevice {
       }
     }
 
-    st.adminFails += 1;
+    st.localFails += 1;
     this._setState(5);
     this._later(() => this._event("DENY", ["P", "--"]), 100);
+    if (st.localFails >= 5) {
+      st.localFails = 0;
+      st.lockoutUntil = Date.now() + 60_000;
+      this._setState(8);
+    }
   }
 
   _unlock(method, extra) {
+    this.st.localFails = 0;
     this._setState(4);
     this._later(() => this._event("UNLOCK", [method, ...(extra ?? [])]), 120);
   }
@@ -231,11 +277,25 @@ export class MockDevice {
     // 同号同指令 → 回放原结果，不重执行（协议 §6.1）
     const cached = st.replyCache.get(`${seq}|${cmd}`);
     if (cached) {
-      if (typeof cached === "object" && cached.error) this._send("error", cmd, [String(cached.error)], seq);
-      else this._send("reply", cmd, cached, seq);
+      if (JSON.stringify(cached.reqArgs) !== JSON.stringify(args)) {
+        this._send("error", cmd, ["10"], seq);
+        log.debug("MOCK", `重复请求 ${seq} ${cmd} 参数不一致 → CONFLICT`);
+        return;
+      }
+      if (cached.kind === "error") this._send("error", cmd, [String(cached.code)], seq);
+      else this._send("reply", cmd, cached.data, seq);
+      if (cmd === "SYNC" && cached.kind === "reply") this._sendSyncEvents(Number(args[0]));
       log.debug("MOCK", `重复请求 ${seq} ${cmd} → 回放`);
       return;
     }
+    // 已淘汰或乱序的旧号不得重新执行
+    if (seq <= st.maxReqSeq) {
+      this._send("error", cmd, ["10"], seq);
+      log.debug("MOCK", `过期请求号 ${seq} ${cmd} → CONFLICT`);
+      return;
+    }
+    st.maxReqSeq = seq;
+    st.reqArgs = [...args];
 
     // 握手前只接受 HELLO
     if (cmd === "HELLO") {
@@ -291,8 +351,21 @@ export class MockDevice {
         return this._reply(seq, "TIME", []);
 
       case "SYNC": {
-        // 本版无逐事件 ACK；mock 不缓存历史，直接回 0
-        return this._reply(seq, "SYNC", [String(st.eventId)]);
+        const after = Number(args[0]);
+        if (!Number.isSafeInteger(after) || after < 0) return this._error(seq, "SYNC", 7);
+        // 服务端游标领先 mock（例如 mock 重启复用数据目录）：延续编号，不回放旧事件
+        if (after > st.eventId) {
+          st.eventId = after;
+          return this._reply(seq, "SYNC", ["0"]);
+        }
+        // 窗口已覆盖不到 afterId 之后的事件：报告缺口，禁止假装补传成功
+        if (after > 0 && st.evictedThrough > 0 && after < st.evictedThrough) {
+          return this._error(seq, "SYNC", 10);
+        }
+        const count = st.events.filter((e) => e.id > after).length;
+        this._reply(seq, "SYNC", [String(count)]);
+        this._sendSyncEvents(after);
+        return;
       }
 
       case "UNLOCK":
@@ -442,6 +515,9 @@ export class MockDevice {
           if (!st.synced) return this._error(seq, "TEMPPW", 7);
           if (Number(expire) * 1000 <= Date.now()) return this._error(seq, "TEMPPW", 7);
           if (st.temps.size >= MAX_TEMPS) return this._error(seq, "TEMPPW", 12);
+          const duplicate = [...st.temps.values()].some((t) =>
+            t.pin === pinVal && t.expire * 1000 > Date.now() && (t.maxUses === 0 || t.left > 0));
+          if (duplicate) return this._error(seq, "TEMPPW", 7);
           const ref = "t" + Array.from({ length: 16 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
           st.temps.set(ref, {
             pin: pinVal,
