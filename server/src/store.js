@@ -28,10 +28,16 @@ async function readJson(filePath, fallback) {
   }
 }
 
-/** 原子写：先写 .tmp 再 rename。 */
+/** 原子写：先写 .tmp 并 fsync，再 rename。 */
 async function writeJsonAtomic(filePath, data) {
   const tmp = `${filePath}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
+  const handle = await fs.open(tmp, "w");
+  try {
+    await handle.writeFile(JSON.stringify(data, null, 2), "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   await fs.rename(tmp, filePath);
 }
 
@@ -60,8 +66,8 @@ export class Store {
     this.users = [];
     /** 考勤：{ [date]: { [userId]: { in, out } } }，由服务端按自然日计算。 */
     this.attendance = {};
-    /** 备注名：{ cards: {"1A2B3C4D": "门禁卡"}, fps: {"3": "右手食指"} }。 */
-    this.labels = { cards: {}, fps: {} };
+    /** 备注名：{ cards: {"1A2B3C4D": "门禁卡"}, fps: {"3": "右手食指"}, users: {"7": "张三"} }。 */
+    this.labels = { cards: {}, fps: {}, users: {} };
 
     this._timers = new Map();
   }
@@ -80,7 +86,7 @@ export class Store {
     this.labels = {
       cards: labels?.cards ?? {},
       fps: labels?.fps ?? {},
-      ...(labels?.users ? { users: labels.users } : {}),
+      users: labels?.users ?? {},
     };
     log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个`);
     return this;

@@ -70,6 +70,8 @@ export function loadConfig(argv = process.argv.slice(2)) {
     sessionMs: num(process.env.SESSION_MS, 300_000),
     /** 对时间隔：每小时重发 TIME（协议 §6）。 */
     timeSyncMs: num(process.env.TIME_SYNC_MS, 3_600_000),
+    /** SYNC 回放完成等待上限；超时强制断线重连（协议 §6）。 */
+    syncTimeoutMs: num(process.env.SYNC_TIMEOUT_MS, 15_000),
     /** 记录环形上限（01 §7.1）。 */
     maxRecords: num(process.env.MAX_RECORDS, 2000),
     /** 浏览器日志环形上限。 */

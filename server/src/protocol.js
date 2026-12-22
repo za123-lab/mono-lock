@@ -32,6 +32,14 @@ function normUser(v) {
   return Number.isInteger(n) && n >= 1 && n <= 99 ? String(n) : "--";
 }
 
+/** 设备时间可信度：0 为未知，超过当前时间 5 分钟视为异常待核。 */
+const MAX_FUTURE_SKEW_MS = 5 * 60_000;
+function timeStatus(ts) {
+  if (!ts) return "unknown";
+  if (ts > Date.now() + MAX_FUTURE_SKEW_MS) return "suspect";
+  return "ok";
+}
+
 export class Protocol {
   /**
    * @param {import("./store.js").Store} store
@@ -76,6 +84,7 @@ export class Protocol {
     const id = hasId ? a : null;
     const user = normUser(hasId ? b : a);
 
+    const status = timeStatus(ts);
     const rec = {
       ts,
       deviceId:this.device.cfg.deviceId, eventId:seq,
@@ -85,14 +94,15 @@ export class Protocol {
       user,
       result: "ok",
       source: "event",
+      timeStatus: status,
     };
     const added = this.store.addRecord(rec);
+    if (!added) return; // 重复回放：不再计考勤、不重复推送
 
-    if (added) {
-      // 认证成功 = 一次打卡；密码方式没有绑定用户，不计考勤
-      if (ts && user !== "--") this.store.markAttendance(dateKey(ts), user, ts);
-      log.info("PROTO", `开锁 ${METHOD_TEXT[method] ?? method}${id ? ` ${id}` : ""}${user !== "--" ? ` 用户 ${user}` : ""}`);
-    }
+    // 只有时间可信且已绑定用户的成功开锁计入考勤
+    if (status === "ok" && user !== "--") this.store.markAttendance(dateKey(ts), user, ts);
+    if (status !== "ok") log.warn("PROTO", `开锁事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
+    log.info("PROTO", `开锁 ${METHOD_TEXT[method] ?? method}${id ? ` ${id}` : ""}${user !== "--" ? ` 用户 ${user}` : ""}`);
 
     this.broadcast({ type: "event", name: "UNLOCK", args, ts });
     this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
@@ -101,10 +111,11 @@ export class Protocol {
   /** EVT DENY <P|R|F> [userID] */
   _onDeny(args, ts, seq) {
     const [method = "P", a] = args;
-    const rec = { ts, deviceId:this.device.cfg.deviceId, eventId:seq, kind: "DENY", method, id: null, user: normUser(a), result: "deny", source: "event" };
-    if (this.store.addRecord(rec)) {
-      log.info("PROTO", `验证失败 ${METHOD_TEXT[method] ?? method}`);
-    }
+    const status = timeStatus(ts);
+    const rec = { ts, deviceId:this.device.cfg.deviceId, eventId:seq, kind: "DENY", method, id: null, user: normUser(a), result: "deny", source: "event", timeStatus: status };
+    if (!this.store.addRecord(rec)) return;
+    if (status !== "ok") log.warn("PROTO", `失败事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
+    log.info("PROTO", `验证失败 ${METHOD_TEXT[method] ?? method}`);
     this.broadcast({ type: "event", name: "DENY", args, ts });
     this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
   }

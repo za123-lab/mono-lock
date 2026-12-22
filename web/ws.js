@@ -3,6 +3,20 @@
 
 /** @typedef {(msg:any)=>void} Handler */
 
+/** 写操作超时意味着结果未知，页面不得自动重放。 */
+const WRITE_CMDS = new Set([
+  "UNLOCK", "SETPW", "SETAPW", "CARDADD", "CARDDEL", "CARDCLR",
+  "FPADD", "FPDEL", "FPCLR", "FPBIND", "TEMPPW",
+]);
+function isWrite(cmd, args = []) {
+  const c = String(cmd ?? "").toUpperCase();
+  if (c === "USER") return args[0] === "ADD" || args[0] === "DEL";
+  if (c === "MODE") return args.length > 1;
+  if (c === "TEMPPW") return args[0] !== "LIST" && !(args.length === 1 && /^\d+$/.test(String(args[0])));
+  return WRITE_CMDS.has(c);
+}
+const UNKNOWN_MSG = "结果未知：写操作可能已执行，请先查询状态或核对记录，禁止自动重放";
+
 export class Link {
   /**
    * @param {(msg:string)=>void} onStatus 连接状态回调：connecting / open / closed
@@ -50,10 +64,11 @@ export class Link {
     ws.addEventListener("close", () => {
       this.onStatus("closed");
       this._emit("closed", {});
-      // 未决请求全部失败，避免界面一直转圈
-      for (const { resolve, timer } of this.pending.values()) {
-        clearTimeout(timer);
-        resolve({ ok: false, msg: "连接已断开" });
+      // 未决请求全部失败，避免界面一直转圈；写操作标记结果未知
+      for (const slot of this.pending.values()) {
+        clearTimeout(slot.timer);
+        if (slot.write) slot.resolve({ ok: false, code: 6, unknown: true, msg: `连接已断开；${UNKNOWN_MSG}` });
+        else slot.resolve({ ok: false, code: 6, msg: "连接已断开" });
       }
       this.pending.clear();
 
@@ -107,11 +122,16 @@ export class Link {
    * 发一条指令并等应答。
    * @param {string} cmd
    * @param {string[]} args
-   * @param {number} timeoutMs
-   * @returns {Promise<{ok:boolean, data?:string, code?:number, msg?:string}>}
+   * @param {number} timeoutMs 默认 10 秒，覆盖只读查询 3 秒 × 3 次的重试预算
+   * @returns {Promise<{ok:boolean, data?:string, code?:number, msg?:string, unknown?:boolean}>}
    */
-  cmd(cmd, args = [], timeoutMs = 8000) {
-    return this._request({ type: "cmd", cmd, args }, timeoutMs);
+  async cmd(cmd, args = [], timeoutMs = 10000) {
+    const write = isWrite(cmd, args);
+    const res = await this._request({ type: "cmd", cmd, args }, timeoutMs);
+    if (!res.ok && res.code === 9 && write) {
+      return { ...res, unknown: true, msg: UNKNOWN_MSG };
+    }
+    return res;
   }
 
   login(password) {
@@ -148,9 +168,13 @@ export class Link {
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        resolve({ ok: false, code: 9, msg: "TIMEOUT（服务端未在时限内应答）" });
+        if (isWrite(msg.cmd, msg.args)) {
+          resolve({ ok: false, code: 9, unknown: true, msg: UNKNOWN_MSG });
+        } else {
+          resolve({ ok: false, code: 9, msg: "TIMEOUT（服务端未在时限内应答）" });
+        }
       }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, timer, write: isWrite(msg.cmd, msg.args) });
       this.ws.send(JSON.stringify({ ...msg, id }));
     });
   }

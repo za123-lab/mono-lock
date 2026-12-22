@@ -22,8 +22,9 @@ async function main() {
   log.info("BOOT", `模式 ${cfg.mock ? "mock（虚拟门锁）" : "正常（等待真板子）"}  Node ${process.version}`);
 
   const store = await new Store(cfg.dataDir, cfg).init();
-  cfg.cursor = cfg.mock ? 0 : store.records.reduce((n,r) =>
-    r.deviceId === cfg.deviceId ? Math.max(n,r.eventId ?? 0) : n,0);
+  // 重启后以已落盘的最近事件号作为 SYNC 游标；mock 复用数据目录时同样适用。
+  cfg.cursor = store.records.reduce((n, r) =>
+    r.deviceId === cfg.deviceId ? Math.max(n, r.eventId ?? 0) : n, 0);
   const device = new DeviceLink(cfg);
 
   /** 供 Protocol 用的广播器，等 hub 建好再赋值。 */
@@ -33,17 +34,13 @@ async function main() {
   const protocol = new Protocol(store, device, broadcast);
   hub = new BrowserHub(cfg, { device, protocol, store });
 
+  // 设备重连握手并完成 SYNC 回放后，由 DeviceLink 发 STAT 校准；先挂监听再起设备端口。
+  device.on("stat", (data) => {
+    if (protocol.applyStat(data)) log.info("PROTO", "STAT 已校准设备快照");
+  });
+
   // 先起设备端口：mock 要连回来，必须比它先监听
   await device.start();
-
-  // 把 STAT 应答解析挂到「浏览器发 STAT」这条路上（见 ws.js），
-  // 另外设备重连握手后主动拉一次，用同一套解析。
-  device.on("hello", () => {
-    setTimeout(async () => {
-      const res = await device.send("STAT", [], { silent: true });
-      if (res.ok) protocol.applyStat(res.data);
-    }, 300);
-  });
 
   const httpServer = createHttpServer(cfg);
   hub.attach(httpServer).startHeartbeat();

@@ -2,7 +2,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
-import { LineSplitter, decode, encode, ERR_NAMES } from "./frame.js";
+import { LineSplitter, decode, encode, ERR_NAMES, replyMatchesRequest } from "./frame.js";
 import { log } from "./log.js";
 
 export class DeviceLink extends EventEmitter {
@@ -16,6 +16,10 @@ export class DeviceLink extends EventEmitter {
     this.pending = [];
     this.stat = {state:0,cards:null,fps:null,at:0};
     this.lastEvent = cfg.cursor ?? 0;
+    this.syncRemaining = null;
+    this.syncDone = false;
+    this.syncTimer = null;
+    this.syncError = null;
   }
 
   async start() {
@@ -43,6 +47,7 @@ export class DeviceLink extends EventEmitter {
     clearInterval(this.pingTimer);
     clearInterval(this.watchdog);
     clearInterval(this.timeSyncTimer);
+    clearTimeout(this.syncTimer);
     for (const p of this.pending) {
       clearTimeout(p.timer);
       p.resolve({ ok: false, code: 6, msg: "服务端关闭", seq: p.seq });
@@ -69,6 +74,11 @@ export class DeviceLink extends EventEmitter {
     this.stat = {state:0,cards:null,fps:null,at:0};
     this.lastSeen = Date.now();
     this.adminSessionAt = 0;
+    this.syncRemaining = null;
+    this.syncDone = false;
+    this.syncError = null;
+    clearTimeout(this.syncTimer);
+    this.syncTimer = null;
     log.info("NET", `设备已接入 ${peer}，等待 HELLO`);
 
     socket.setNoDelay(true);
@@ -84,6 +94,10 @@ export class DeviceLink extends EventEmitter {
       this.online = false;
       this.handshaken = false;
       this.adminSessionAt = 0;
+      this.syncRemaining = null;
+      this.syncDone = false;
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
       this._rejectAll(6, "链路断开");
       this.emit("state", this.state());
     });
@@ -130,6 +144,8 @@ export class DeviceLink extends EventEmitter {
       fps: this.stat.fps,
       admin: Date.now() - this.adminSessionAt < this.cfg.sessionMs,
       adminAt: this.adminSessionAt,
+      synced: this.syncDone,
+      syncError: this.syncError,
     };
   }
 
@@ -150,16 +166,30 @@ export class DeviceLink extends EventEmitter {
         this.socket.write(encode(seq,"reply","HELLO",[String(Math.floor(Date.now()/1000))]));
         this.emit("hello",this.info);
         this.emit("state",this.state());
-        this.send("SYNC",[String(this.lastEvent)]);
+        this._requestSync();
       } else if (kind === "event") {
-        if (seq <= this.lastEvent) continue;
+        if (seq <= this.lastEvent) {
+          // 游标只增不减；重复回放静默忽略，乱序小号告警但不越过游标
+          if (seq < this.lastEvent) log.warn("NET", `忽略乱序事件 ${seq}（当前游标 ${this.lastEvent}）`);
+          continue;
+        }
         this.lastSeen = Date.now();
         this.lastEvent = seq;
         this.emit("event",frame);
+        if (this.syncRemaining !== null) {
+          this.syncRemaining -= 1;
+          if (this.syncRemaining <= 0) this._finishSync();
+        }
       } else if (kind === "reply" || kind === "error") {
         const i = this.pending.findIndex(p => p.seq === seq && p.cmd === cmd);
         if (i < 0) continue;
-        const [p] = this.pending.splice(i,1);
+        const p = this.pending[i];
+        // 应答形状必须与请求匹配；不匹配的迟到/错操作应答不改变状态，也不续活
+        if (kind === "reply" && !replyMatchesRequest(cmd, p.args, frame.args)) {
+          log.warn("NET", `${cmd} 应答形状与请求不匹配，已忽略`);
+          continue;
+        }
+        this.pending.splice(i,1);
         clearTimeout(p.timer);
         this.lastSeen = Date.now();
         if (code === 8) this.adminSessionAt = 0;
@@ -168,6 +198,54 @@ export class DeviceLink extends EventEmitter {
         p.resolve(code ? {ok:false,code,msg:ERR_NAMES[code],seq} : {ok:true,data,seq});
       }
     }
+  }
+
+  /** HELLO 后请求补传；收到 count 后等待回放完成，再发 STAT 校准状态。 */
+  _requestSync() {
+    this.syncDone = false;
+    this.syncRemaining = null;
+    this.syncError = null;
+    clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    const after = String(this.lastEvent);
+    this.send("SYNC", [after]).then((res) => {
+      if (!this.handshaken || !res) return;
+      if (!res.ok) {
+        if (res.code === 10) {
+          this.syncError = "CONFLICT";
+          log.error("NET", `SYNC 游标缺口（afterId=${after}），需人工核对后从 0 重新拉取`);
+        } else {
+          this.syncError = res.msg ?? "SYNC_FAIL";
+          log.warn("NET", `SYNC 失败 code=${res.code}`);
+        }
+        return;
+      }
+      const count = Number(String(res.data ?? "").trim().split(/\s+/).pop());
+      if (!Number.isSafeInteger(count) || count < 0) {
+        this.syncError = "PARAM";
+        log.warn("NET", "SYNC 应答无法解析");
+        return;
+      }
+      this.syncRemaining = count;
+      log.info("NET", `SYNC 待补事件 ${count} 条（afterId=${after}）`);
+      if (count === 0) return this._finishSync();
+      this.syncTimer = setTimeout(() => {
+        if (!this.handshaken || this.syncRemaining === null) return;
+        log.error("NET", `SYNC 回放超时：仍缺 ${this.syncRemaining} 条，断开重连`);
+        this.socket?.destroy();
+      }, this.cfg.syncTimeoutMs ?? 15_000);
+    }).catch(() => {});
+  }
+
+  _finishSync() {
+    clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    this.syncRemaining = null;
+    this.syncDone = true;
+    log.info("NET", "SYNC 回放完成，发送 STAT 校准");
+    this.send("STAT", [], { silent: true }).then((res) => {
+      if (res?.ok) this.emit("stat", res.data);
+    }).catch(() => {});
   }
 
   _rejectAll(code, msg) {
@@ -189,7 +267,7 @@ export class DeviceLink extends EventEmitter {
     // 只自动重发无副作用查询。开锁超时意味着结果未知。
     let retries = ["PING","STAT","CARDS","CARD","FPCNT"].includes(cmd) ? this.cfg.cmdRetries : 0;
     return new Promise(resolve => {
-      const p = {seq,cmd,resolve};
+      const p = {seq,cmd,args,resolve};
       const attempt = () => {
         this.socket.write(raw);
         p.timer = setTimeout(() => {

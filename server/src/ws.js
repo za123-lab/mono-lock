@@ -61,10 +61,16 @@ export class BrowserHub {
     });
     this.wss.on("connection", (ws, req) => this._onConnection(ws, req));
 
-    // 日志只推给「当前已登录」的连接
+    // 日志只推给「当前已登录且会话仍有效」的连接
     this._unsubLog = onLog((entry) => {
       for (const ws of this.clients) {
-        if (ws.authed && ws.readyState === 1) this._send(ws, { type: "log", ...entry });
+        if (ws.readyState !== 1 || !ws.authed) continue;
+        if (!this._isSessionValid(ws)) {
+          ws.authed = false;
+          this._send(ws, { type: "error", code: 8, msg: "会话已过期，请重新登录" });
+          continue;
+        }
+        this._send(ws, { type: "log", ...entry });
       }
     });
 
@@ -91,22 +97,38 @@ export class BrowserHub {
   }
 
   /**
-   * 源检查：只接受同源，或显式配置过的白名单。
+   * 源检查：只接受回环/配置主机，且 Origin 同源或显式白名单。
    * @param {string|undefined} origin
    * @param {import("node:http").IncomingMessage} req
    */
   _originAllowed(origin, req) {
-    // 非浏览器客户端（自动化脚本、curl）不带 Origin，按 Host 校验
-    if (!origin) return this.allowedOrigins.has("*") || Boolean(req.headers.host);
+    if (!this._hostAllowed(req)) return false;
+    // 非浏览器客户端（自动化脚本、curl）不带 Origin，Host 已校验
+    if (!origin) return true;
     if (this.allowedOrigins.has("*") || this.allowedOrigins.has(origin)) return true;
     // 同源：Origin 的主机部分等于请求的 Host
     try {
       const o = new URL(origin);
-      const host = String(req.headers.host ?? "");
-      return o.host === host;
+      const host = String(req.headers.host ?? "").toLowerCase();
+      return (o.protocol === "http:" || o.protocol === "https:") && o.host.toLowerCase() === host;
     } catch {
       return false;
     }
+  }
+
+  /** Host 校验：默认只接受本机回环地址或显式配置的监听主机。 */
+  _hostAllowed(req) {
+    const host = String(req.headers.host ?? "").toLowerCase();
+    if (!host) return false;
+    const port = this.cfg.webPort;
+    const allowed = new Set([
+      `127.0.0.1:${port}`,
+      `localhost:${port}`,
+      `[::1]:${port}`,
+    ]);
+    const h = String(this.cfg.host ?? "").toLowerCase();
+    if (h && h !== "0.0.0.0" && h !== "::") allowed.add(`${h}:${port}`);
+    return allowed.has(host);
   }
 
   /** @param {import("ws").WebSocket} ws */
@@ -177,15 +199,19 @@ export class BrowserHub {
       return;
     }
 
-    // 4. 授权门：未登录只放行白名单类型
+    // 4. 会话有效性：过期或设备断开后立即失效；未登录只放行白名单类型
     const openTypes = new Set(["login", "logout", "ping"]);
-    if (!ws.authed && !openTypes.has(msg.type)) {
-      if (msg.type === "cmd" && PRELOGIN_CMDS.has(String(msg.cmd ?? "").toUpperCase())) {
-        // 允许，继续往下走
-      } else {
-        this._send(ws, { type: "error", code: 8, msg: "未登录" });
+    const isPreloginCmd = msg.type === "cmd" && PRELOGIN_CMDS.has(String(msg.cmd ?? "").toUpperCase());
+    if (ws.authed && !this._isSessionValid(ws)) {
+      ws.authed = false;
+      if (!openTypes.has(msg.type) && !isPreloginCmd) {
+        this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
         return;
       }
+    }
+    if (!ws.authed && !openTypes.has(msg.type) && !isPreloginCmd) {
+      this._send(ws, { type: "error", code: 8, msg: "未登录" });
+      return;
     }
 
     switch (msg.type) {
@@ -219,8 +245,8 @@ export class BrowserHub {
       this._send(ws, { type: "auth", ok: false, msg: "PIN 需为 6 位数字" });
       return;
     }
-    if (!this.device.online) {
-      this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备离线" });
+    if (!this.device.online || !this.device.handshaken) {
+      this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备未就绪" });
       return;
     }
 
@@ -233,32 +259,35 @@ export class BrowserHub {
       return;
     }
 
+    log.info("WS", "登录成功");
     ws.authed = true;
     ws.authedAt = Date.now();
-    log.info("WS", "登录成功");
     this._send(ws, { type: "auth", ok: true, expiresIn: this.sessionMs / 1000 });
+    this._send(ws, { type: "state", ...this.device.state() });
     this._send(ws, { type: "logs", items: logHistory() });
     this._send(ws, { type: "users", items: this.store.users });
   }
 
   _onLogout(ws) {
     ws.authed = false;
+    delete ws.authedAt;
     this._send(ws, { type: "auth", ok: false, msg: "已退出" });
   }
 
-  /** 授权是否仍然有效（滑动续期，只有管理动作才调用）。 */
-  _authValid(ws) {
+  /** 会话是否仍有效（不发送提示）。滑动续期只由成功管理动作更新。 */
+  _isSessionValid(ws) {
     if (!ws.authed) return false;
-    if (!this.device.online) {
-      ws.authed = false;
-      return false;
-    }
-    if (Date.now() - (ws.authedAt ?? 0) > this.sessionMs) {
-      ws.authed = false;
-      this._send(ws, { type: "error", code: 8, msg: "会话已过期，请重新登录" });
-      return false;
-    }
+    if (!this.device.online || !this.device.handshaken) return false;
+    if (Date.now() - (ws.authedAt ?? 0) > this.sessionMs) return false;
     return true;
+  }
+
+  /** 授权是否仍然有效（管理动作入口，失效时提示重新登录）。 */
+  _authValid(ws) {
+    if (this._isSessionValid(ws)) return true;
+    ws.authed = false;
+    this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
+    return false;
   }
 
   /** 管理动作 → 续期。只读查询不续期（04 §6.3）。 */
@@ -295,10 +324,18 @@ export class BrowserHub {
     // 只记操作名、结果、时延；不记原始参数（可能含 PIN）
     log.info("CMD", `${cmd} → ${res.ok ? "OK" : `ERR ${res.code}`} ${ms}ms`);
 
-    if (!res.ok && res.code === 8) ws.authed = false;
-    else this._touch(ws, cmd);
-
-    if (cmd === "STAT" && res.ok) this.protocol.applyStat(res.data);
+    if (!res.ok && res.code === 8) {
+      // 设备侧管理员授权已失效：所有浏览器会话一起撤销
+      this.revokeAll("设备撤销授权");
+    } else if (res.ok) {
+      // 仅成功的管理动作续期；PING/STAT 与失败指令不续期
+      if (cmd !== "PING" && cmd !== "STAT") {
+        this._touch(ws, cmd);
+        this.protocol.noteAdminAction(true);
+      }
+      if (cmd === "STAT") this.protocol.applyStat(res.data);
+      if (cmd === "USER") this._syncUserResult(args, res);
+    }
 
     this._send(ws, {
       type: "reply",
@@ -306,6 +343,25 @@ export class BrowserHub {
       ok: res.ok,
       ...(res.ok ? { data: res.data } : { code: res.code, msg: res.msg }),
     });
+
+    // 管理员改密后撤销所有连接授权（含当前连接），页面需重新登录
+    if (res.ok && cmd === "SETAPW") this.revokeAll("管理员改密");
+  }
+
+  /** USER 子操作成功后同步服务端缓存，并把最新用户列表推给已授权页面。 */
+  _syncUserResult(args, res) {
+    if (!res.ok) return;
+    const sub = args[0];
+    if (sub === "ADD") {
+      this.store.upsertUser(args[1], args[2]);
+    } else if (sub === "DEL") {
+      this.store.removeUser(args[1]);
+      if (this.store.labels.users) delete this.store.labels.users[args[1]];
+      this.store.save("labels");
+    } else {
+      return;
+    }
+    this.broadcast({ type: "users", items: this.store.users });
   }
 
   _onRecords(ws, msg) {
@@ -326,14 +382,30 @@ export class BrowserHub {
   }
 
   _onLabels(ws, msg) {
-    if (msg.set && msg.kind && msg.key) {
-      const bucket = msg.kind === "fp" ? "fps" : "cards";
-      const value = String(msg.value ?? "").trim().slice(0, 24);
-      if (value) this.store.labels[bucket][msg.key] = value;
-      else delete this.store.labels[bucket][msg.key];
-      this.store.save("labels", { immediate: true });
+    if (msg.set && msg.kind && msg.key != null) {
+      const kind = String(msg.kind).toLowerCase();
+      const bucket =
+        kind === "fp" || kind === "fps" ? "fps" :
+        kind === "user" || kind === "users" ? "users" :
+        kind === "card" || kind === "cards" ? "cards" : null;
+      const key = String(msg.key);
+      const keyOk =
+        bucket === "fps" ? /^\d{1,3}$/.test(key) :
+        bucket === "cards" ? /^[A-F0-9]{8}$/.test(key) :
+        bucket === "users" ? /^[1-9]\d?$/.test(key) : false;
+      if (bucket && keyOk) {
+        this.store.labels[bucket] ??= {};
+        const value = String(msg.value ?? "").trim().slice(0, 24);
+        if (value) {
+          this.store.labels[bucket][key] = value;
+          if (bucket === "users") this.store.upsertUser(key, value);
+        } else {
+          delete this.store.labels[bucket][key];
+        }
+        this.store.save("labels");
+      }
     }
-    this._send(ws, { type: "labels", ...this.store.labels });
+    this.broadcast({ type: "labels", ...this.store.labels });
   }
 
   /** 某天考勤：用户 × 上班/下班。 */
@@ -357,6 +429,7 @@ export class BrowserHub {
     for (const ws of this.clients) {
       if (ws.authed) {
         ws.authed = false;
+        delete ws.authedAt;
         n++;
         this._send(ws, { type: "error", code: 8, msg: `会话已撤销（${reason}）` });
       }
@@ -370,10 +443,29 @@ export class BrowserHub {
     ws.send(JSON.stringify(msg));
   }
 
+  /**
+   * 广播给已授权且会话有效的连接。
+   * state 的在线/就绪摘要额外发给未登录连接（登录页需要判断能否登录），
+   * 其余记录、事件、用户、日志等敏感消息一律不向未登录连接推送。
+   */
   broadcast(msg) {
     const text = JSON.stringify(msg);
+    const isState = msg.type === "state";
+    const publicText = isState
+      ? JSON.stringify({ type: "state", online: Boolean(msg.online), ready: Boolean(msg.ready) })
+      : null;
     for (const ws of this.clients) {
-      if (ws.readyState === 1) ws.send(text);
+      if (ws.readyState !== 1) continue;
+      if (ws.authed) {
+        if (this._isSessionValid(ws)) {
+          ws.send(text);
+          continue;
+        }
+        ws.authed = false;
+        delete ws.authedAt;
+        this._send(ws, { type: "error", code: 8, msg: "会话已过期，请重新登录" });
+      }
+      if (publicText) ws.send(publicText);
     }
   }
 

@@ -218,7 +218,7 @@
               开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁（前后可夹任意数字）。仅对用户密码生效，管理员与临时密码仍要求精确 6 位。
             </p>
 
-            <!-- 状态可见：当前值来自 MODE PEEK 无参查询（协议 v4.2），不用盲开关 -->
+            <!-- 状态可见：当前值来自 MODE PEEK 无参查询（协议 v5.0），不用盲开关 -->
             <div class="switch-row">
               <div class="switch-row__state">
                 <span class="dot" id="peek-dot" data-on="0"></span>
@@ -457,7 +457,7 @@
             <span class="chapter__no">09</span>
             <h2 class="chapter__title">临时密码</h2>
             <p class="chapter__lead">
-              给访客用的限时口令。生成时指定截止时刻与可用次数（0 = 不限次），门锁按自身时钟裁决过期；对时完成前所有临时密码一律拒绝。最多 5 条。
+              给访客用的限时口令。生成时指定截止时刻与可用次数（0 = 不限次），门锁按自身时钟裁决过期；对时完成前所有临时密码一律拒绝。最多 32 条。
             </p>
           </header>
 
@@ -496,7 +496,7 @@
               <button class="btn btn--ghost" id="temp-clear" type="button">清空全部（TEMPPW CLR）</button>
             </div>
             <p class="empty">
-              协议只定义了「按位数读取」与「按密码删除」，没有列表指令；下表按 index 0~4 逐条读取，读到 CARD_NF 即视为该位为空。
+              协议 v5 只回显 ref 与有效期，不回读 PIN；列表按 TEMPPW LIST 数量逐条读取，删除按 ref 执行。
             </p>
           </div>
         </section>

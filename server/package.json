@@ -2,7 +2,7 @@
   "name": "lock-server",
   "version": "0.1.0",
   "private": true,
-  "description": "二周目联网电子锁本地服务端：TCP 接 ESP8266（协议 v4.1）+ WebSocket/HTTP 给浏览器",
+  "description": "二周目联网电子锁本地服务端：TCP 接 ESP8266（协议 v5.0）+ WebSocket/HTTP 给浏览器",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node index.js",
     "mock": "node index.js --mock",
+    "test": "node --test",
     "check": "node --check index.js && node --check src/frame.js && node --check src/config.js && node --check src/log.js && node --check src/store.js && node --check src/device.js && node --check src/protocol.js && node --check src/ws.js && node --check src/http.js && node --check src/mock.js"
   },
   "dependencies": {
