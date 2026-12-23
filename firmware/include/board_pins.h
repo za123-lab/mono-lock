@@ -10,12 +10,12 @@
  * marked "草案待核" and must not be added until checked on hardware.
  */
 
-/* LED0 (red / locked): VDD3V3 -> 330R -> LED -> PF9, active low. */
+/* LED0 (D1 / locked, red on the actual board): VDD3V3 -> 330R -> LED -> PF9, active low. */
 #define PIN_LED0_PORT GPIOF
 #define PIN_LED0_PIN 9u
 #define PIN_LED0_MASK (1UL << PIN_LED0_PIN)
 
-/* LED1 (green / unlocked): VDD3V3 -> 330R -> LED -> PF10, active low. */
+/* LED1 (D2 / unlocked, red on the actual board too): VDD3V3 -> 330R -> LED -> PF10, active low. */
 #define PIN_LED1_PORT GPIOF
 #define PIN_LED1_PIN 10u
 #define PIN_LED1_MASK (1UL << PIN_LED1_PIN)

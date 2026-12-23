@@ -1,8 +1,8 @@
 # Keil MDK 工程（STM32F407ZET6 / GEC-M4）
 
 本目录是目标固件的 Keil MDK 工程，当前只包含最小上板验证骨架（`firmware/src/main.c`）：
-按 GEC-M4 原理图交替点亮 `PF9`（LED0，红）和 `PF10`（LED1，绿），用于确认
-Keil 编译链接、J-Link SWD 下载、8 MHz HSE 时钟配置和板卡引脚。
+按 GEC-M4 原理图交替点亮 `PF9`（LED0/D1）和 `PF10`（LED1/D2），用于确认
+Keil 编译链接、J-Link SWD 下载、8 MHz HSE 时钟配置和板卡引脚。实板确认 D1/D2 两颗 LED 均为红色。
 
 > 这不是 v6 电子锁应用固件。锁控业务、FreeRTOS 和联网仍按
 > [docs/10](../docs/10-现代化改造任务书.md)、[docs/14](../docs/14-FreeRTOS接入规范.md) 实施。
@@ -86,8 +86,8 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 
 `../include/board_pins.h` 仅收录 `docs/03-引脚分配表.md` 中状态为“板载已核”的引脚：
 
-- LED0：PF9，VDD3V3 → 330R → LED → PF9，低电平点亮。
-- LED1：PF10，VDD3V3 → 330R → LED → PF10，低电平点亮。
+- LED0：D1，PF9，VDD3V3 → 330R → LED → PF9，低电平点亮，实板为红色。
+- LED1：D2，PF10，VDD3V3 → 330R → LED → PF10，低电平点亮，实板同为红色。
 - BEEP：PF8，经 S8050 NPN 三极管驱动，高电平有效（尚未实测）。
 - KEY0~3：PA0 / PE2 / PE3 / PE4，低有效。
 
