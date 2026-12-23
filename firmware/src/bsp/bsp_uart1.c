@@ -189,8 +189,11 @@ bsp_uart1_tx_result_t bsp_uart1_send_heartbeat(const uint8_t *data, uint32_t len
         if (request_abort != 0U)
         {
             /* 非阻塞：DMA 中止完成由 DMA2 Stream7 中断触发 UART_DMATxOnlyAbortCallback
-             * -> HAL_UART_AbortTransmitCpltCallback；若 DMA 已不忙 HAL 会同步回调。 */
+             * -> HAL_UART_AbortTransmitCpltCallback；若 DMA 已不忙 HAL 会同步回调。
+             * 仍放在临界区内，保证同步回调对 g_hb_tx_failed 的读-改-写不被错误 ISR 打断。 */
+            taskENTER_CRITICAL();
             (void)HAL_UART_AbortTransmit_IT(&huart1);
+            taskEXIT_CRITICAL();
         }
         return BSP_UART1_TX_SKIPPED_BUSY;
     }
