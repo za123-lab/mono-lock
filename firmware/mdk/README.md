@@ -1,11 +1,12 @@
 # Keil MDK 工程（STM32F407ZET6 / GEC-M4）
 
-本目录是目标固件的 Keil MDK 工程，当前只包含最小上板验证骨架（`firmware/src/main.c`）：
-按 GEC-M4 原理图交替点亮 `PF9`（LED0/D1）和 `PF10`（LED1/D2），用于确认
-Keil 编译链接、J-Link SWD 下载、8 MHz HSE 时钟配置和板卡引脚。实板确认 D1/D2 两颗 LED 均为红色。
+本目录是目标固件的 Keil MDK 工程，已由最小 LED 骨架升级为 **RT1 FreeRTOS 最小系统**：
+FreeRTOS-Kernel V11.3.3（RVDS/ARM_CM4F 端口）+ STM32CubeF4 HAL 1.8.1 驱动，SysTick 专供内核、
+TIM6 提供 HAL 独立 1ms 时基；运行 Lock / Health / 合成事件三个静态任务。板载双灯（PF9/PF10，实板红色）作模拟输出：LED0=锁定空闲常亮、LED1=模拟开锁输出（合成请求触发，保持 5s 后自动撤销，期内重复请求不续期）。HSE 8MHz 经 PLL 配置为 168MHz。
 
-> 这不是 v6 电子锁应用固件。锁控业务、FreeRTOS 和联网仍按
-> [docs/10](../docs/10-现代化改造任务书.md)、[docs/14](../docs/14-FreeRTOS接入规范.md) 实施。
+> 仍是 v6 应用前的调度骨架：**尚无锁控业务、存储与联网**，输出仅为板载指示灯/模拟输出，
+> 不得据此宣称门禁功能。业务与联网按 [docs/10](../../docs/10-现代化改造任务书.md)、
+> [docs/14](../../docs/14-FreeRTOS接入规范.md) 继续实施。
 
 ## 1. 工程配置
 
@@ -49,6 +50,8 @@ pwsh -NoProfile -File .\tools\build-keil.ps1 -Rebuild
 - `Program Size: Code=924 RO-data=424 RW-data=24 ZI-data=1024`
 - 生成 `firmware/mdk/Objects/lock.axf`（20,992 字节）与 `lock.hex`（3,913 字节）
 
+同机以 `ba77514` 的已提交固件文件在独立目录重建通过，生成的 HEX 摘要与工作目录一致。复现方法和 SHA-256 见 [05 调试记录](../../docs/05-调试记录.md)。
+
 ## 3. 下载与上板
 
 方式一：Keil uVision 打开 `lock.uvprojx`，确认调试器为 J-Link / SWD，点击 Download（F8）。
@@ -84,7 +87,7 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 
 ## 4. 引脚依据
 
-`../include/board_pins.h` 仅收录 `docs/03-引脚分配表.md` 中状态为“板载已核”的引脚：
+`../include/board_pins.h` 仅收录 [03 引脚分配表](../../docs/03-引脚分配表.md) 中状态为“板载已核”的引脚：
 
 - LED0：D1，PF9，VDD3V3 → 330R → LED → PF9，低电平点亮，实板为红色。
 - LED1：D2，PF10，VDD3V3 → 330R → LED → PF10，低电平点亮，实板同为红色。
@@ -93,6 +96,35 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 
 ## 5. 后续迁移注意
 
-- FreeRTOS 目标端口应从 GCC `portable/GCC/ARM_CM4F` 改为 ARMCC/RVDS `portable/RVDS/ARM_CM4F`，并同步 [docs/14](../docs/14-FreeRTOS接入规范.md)。
+- ARMCC 5 采用 `portable/RVDS/ARM_CM4F`，接入与替换 SysTick 轮询的步骤见 [docs/14](../../docs/14-FreeRTOS接入规范.md)。
 - 当前 `firmware/platformio.ini` 仅保留历史骨架和 `native` 主机测试配置，不再作为目标固件构建入口。
-- 本目录尚未接入 HAL 驱动、FreeRTOS、锁控业务或联网，不得据此宣称 v6 固件功能或实板业务验收完成。
+- 已接入 HAL 驱动与 FreeRTOS 最小系统；**锁控业务、存储与联网仍未接入**，不得据此宣称 v6 固件功能或实板业务验收完成。
+
+## 6. FreeRTOS + HAL 最小系统（RT1）
+
+### 依赖来源（firmware/third_party/）
+
+| 组件 | 版本 / 提交 | 位置 |
+|---|---|---|
+| FreeRTOS-Kernel | V11.3.3 / `89592801dd8b73329a7583719b7e3567b50910e5`（RVDS ARM_CM4F 端口） | `firmware/third_party/freertos/` |
+| STM32CubeF4 HAL | v1.27.1 / `52757b5e33259a088509a777a9e3a5b971194c7d`，HAL 1.8.1 | `firmware/third_party/stm32cubef4/Drivers/STM32F4xx_HAL_Driver/` |
+| CMSIS | 5（随 CubeF4，含 `cmsis_armcc.h` 支持 ARMCC5） | `firmware/third_party/stm32cubef4/Drivers/CMSIS/` |
+
+白名单与许可证见 `firmware/third_party/README.md`。CMSIS5 头放在包含路径最前，覆盖 DFP 旧 CMSIS4.2 同名头。
+
+### 关键落点
+
+- `firmware/include/FreeRTOSConfig.h`：照 docs/14 §2.1；1000Hz、全部静态分配、栈溢出检查、SysTick/PendSV/SVC 映射到端口。
+- `firmware/include/stm32f4xx_hal_conf.h`：仅开 `HAL/RCC/CORTEX/GPIO/TIM/PWR/DMA/FLASH/UART` 模块（与所编 .c 一致）。
+- `firmware/src/bsp/bsp_hal_timebase.c`：覆写 `HAL_InitTick/SuspendTick/ResumeTick`，`TIM6_DAC_IRQHandler`→`HAL_IncTick`（只对 TIM6）。
+- `firmware/src/rtos/rtos_start.c`：静态创建 Lock/Health/Event 三任务与事件队列；`rtos_hooks.c`：栈溢出/断言故障停机。
+- `firmware/src/main.c`：`HAL_Init()` →（用 HAL）`SystemClock_Config()` HSE8→PLL168MHz → LED → 启动调度器。**SysTick 不在 HAL 初始化**，留给内核。
+
+### 资源与实测（2026-12-23）
+
+- ARMCC5 全量重建：`0 Error(s) 0 Warning(s)`，`Code=53106 RO=458 RW=224 ZI=12128`。
+- 实板（GEC-M4 + J-Link）：`SystemCoreClock=168MHz`、`RCC_CFGR=0x940A`(PLL)、`CPACR=0x00F00000`(FPU)、`NVIC IP[54]=0xE0`(TIM6=14)；HAL tick 与内核 tick 各约 1000/s 且不双计数；`ICSR/CFSR/HFSR=0` 无故障。
+- T18 三阶段（DWT，n=50）：阶段1≈1000.0Hz、阶段2≈1000.1Hz、阶段3 HAL≈1008Hz/内核≈1012Hz。
+- USART1(PA9/PA10)+DMA：RX 循环 DMA+IDLE；**FromISR 唤醒经 TX-DMA 完成中断**验证（`g_uart_isr=g_uart_wake` 递增、`timeout`≈3/s、`latency_max=0`）；RX 外部回环(3-4 短接)已验证：`g_uart_bytes` 增长、`NDTR` 递减。
+- 四键(PA0/PE2/PE3/PE4) `g_key_press=[1,1,1,1]`、蜂鸣 `g_beep_on_count=4`；模拟输出 5s 撤销/重复不续期正常。
+- 探针：`pwsh -NoProfile -File tools/probe-rtos.ps1`（读双时基/时钟源/健康量）。主机纯 C 用例：`bash tools/run-native-tests.sh`（WSL gcc）。

@@ -303,7 +303,10 @@
   uint32_t SystemCoreClock = 84000000;
 #endif /* STM32F401xx */
 
-  __I uint8_t AHBPrescTable[16] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 7, 8, 9};
+  const uint8_t AHBPrescTable[16] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 7, 8, 9};
+  /* RT1：ST CMSIS5 的 system_stm32f4xx.h 声明了 APBPrescTable，HAL rcc.c 引用它；
+   * 原 DFP system.c 只定义 AHB 表，此处补齐 APB 表以满足链接（数值取 ST 原值）。 */
+  const uint8_t APBPrescTable[8] = {0, 0, 0, 0, 1, 2, 3, 4};
 
 /**
   * @}

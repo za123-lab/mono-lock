@@ -359,9 +359,9 @@
             <useXO>0</useXO>
             <VariousControls>
               <MiscControls />
-              <Define>STM32F40_41xxx,HSE_VALUE=8000000</Define>
+              <Define>STM32F40_41xxx,STM32F407xx,HSE_VALUE=8000000,USE_HAL_DRIVER</Define>
               <Undefine />
-              <IncludePath>..\include;.\RTE\Device\STM32F407ZE</IncludePath>
+              <IncludePath>..\third_party\stm32cubef4\Drivers\CMSIS\Device\ST\STM32F4xx\Include;..\third_party\stm32cubef4\Drivers\CMSIS\Include;..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Inc;..\third_party\freertos\include;..\third_party\freertos\port;..\include;.\RTE\Device\STM32F407ZE</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -401,7 +401,49 @@
         </TargetArmAds>
       </TargetOption>
       <Groups>
-        <Group><GroupName>Source</GroupName><Files><File><FileName>main.c</FileName><FileType>1</FileType><FilePath>..\src\main.c</FilePath></File></Files></Group><Group><GroupName>::CMSIS</GroupName><Files /></Group><Group><GroupName>::Device</GroupName><Files><File><FileName>RTE_Device.h</FileName><FileType>5</FileType><FilePath>RTE\Device\STM32F407ZE\RTE_Device.h</FilePath></File><File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>RTE\Device\STM32F407ZE\system_stm32f4xx.c</FilePath></File><File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>RTE\Device\STM32F407ZE\startup_stm32f40_41xxx.s</FilePath></File></Files></Group></Groups>
+        <Group><GroupName>Application</GroupName><Files>
+            <File><FileName>main.c</FileName><FileType>1</FileType><FilePath>..\src\main.c</FilePath></File>
+            <File><FileName>bsp_led.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_led.c</FilePath></File>
+            <File><FileName>bsp_hal_timebase.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_hal_timebase.c</FilePath></File>
+            <File><FileName>rtos_start.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_start.c</FilePath></File>
+            <File><FileName>rtos_hooks.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_hooks.c</FilePath></File>
+            <File><FileName>lock_deadline.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_deadline.c</FilePath></File>
+            <File><FileName>lock_wait.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_wait.c</FilePath></File>
+            <File><FileName>bsp_uart1.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_uart1.c</FilePath></File>
+            <File><FileName>bsp_keys.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_keys.c</FilePath></File>
+            <File><FileName>bsp_beep.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_beep.c</FilePath></File>
+            <File><FileName>bsp_clock_probe.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_clock_probe.c</FilePath></File>
+            <File><FileName>h1_tasks.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\h1_tasks.c</FilePath></File>
+          </Files></Group>
+        <Group><GroupName>FreeRTOS</GroupName><Files>
+            <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>
+            <File><FileName>queue.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\queue.c</FilePath></File>
+            <File><FileName>list.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\list.c</FilePath></File>
+            <File><FileName>port.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\port\port.c</FilePath></File>
+          </Files></Group>
+        <Group><GroupName>HAL</GroupName><Files>
+            <File><FileName>stm32f4xx_hal.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_cortex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_cortex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_dma.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_dma.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_dma_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_dma_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_gpio.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_gpio.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_pwr.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_pwr.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_pwr_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_pwr_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_flash.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_flash.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_flash_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_flash_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_flash_ramfunc.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_flash_ramfunc.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_rcc.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_rcc.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_rcc_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_rcc_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_tim.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_tim.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_tim_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_tim_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_uart.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_uart.c</FilePath></File>
+          </Files></Group>
+        <Group><GroupName>::CMSIS</GroupName><Files /></Group>
+        <Group><GroupName>::Device</GroupName><Files>
+            <File><FileName>RTE_Device.h</FileName><FileType>5</FileType><FilePath>RTE\Device\STM32F407ZE\RTE_Device.h</FilePath></File>
+            <File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>RTE\Device\STM32F407ZE\system_stm32f4xx.c</FilePath></File>
+            <File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>RTE\Device\STM32F407ZE\startup_stm32f40_41xxx.s</FilePath></File>
+          </Files></Group></Groups>
     </Target>
     </Targets>
 

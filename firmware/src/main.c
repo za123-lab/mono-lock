@@ -1,76 +1,92 @@
 /*
- * Minimal GEC-M4 / STM32F407ZET6 bring-up firmware for Keil MDK.
- * Blinks LED0 and LED1 alternately (active low, see board_pins.h) so the
- * 8 MHz HSE -> 168 MHz PLL clock and SWD/J-Link toolchain can be verified.
- * This is a build/flash skeleton, not the v6 lock application.
+ * GEC-M4 / STM32F407ZET6 —— v6 电子锁目标固件入口（RT1 + H1 第一阶段）。
+ *
+ * 启动顺序：
+ *   1. HAL_Init()：Flash 预取、NVIC 分组、TIM6 1ms 时基（先按复位后的 HSI）。
+ *   2. 阶段1 计时（DWT）：记录 HAL_Init 后 HSI 下每 HAL tick 的 CPU 周期数。
+ *   3. SystemClock_Config()：HSE 8MHz → PLL 168MHz；HAL_RCC_ClockConfig 重配 TIM6。
+ *   4. 阶段2 计时：记录 PLL 切换后每 HAL tick 周期数。
+ *   5. 初始化蜂鸣器、四键、USART1(DMA/IDLE)、板载双灯。
+ *   6. rtos_app_start()：创建 RT1 与 H1 任务并启动调度器（内部含阶段3 计时）。
+ *
+ * 当前仅调度骨架 + 模拟输出 + H1 板级 IO 自检，未接真实门禁与锁驱动。
  */
-
-#include "stm32f4xx.h"
+#include "stm32f4xx_hal.h"
 #include "board_pins.h"
 #include "lock_protocol.h"
+#include "rtos_app.h"
+#include "h1_io.h"
 
 #if LOCK_PROTOCOL_VERSION != 6u
 #error "lock_protocol.h version mismatch"
 #endif
 
-/* Readable by a debugger to confirm the main loop is running. */
-volatile uint32_t g_fw_heartbeat;
+extern void vAssertCalled( const char * pcFile, unsigned long ulLine );
 
-static void gpio_init(void)
-{
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOFEN;
-    (void)RCC->AHB1ENR;
-
-    GPIOF->MODER &= ~((3UL << (PIN_LED0_PIN * 2u)) | (3UL << (PIN_LED1_PIN * 2u)));
-    GPIOF->MODER |= (1UL << (PIN_LED0_PIN * 2u)) | (1UL << (PIN_LED1_PIN * 2u));
-    GPIOF->OTYPER &= ~(PIN_LED0_MASK | PIN_LED1_MASK);
-    GPIOF->PUPDR &= ~((3UL << (PIN_LED0_PIN * 2u)) | (3UL << (PIN_LED1_PIN * 2u)));
-
-    /* Both LEDs start off (active low -> drive high). */
-    GPIOF->BSRRL = (uint16_t)(PIN_LED0_MASK | PIN_LED1_MASK);
-}
-
-static void systick_init(void)
-{
-    SystemCoreClockUpdate();
-    SysTick->LOAD = (SystemCoreClock / 1000u) - 1u;
-    SysTick->VAL = 0u;
-    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
-}
-
-static void delay_ms(uint32_t ms)
-{
-    while (ms-- > 0u) {
-        while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0u) {
-        }
-    }
-}
-
-static void led_write(uint32_t mask, uint8_t on)
-{
-    uint8_t level = on ? (uint8_t)PIN_LED_ON_LEVEL
-                       : (uint8_t)(PIN_LED_ON_LEVEL != 0u ? 0u : 1u);
-    if (level != 0u) {
-        GPIOF->BSRRL = (uint16_t)mask;
-    } else {
-        GPIOF->BSRRH = (uint16_t)mask;
-    }
-}
+static void SystemClock_Config(void);
 
 int main(void)
 {
-    gpio_init();
-    systick_init();
+    if (HAL_Init() != HAL_OK)
+    {
+        vAssertCalled(__FILE__, __LINE__);
+    }
 
-    for (;;) {
-        led_write(PIN_LED0_MASK, 1u);
-        led_write(PIN_LED1_MASK, 0u);
-        g_fw_heartbeat++;
-        delay_ms(500u);
+    /* T18 阶段1：HAL 初始化后（HSI，内核未启动，仅 HAL 毫秒计数）。 */
+    clock_probe_init();
+    g_stage1_cpt = clock_probe_hal_cpt(50U);
 
-        led_write(PIN_LED0_MASK, 0u);
-        led_write(PIN_LED1_MASK, 1u);
-        g_fw_heartbeat++;
-        delay_ms(500u);
+    /* 切换到 168MHz。 */
+    SystemClock_Config();
+
+    /* T18 阶段2：PLL 切换后。 */
+    g_stage2_cpt = clock_probe_hal_cpt(50U);
+
+    /* H1 板级外设。 */
+    bsp_beep_init();
+    bsp_keys_init();
+    bsp_uart1_init();
+
+    /* 板载双灯（先灭）。 */
+    board_leds_init();
+
+    /* 创建任务并启动调度器（阶段3 计时在 Health 首次运行完成）。 */
+    rtos_app_start();
+
+    for (;;)
+    {
+    }
+}
+
+static void SystemClock_Config(void)
+{
+    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+    RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+    RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    RCC_OscInitStruct.PLL.PLLM = 8U;
+    RCC_OscInitStruct.PLL.PLLN = 336U;
+    RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+    RCC_OscInitStruct.PLL.PLLQ = 7U;
+    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+    {
+        vAssertCalled(__FILE__, __LINE__);
+    }
+
+    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+                                  RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+    RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
+    {
+        vAssertCalled(__FILE__, __LINE__);
     }
 }
