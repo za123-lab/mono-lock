@@ -17,9 +17,15 @@ firmware/build/
 # ── Keil（若用 CubeMX 导出 Keil 工程）─────────────────
 *.uvguix.*
 *.uvoptx
+!firmware/mdk/lock.uvoptx
 *.uvprojx.bak
 Objects/
 Listings/
+JLinkLog.txt
+JLinkSettings.ini
+# Keil RTE 从器件包自动生成的配置副本
+firmware/mdk/RTE/Device/*/RTE_Device.h
+firmware/mdk/RTE/Device/*/RTE_Device.h.*
 
 # ── Node ──────────────────────────────────────────────
 node_modules/

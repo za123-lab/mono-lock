@@ -1,0 +1,67 @@
+param(
+    [switch]$Rebuild,
+    [string]$Target = "Lock_F407ZE",
+    [string]$Uv4Path = "",
+    [int]$TimeoutSeconds = 120
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$projectDir = Join-Path $repoRoot "firmware\mdk"
+$projectFile = Join-Path $projectDir "lock.uvprojx"
+
+if (-not $Uv4Path) {
+    $candidates = @(@(
+        $env:KEIL_UV4,
+        "D:\Keil_STM32\UV4\UV4.exe",
+        "C:\Keil_v5\UV4\UV4.exe"
+    ) | Where-Object { $_ -and (Test-Path $_) })
+    if ($candidates.Count -eq 0) {
+        throw "UV4.exe not found. Pass -Uv4Path or set KEIL_UV4."
+    }
+    $Uv4Path = $candidates[0]
+}
+
+if (-not (Test-Path $projectFile)) {
+    throw "Project not found: $projectFile"
+}
+
+$outDir = Join-Path $projectDir "Objects"
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$logFile = Join-Path $outDir "build.log"
+Remove-Item $logFile -ErrorAction SilentlyContinue
+
+$mode = if ($Rebuild) { "-r" } else { "-b" }
+$arguments = "$mode `"$projectFile`" -t `"$Target`" -j0 -o `"$logFile`""
+
+$proc = Start-Process -FilePath $Uv4Path -ArgumentList $arguments -PassThru
+if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+    try { $proc.Kill() } catch {}
+    throw "UV4 timed out after $TimeoutSeconds seconds."
+}
+$exitCode = $proc.ExitCode
+
+if (Test-Path $logFile) {
+    Get-Content -LiteralPath $logFile -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+} else {
+    Write-Warning "UV4 did not produce $logFile"
+}
+
+$axf = Join-Path $outDir "lock.axf"
+$hex = Join-Path $outDir "lock.hex"
+if ($exitCode -ge 2) {
+    Write-Error "Keil build failed with UV4 exit code $exitCode."
+    exit $exitCode
+}
+if (-not (Test-Path $axf) -or -not (Test-Path $hex)) {
+    Write-Error "Build reported success but lock.axf / lock.hex is missing."
+    exit 1
+}
+if ($exitCode -eq 1) {
+    Write-Warning "Build succeeded with warnings (UV4 exit code 1)."
+} else {
+    Write-Host "Keil build OK: $axf"
+    Write-Host "Keil build OK: $hex"
+}
+exit 0
