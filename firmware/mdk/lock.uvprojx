@@ -409,6 +409,8 @@
             <File><FileName>rtos_hooks.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_hooks.c</FilePath></File>
             <File><FileName>lock_deadline.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_deadline.c</FilePath></File>
             <File><FileName>lock_wait.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_wait.c</FilePath></File>
+            <File><FileName>beep_timer.c</FileName><FileType>1</FileType><FilePath>..\src\app\beep_timer.c</FilePath></File>
+            <File><FileName>fw_heartbeat.c</FileName><FileType>1</FileType><FilePath>..\src\app\fw_heartbeat.c</FilePath></File>
             <File><FileName>bsp_uart1.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_uart1.c</FilePath></File>
             <File><FileName>bsp_keys.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_keys.c</FilePath></File>
             <File><FileName>bsp_beep.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_beep.c</FilePath></File>
@@ -437,6 +439,11 @@
             <File><FileName>stm32f4xx_hal_tim.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_tim.c</FilePath></File>
             <File><FileName>stm32f4xx_hal_tim_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_tim_ex.c</FilePath></File>
             <File><FileName>stm32f4xx_hal_uart.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_uart.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_i2c.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_i2c.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_i2c_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_i2c_ex.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_spi.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_spi.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_rtc.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_rtc.c</FilePath></File>
+            <File><FileName>stm32f4xx_hal_rtc_ex.c</FileName><FileType>1</FileType><FilePath>..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Src\stm32f4xx_hal_rtc_ex.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>::CMSIS</GroupName><Files /></Group>
         <Group><GroupName>::Device</GroupName><Files>
