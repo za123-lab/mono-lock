@@ -32,6 +32,7 @@ export const els = {
   toc: id("toc"),
   progress: id("chapter-progress"),
   clock: id("clock"),
+  sessionLeft: id("session-left"),
   connText: id("conn-text"),
   tocDot: id("toc-dot"),
   tocState: id("toc-state"),
@@ -67,6 +68,8 @@ export const els = {
   // 密码
   formSetpw: id("form-setpw"),
   inpSetpw: id("inp-setpw"),
+  inpSetpwUser: id("inp-setpw-user"),
+  pwBindNote: id("pw-bind-note"),
   formSetapw: id("form-setapw"),
   inpSetapw: id("inp-setapw"),
   peekOn: id("peek-on"),

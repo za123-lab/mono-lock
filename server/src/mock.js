@@ -22,19 +22,18 @@ const MAX_TEMPS = 32;
 class MockState {
   constructor() {
     this.userPin = "123456";
+    /** 单一用户密码当前关联的用户（null 表示未关联，密码开锁不计个人考勤）。 */
+    this.userPinUser = null;
     this.adminPin = "888888";
     /** @type {{uid:string,user:string|null}[]} 按当前列表顺序，index 即协议里的 index */
     this.cards = [
-      { uid: "1A2B3C4D", user: "1" },
-      { uid: "5E6F7A8B", user: "2" },
+      { uid: "1A2B3C4D", user: null },
+      { uid: "5E6F7A8B", user: null },
     ];
     /** @type {{page:string,user:string|null}[]} 指纹模板，page 是模块内真实 pageID */
-    this.fps = [{ page: "3", user: "1" }];
-    /** @type {Map<string,{name:string}>} 用户表 1~99 */
-    this.users = new Map([
-      ["1", { name: "张三" }],
-      ["2", { name: "李四" }],
-    ]);
+    this.fps = [{ page: "3", user: null }];
+    /** @type {Map<string,{name:string}>} 用户表 1~99；初始为空，避免与服务端用户表不一致 */
+    this.users = new Map();
     /** @type {Map<string,{pin:string,expire:number,maxUses:number,left:number,created:number}>} ref → 临时项 */
     this.temps = new Map();
 
@@ -229,10 +228,10 @@ export class MockDevice {
     const pwd = String(pin);
 
     // 精确命中
-    if (pwd === st.userPin) return this._unlock("P");
+    if (pwd === st.userPin) return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
     // 防窥混串：16 位以内，连续 6 位命中
     if (st.peek && pwd.length <= 16 && pwd.length > 6 && pwd.includes(st.userPin)) {
-      return this._unlock("P");
+      return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
     }
     // 临时密码
     if (/^\d{6}$/.test(pwd)) {
@@ -373,10 +372,17 @@ export class MockDevice {
         this._unlock("U");
         return this._reply(seq, "UNLOCK", []);
 
-      case "SETPW":
-        if (!/^\d{6}$/.test(args[0] ?? "")) return this._error(seq, "SETPW", 7);
-        st.userPin = args[0];
+      case "SETPW": {
+        const [newPin, user] = args;
+        if (!/^\d{6}$/.test(newPin ?? "")) return this._error(seq, "SETPW", 7);
+        if (user !== undefined && !st.users.has(user)) return this._error(seq, "SETPW", 13);
+        st.userPin = newPin;
+        st.userPinUser = user ?? null;
         return this._reply(seq, "SETPW", []);
+      }
+
+      case "PWINFO":
+        return this._reply(seq, "PWINFO", [st.userPinUser ?? "--"]);
 
       case "SETAPW":
         if (!/^\d{6}$/.test(args[0] ?? "")) return this._error(seq, "SETAPW", 7);
@@ -391,7 +397,16 @@ export class MockDevice {
       case "CARD": {
         const i = Number(args[0]);
         if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARD", 4);
-        return this._reply(seq, "CARD", [st.cards[i].uid]);
+        return this._reply(seq, "CARD", [st.cards[i].uid, st.cards[i].user ?? "--"]);
+      }
+
+      case "CARDBIND": {
+        const i = Number(args[0]);
+        const user = args[1];
+        if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARDBIND", 4);
+        if (!st.users.has(user)) return this._error(seq, "CARDBIND", 13);
+        st.cards[i].user = user;
+        return this._reply(seq, "CARDBIND", []);
       }
 
       case "CARDADD": {
@@ -488,9 +503,10 @@ export class MockDevice {
           const id = args[1];
           if (!st.users.has(id)) return this._error(seq, "USER", 13);
           st.users.delete(id);
-          // 原子解绑：卡与指纹保留、绑定清空（协议 §3）
+          // 原子解绑：卡、指纹与单一用户密码保留凭据本体、清空绑定（协议 §3）
           for (const c of st.cards) if (c.user === id) c.user = null;
           for (const f of st.fps) if (f.user === id) f.user = null;
+          if (st.userPinUser === id) st.userPinUser = null;
           return this._reply(seq, "USER", []);
         }
         // USER <id> → 用户名

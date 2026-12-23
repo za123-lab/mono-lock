@@ -26,7 +26,17 @@ const state = {
   peek: null,
   peekErr: "",
   fpsErr: "",
+  /** 单一用户密码当前关联的用户（来自 PWINFO） */
+  passwordUser: null,
+  passwordErr: "",
+  /** 正在用会话令牌恢复登录态 */
+  resuming: false,
+  /** 登录页提示文案（空则使用默认在线提示） */
+  gateMsg: "",
 };
+
+let pwSelectUsersKey = null;
+let pwSelectSyncedTo = undefined;
 
 /** 清空登录后才会拿到的敏感视图，避免会话失效后旧数据残留。 */
 function clearSensitiveState() {
@@ -42,15 +52,22 @@ function clearSensitiveState() {
   state.peek = null;
   state.peekErr = "";
   state.fpsErr = "";
+  state.passwordUser = null;
+  state.passwordErr = "";
+  pwSelectUsersKey = null;
+  pwSelectSyncedTo = undefined;
   entered = false;
 }
 
 function dropAuth(reason = "会话已失效，请重新登录") {
+  link.clearSession();
   state.authed = false;
+  state.resuming = false;
+  state.gateMsg = reason;
   clearSensitiveState();
-  els.loginMsg.textContent = reason;
   renderAuth();
   render();
+  updateSessionDisplay();
 }
 
 const link = new Link((s) => onStatus(s));
@@ -134,17 +151,13 @@ function errText(res) {
 function onStatus(s) {
   if (s === "open") {
     setConnText("已连接");
-    // 重连后如果需要恢复登录态，由用户重新登录（服务端 token 在内存里，断线即失效）
-    if (!state.authed) showGateHint();
+    // 刷新页面或断线重连后，优先用未过期的会话令牌恢复登录态
+    if (link.hasSession()) tryResume();
+    else if (!state.authed) showGateHint();
   } else if (s === "closed") {
     setConnText("已断开");
-    if (state.authed) {
-      state.authed = false;
-      clearSensitiveState();
-      els.loginMsg.textContent = "连接已断开，请重新登录。";
-      renderAuth();
-      render();
-    }
+    // 不因短暂断线清空登录态与令牌：重连后自动 resume，超时或撤销由服务端裁决
+    if (!state.authed) showGateHint(state.gateMsg || "连接已断开，正在重连……");
   } else {
     setConnText("连接中");
   }
@@ -154,21 +167,47 @@ function setConnText(text) {
   els.connText.textContent = text;
 }
 
+/** 每秒刷新会话剩余时间；到期立即退出并清空敏感视图。 */
+function updateSessionDisplay() {
+  if (!els.sessionLeft) return;
+  if (!state.authed) {
+    els.sessionLeft.textContent = "";
+    return;
+  }
+  const exp = link.sessionExpiresAt;
+  if (!exp) {
+    els.sessionLeft.textContent = "";
+    return;
+  }
+  const left = Math.max(0, Math.ceil((exp - Date.now()) / 1000));
+  if (left <= 0) {
+    if (!state.resuming) dropAuth("会话已超时，请重新登录");
+    return;
+  }
+  els.sessionLeft.textContent = `会话 ${Math.floor(left / 60)}:${pad2(left % 60)}`;
+}
+
 /* ── 登录 ──────────────────────────────────────────────────────────────── */
-function showGateHint() {
-  els.loginMsg.textContent = state.device.online
-    ? "设备在线，请输入管理员密码。"
-    : "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。";
-  els.loginBtn.disabled = !state.device.online;
+function showGateHint(message = "") {
+  const text = message || state.gateMsg;
+  els.loginMsg.textContent = text || (
+    state.device.online
+      ? "设备在线，请输入管理员密码。"
+      : "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。"
+  );
+  els.loginBtn.disabled = !state.device.online || state.resuming;
 }
 
 async function doLogin(ev) {
   ev?.preventDefault();
+  if (state.resuming) return;
   const pwd = els.loginPwd.value.trim();
   if (!/^\d{6}$/.test(pwd)) {
-    els.loginMsg.textContent = "密码需为 6 位数字。";
+    state.gateMsg = "密码需为 6 位数字。";
+    els.loginMsg.textContent = state.gateMsg;
     return;
   }
+  state.gateMsg = "";
   els.loginBtn.disabled = true;
   els.loginMsg.textContent = "正在认证……";
 
@@ -176,25 +215,65 @@ async function doLogin(ev) {
   els.loginPwd.value = "";
   if (res.ok) {
     state.authed = true;
+    state.gateMsg = "";
     els.gate.hidden = true;
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
     els.logoutBtn.hidden = false;
     toast("登录成功", "ok");
+    entered = false;
     enterApp();
   } else {
-    els.loginMsg.textContent = `认证失败：${errText(res)}`;
+    state.gateMsg = `认证失败：${errText(res)}`;
+    els.loginMsg.textContent = state.gateMsg;
     els.loginBtn.disabled = !state.device.online;
   }
+  updateSessionDisplay();
+}
+
+let resumingPromise = null;
+async function tryResume() {
+  if (state.resuming || resumingPromise) return resumingPromise;
+  if (!link.hasSession()) {
+    if (!state.authed) showGateHint();
+    return;
+  }
+  state.resuming = true;
+  if (!state.authed) {
+    state.gateMsg = "正在恢复会话……";
+    els.loginMsg.textContent = state.gateMsg;
+    els.loginBtn.disabled = true;
+  }
+  resumingPromise = link.resume();
+  const res = await resumingPromise;
+  resumingPromise = null;
+  state.resuming = false;
+  if (res.ok) {
+    const wasAuthed = state.authed;
+    state.authed = true;
+    state.gateMsg = "";
+    els.gate.hidden = true;
+    els.shell.hidden = false;
+    els.loginMsg.textContent = "";
+    els.logoutBtn.hidden = false;
+    if (!wasAuthed) toast("已恢复会话", "ok");
+    entered = false;
+    enterApp();
+  } else if (res.code === 8) {
+    dropAuth(res.msg || "会话已失效，请重新登录");
+    toast(res.msg || "会话已失效，请重新登录", "err");
+  } else {
+    // 设备未就绪或网络异常：保留令牌，等设备/连接恢复后自动重试
+    state.gateMsg = res.msg || "设备未就绪，稍后自动恢复会话";
+    if (!state.authed) showGateHint(state.gateMsg);
+  }
+  updateSessionDisplay();
 }
 
 function logout() {
   link.send({ type: "logout" });
-  state.authed = false;
-  clearSensitiveState();
   location.hash = "";
-  renderAuth();
-  render();
+  dropAuth("");
 }
 
 function renderAuth() {
@@ -219,6 +298,7 @@ async function enterApp() {
   await refreshCards();
   await refreshFps();
   await refreshUsers();
+  await refreshPassword();
   await refreshPeek();
   await refreshTemps();
   await loadAttendance(state.attendanceDate);
@@ -257,10 +337,26 @@ async function refreshCards() {
   state.cards = [];
   for (let i = 0; i < n; i++) {
     const res = await link.cmd("CARD", [String(i)]);
-    const uid = (res.data ?? "").replace(/^CARD\s+/, "").trim();
-    state.cards.push({ idx: i, uid: res.ok ? uid : "(读取失败)" });
+    // 应答形如 "CARD <uid> [user]"；user 为 "--" 表示未绑定
+    const raw = (res.data ?? "").replace(/^CARD\s+/, "").trim();
+    const [uid = "(读取失败)", userRaw = ""] = raw.split(/\s+/);
+    const user = userRaw && userRaw !== "--" && userRaw !== "-" ? userRaw : null;
+    state.cards.push({ idx: i, uid: res.ok ? uid : "(读取失败)", user: res.ok ? user : null });
   }
   state.device.cards = n;
+}
+
+/** 读取单一用户密码当前关联的用户（协议 v5：PWINFO → user 或 --）。 */
+async function refreshPassword() {
+  const res = await link.cmd("PWINFO");
+  if (!res.ok) {
+    state.passwordUser = null;
+    state.passwordErr = errText(res);
+    return;
+  }
+  const body = String(res.data ?? "").replace(/^PWINFO\s*/, "").trim();
+  state.passwordUser = body && body !== "--" && body !== "-" ? body : null;
+  state.passwordErr = "";
 }
 
 async function refreshFps() {
@@ -350,6 +446,7 @@ function render() {
   renderToc();
   renderOverview();
   renderUnlockChapter();
+  renderPassword();
   renderPeek();
   renderCards();
   renderFps();
@@ -510,6 +607,67 @@ function renderTimeline(items) {
     .join("");
 }
 
+/* ── 用户关联辅助 ──────────────────────────────────────────────────────── */
+function userName(id) {
+  if (id == null) return "";
+  const u = state.users.find((x) => String(x.id) === String(id));
+  return u?.name ?? "";
+}
+
+function userLabel(id) {
+  const name = userName(id);
+  return name ? `${id} · ${name}` : String(id);
+}
+
+function userOptions(selected) {
+  return (
+    `<option value="">选择用户</option>` +
+    state.users
+      .map(
+        (u) =>
+          `<option value="${u.id}" ${String(selected ?? "") === String(u.id) ? "selected" : ""}>${escapeHtml(userLabel(u.id))}</option>`,
+      )
+      .join("")
+  );
+}
+
+/** 重建表单用户下拉框；用户表未变化时不打断当前选择。 */
+function syncUserSelect(sel, placeholder) {
+  if (!sel) return;
+  const sig = `${placeholder}|` + state.users.map((u) => `${u.id}:${u.name}`).join("|");
+  if (sel.dataset.userSig === sig) return;
+  const prev = sel.value;
+  sel.dataset.userSig = sig;
+  sel.innerHTML =
+    `<option value="">${escapeHtml(placeholder)}</option>` +
+    state.users.map((u) => `<option value="${u.id}">${escapeHtml(userLabel(u.id))}</option>`).join("");
+  if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+}
+
+/* ── 密码：单一用户密码与用户关联 ──────────────────────────────────────── */
+function renderPassword() {
+  const sel = els.inpSetpwUser;
+  const sig = state.users.map((u) => `${u.id}:${u.name}`).join("|");
+  if (pwSelectUsersKey !== sig) {
+    pwSelectUsersKey = sig;
+    const prev = sel.value;
+    sel.innerHTML =
+      `<option value="">不关联用户</option>` +
+      state.users.map((u) => `<option value="${u.id}">${escapeHtml(userLabel(u.id))}</option>`).join("");
+    if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    pwSelectSyncedTo = undefined;
+  }
+  if (pwSelectSyncedTo !== state.passwordUser) {
+    sel.value = state.passwordUser ?? "";
+    pwSelectSyncedTo = state.passwordUser;
+  }
+  els.pwBindNote.textContent = state.passwordErr
+    ? `无法读取密码绑定：${state.passwordErr}`
+    : state.passwordUser
+      ? `当前关联用户：${userLabel(state.passwordUser)}（密码开锁计入该用户考勤）`
+      : "当前未关联用户（密码开锁不计入个人考勤）";
+}
+
 /* ── 防窥密码开关 ──────────────────────────────────────────────────────── */
 function renderPeek() {
   const on = state.peek;
@@ -531,8 +689,9 @@ function renderPeek() {
       : "";
 }
 
-/* ── 卡片 ——─ */
+/* ── 卡片 ──────────────────────────────────────────────────────────────── */
 function renderCards() {
+  syncUserSelect(els.inpCardUser, "不关联用户");
   els.cardsCount.textContent = state.cards == null ? "—" : String(state.cards.length);
   if (state.cards == null) {
     els.cardsList.innerHTML = `<p class="empty">读取失败：设备离线或未认证。</p>`;
@@ -540,21 +699,42 @@ function renderCards() {
   }
   els.cardsList.innerHTML = state.cards.length
     ? state.cards
-        .map(
-          (c) => `
+        .map((c) => {
+          const label = state.labels.cards?.[c.uid];
+          const bindText = c.user ? `绑定用户 ${userLabel(c.user)}` : "未绑定用户";
+          return `
       <div class="row">
         <span class="row__idx">${String(c.idx + 1).padStart(2, "0")}</span>
         <div class="row__main">
           <span class="row__title">${c.uid}</span>
-          <span class="row__meta">${state.labels.cards?.[c.uid] ?? "未命名"}</span>
+          <span class="row__meta">${escapeHtml(bindText)}${label ? " · " + escapeHtml(label) : ""}</span>
         </div>
         <div class="row__actions">
+          <select class="input input--sm" data-card-bind-sel="${c.idx}" aria-label="第 ${c.idx + 1} 张卡绑定用户">${userOptions(c.user)}</select>
+          <button class="btn btn--ghost" data-card-bind="${c.idx}" type="button">绑定</button>
           <button class="btn btn--danger" data-card-del="${c.idx}" type="button">删除</button>
         </div>
-      </div>`,
-        )
+      </div>`;
+        })
         .join("")
     : `<p class="empty">还没有登记卡片。</p>`;
+
+  for (const btn of $$("[data-card-bind]", els.cardsList)) {
+    btn.addEventListener("click", async () => {
+      const idx = btn.dataset.cardBind;
+      const sel = $(`[data-card-bind-sel="${idx}"]`, els.cardsList);
+      const user = sel?.value ?? "";
+      if (!user) {
+        toast("请选择要绑定的用户", "err");
+        return;
+      }
+      btn.disabled = true;
+      const res = await link.cmd("CARDBIND", [idx, user]);
+      toast(res.ok ? `第 ${Number(idx) + 1} 张卡已绑定用户 ${user}` : errText(res), res.ok ? "ok" : "err");
+      await refreshCards();
+      render();
+    });
+  }
 
   for (const btn of $$("[data-card-del]", els.cardsList)) {
     btn.addEventListener("click", async () => {
@@ -577,21 +757,42 @@ function renderFps() {
   }
   els.fpsList.innerHTML = state.fps.length
     ? state.fps
-        .map(
-          (f) => `
+        .map((f) => {
+          const label = state.labels.fps?.[String(f.page)];
+          const bindText = f.user ? `绑定用户 ${userLabel(f.user)}` : "未绑定用户";
+          return `
       <div class="row">
         <span class="row__idx">${String(f.page).padStart(2, "0")}</span>
         <div class="row__main">
           <span class="row__title">pageID ${f.page}</span>
-          <span class="row__meta">${f.user ? `绑定用户 ${f.user}` : "未绑定用户"}${state.labels.fps?.[String(f.page)] ? " · " + state.labels.fps[String(f.page)] : ""}</span>
+          <span class="row__meta">${escapeHtml(bindText)}${label ? " · " + escapeHtml(label) : ""}</span>
         </div>
         <div class="row__actions">
+          <select class="input input--sm" data-fp-bind-sel="${f.page}" aria-label="pageID ${f.page} 绑定用户">${userOptions(f.user)}</select>
+          <button class="btn btn--ghost" data-fp-bind="${f.page}" type="button">绑定</button>
           <button class="btn btn--danger" data-fp-del="${f.page}" type="button">删除</button>
         </div>
-      </div>`,
-        )
+      </div>`;
+        })
         .join("")
     : `<p class="empty">还没有录入指纹。</p>`;
+
+  for (const btn of $$("[data-fp-bind]", els.fpsList)) {
+    btn.addEventListener("click", async () => {
+      const page = btn.dataset.fpBind;
+      const sel = $(`[data-fp-bind-sel="${page}"]`, els.fpsList);
+      const user = sel?.value ?? "";
+      if (!user) {
+        toast("请选择要绑定的用户", "err");
+        return;
+      }
+      btn.disabled = true;
+      const res = await link.cmd("FPBIND", [page, user]);
+      toast(res.ok ? `pageID ${page} 已绑定用户 ${user}` : errText(res), res.ok ? "ok" : "err");
+      await refreshFps();
+      render();
+    });
+  }
 
   for (const btn of $$("[data-fp-del]", els.fpsList)) {
     btn.addEventListener("click", async () => {
@@ -657,22 +858,31 @@ function escapeHtml(s) {
 function renderUsers() {
   els.usersList.innerHTML = state.users.length
     ? state.users
-        .map(
-          (u) => `
+        .map((u) => {
+          const bound = [];
+          if (String(state.passwordUser) === String(u.id)) bound.push("用户密码");
+          for (const c of state.cards ?? []) {
+            if (String(c.user) === String(u.id)) bound.push(`卡 ${c.uid}`);
+          }
+          for (const f of state.fps ?? []) {
+            if (String(f.user) === String(u.id)) bound.push(`指纹 page ${f.page}`);
+          }
+          const bindText = bound.length ? `已绑定：${bound.join(" · ")}` : "暂无绑定凭据";
+          return `
       <div class="row">
         <span class="row__idx">${String(u.id).padStart(2, "0")}</span>
         <div class="row__main">
           <span class="row__title">${escapeHtml(u.name)}</span>
-          <span class="row__meta">创建于 ${fmtDate(u.createdAt ?? Date.now())}</span>
+          <span class="row__meta">创建于 ${fmtDate(u.createdAt ?? Date.now())} · ${escapeHtml(bindText)}</span>
         </div>
         <div class="row__actions">
           <button class="btn btn--ghost" data-user-read="${u.id}" type="button">USER ${u.id}</button>
           <button class="btn btn--danger" data-user-del="${u.id}" type="button">删除</button>
         </div>
-      </div>`,
-        )
+      </div>`;
+        })
         .join("")
-    : `<p class="empty">还没有用户。添加后即可把卡片 / 指纹绑定到人，考勤才会按人统计。</p>`;
+    : `<p class="empty">还没有用户。添加后即可把卡片 / 指纹 / 用户密码绑定到人，考勤才会按人统计。</p>`;
 
   for (const btn of $$("[data-user-read]", els.usersList)) {
     btn.addEventListener("click", async () => {
@@ -683,10 +893,11 @@ function renderUsers() {
   for (const btn of $$("[data-user-del]", els.usersList)) {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.userDel;
-      if (!confirm(`删除用户 ${id}？其名下卡片 / 指纹会自动解绑（凭据本体保留）。`)) return;
+      if (!confirm(`删除用户 ${id}？其名下卡片 / 指纹 / 用户密码会自动解绑（凭据本体保留）。`)) return;
       const res = await link.cmd("USER", ["DEL", id]);
       toast(res.ok ? `已删除用户 ${id}` : errText(res), res.ok ? "ok" : "err");
-      await refreshUsers();
+      refreshUsers();
+      await Promise.all([refreshCards(), refreshFps(), refreshPassword()]);
       render();
     });
   }
@@ -761,8 +972,23 @@ function bindEvents() {
 
   els.formSetpw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    await simpleCmd("SETPW", [els.inpSetpw.value.trim()], "用户密码已更新");
+    const pin = els.inpSetpw.value.trim();
+    const user = els.inpSetpwUser.value;
+    if (!/^\d{6}$/.test(pin)) {
+      toast("用户密码需为 6 位数字", "err");
+      return;
+    }
+    const res = await simpleCmd(
+      "SETPW",
+      user ? [pin, user] : [pin],
+      user ? `用户密码已更新并关联用户 ${user}` : "用户密码已更新（未关联用户）",
+    );
     els.inpSetpw.value = "";
+    if (res.ok) {
+      await refreshPassword();
+      pwSelectSyncedTo = undefined;
+      render();
+    }
   });
   els.formSetapw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -774,11 +1000,19 @@ function bindEvents() {
   els.peekOff.addEventListener("click", () => togglePeek("0"));
 
   els.cardAdd.addEventListener("click", async () => {
-    const user = els.inpCardUser.value.trim();
-    const args = user ? [user] : [];
-    const res = await link.cmd("CARDADD", args);
-    toast(res.ok ? "已进入录卡模式，请在门锁上刷卡（30 秒）" : errText(res), res.ok ? "ok" : "err");
-    els.inpCardUser.value = "";
+    const user = els.inpCardUser.value;
+    if (user && !state.users.some((u) => String(u.id) === user)) {
+      toast("请选择已存在的用户", "err");
+      return;
+    }
+    const res = await link.cmd("CARDADD", user ? [user] : []);
+    toast(
+      res.ok
+        ? `已进入录卡模式${user ? `（将绑定用户 ${user}）` : ""}，请在门锁上刷卡（30 秒）`
+        : errText(res),
+      res.ok ? "ok" : "err",
+    );
+    if (res.ok) els.inpCardUser.value = "";
     render();
   });
   els.cardClear.addEventListener("click", async () => {
@@ -854,6 +1088,11 @@ function bindEvents() {
     }
     const res = await link.cmd("FPBIND", [pid, uid]);
     toast(res.ok ? `pageID ${pid} 已绑定用户 ${uid}` : errText(res), res.ok ? "ok" : "err");
+    if (res.ok) {
+      els.inpFpbind.value = "";
+      await refreshFps();
+      render();
+    }
   });
 
   els.inpAttDate.addEventListener("change", () => {
@@ -984,11 +1223,17 @@ function bindServerEvents() {
   link.on("hello", (m) => {
     if (m.device) state.device = { ...state.device, ...m.device };
     render();
+    if (!state.authed && state.device.online && state.device.ready && link.hasSession() && !state.resuming) {
+      tryResume();
+    }
   });
 
   link.on("state", (m) => {
     state.device = { ...state.device, ...m, state: m.state ?? state.device.state };
     render();
+    if (!state.authed && state.device.online && state.device.ready && link.hasSession() && !state.resuming) {
+      tryResume();
+    }
   });
 
   link.on("event", (m) => {
@@ -1000,7 +1245,11 @@ function bindServerEvents() {
     // UNLOCK / DENY 由服务端随后推送 records，这里只做提示
     if (m.name === "UNLOCK") {
       const [method, a, b] = m.args ?? [];
-      const who = method === "R" || method === "F" ? a : b;
+      const hasId = method === "R" || method === "F";
+      const id = hasId ? a : null;
+      const user = hasId ? b : a;
+      const bound = user && user !== "--" ? `用户 ${user}${userName(user) ? `（${userName(user)}）` : ""}` : "";
+      const who = [id, bound].filter(Boolean).join(" · ");
       toast(`门锁开锁：${METHOD_TEXT[method] ?? method}${who ? " · " + who : ""}`, "ok");
     }
     if (m.name === "DENY") toast("门锁验证失败", "err");
@@ -1063,6 +1312,7 @@ function startClock() {
   const tick = () => {
     els.clock.textContent = new Date().toTimeString().slice(0, 8);
     els.coverTime && (els.coverTime.textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" }));
+    updateSessionDisplay();
   };
   tick();
   setInterval(tick, 1000);
