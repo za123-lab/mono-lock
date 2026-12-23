@@ -1,11 +1,39 @@
 // 网络层唯一出口（02 §3.3）：浏览器只经这里跟服务端说话。
-// 消息格式见 docs/04-通信协议.md §7。断线自动重连，重连后需要重新登录。
+// 消息格式见 docs/04-通信协议.md §7。断线自动重连；会话令牌保存在 sessionStorage，
+// 刷新页面或短暂重连后自动 resume，退出/过期/撤销时清除。
 
 /** @typedef {(msg:any)=>void} Handler */
 
+const SESSION_KEY = "lock.session.v1";
+const UNKNOWN_MSG = "结果未知：写操作可能已执行，请先查询状态或核对记录，禁止自动重放";
+
+function readStoredSession() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (typeof s?.token !== "string" || !Number.isFinite(s.expiresAt) || s.expiresAt <= Date.now()) {
+      sessionStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return { token: s.token, expiresAt: s.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session) {
+  try {
+    if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // 隐私模式或存储禁用时退化为仅当前连接有效
+  }
+}
+
 /** 写操作超时意味着结果未知，页面不得自动重放。 */
 const WRITE_CMDS = new Set([
-  "UNLOCK", "SETPW", "SETAPW", "CARDADD", "CARDDEL", "CARDCLR",
+  "UNLOCK", "SETPW", "SETAPW", "CARDADD", "CARDBIND", "CARDDEL", "CARDCLR",
   "FPADD", "FPDEL", "FPCLR", "FPBIND", "TEMPPW",
 ]);
 function isWrite(cmd, args = []) {
@@ -15,7 +43,6 @@ function isWrite(cmd, args = []) {
   if (c === "TEMPPW") return args[0] !== "LIST" && !(args.length === 1 && /^\d+$/.test(String(args[0])));
   return WRITE_CMDS.has(c);
 }
-const UNKNOWN_MSG = "结果未知：写操作可能已执行，请先查询状态或核对记录，禁止自动重放";
 
 export class Link {
   /**
@@ -32,8 +59,46 @@ export class Link {
     this.onStatus = onStatus;
     /** @type {string|null} */
     this.token = null;
+    /** @type {{token:string, expiresAt:number}|null} */
+    this.session = readStoredSession();
+    this.authBusy = false;
     this.retry = 0;
     this.closedByUser = false;
+  }
+
+  /** 当前是否持有未过期的本地会话令牌。 */
+  hasSession() {
+    if (!this.session) return false;
+    if (this.session.expiresAt <= Date.now()) {
+      this.clearSession();
+      return false;
+    }
+    return true;
+  }
+
+  get sessionExpiresAt() {
+    return this.session?.expiresAt ?? null;
+  }
+
+  clearSession() {
+    this.session = null;
+    writeStoredSession(null);
+  }
+
+  _applyAuth(res) {
+    if (res?.ok && typeof res.token === "string" && Number.isFinite(res.expiresAt)) {
+      this.session = { token: res.token, expiresAt: res.expiresAt };
+      writeStoredSession(this.session);
+    }
+    return res;
+  }
+
+  _extendSession(expiresAt) {
+    if (!this.session || !Number.isFinite(expiresAt)) return;
+    if (expiresAt > this.session.expiresAt) {
+      this.session.expiresAt = expiresAt;
+      writeStoredSession(this.session);
+    }
   }
 
   connect() {
@@ -135,7 +200,27 @@ export class Link {
   }
 
   login(password) {
-    return this._request({ type: "login", password }, 10000);
+    return this._authRequest({ type: "login", password }, 10000).then((res) => this._applyAuth(res));
+  }
+
+  /** 用本地保存的令牌恢复会话（刷新页面或重连后调用）。 */
+  resume() {
+    if (!this.hasSession()) {
+      return Promise.resolve({ ok: false, code: 8, msg: "会话已失效，请重新登录" });
+    }
+    return this._authRequest({ type: "resume", token: this.session.token }, 10000).then((res) => {
+      if (res.ok) return this._applyAuth(res);
+      if (res.code === 8) this.clearSession();
+      return res;
+    });
+  }
+
+  _authRequest(msg, timeoutMs) {
+    if (this.authBusy) return Promise.resolve({ ok: false, msg: "认证进行中" });
+    this.authBusy = true;
+    return this._request(msg, timeoutMs).finally(() => {
+      this.authBusy = false;
+    });
   }
 
   /** 其他 JSON 消息（records / attendance / labels / logs …），不带应答的直接发。 */
@@ -149,9 +234,9 @@ export class Link {
         resolve({ ok: false, msg: "尚未连接到服务端" });
         return;
       }
-      const type = msg.type === "login" ? "auth" : "reply";
+      const type = msg.type === "login" || msg.type === "resume" ? "auth" : "reply";
       if (type === "auth") {
-        // 登录应答走 auth 类型，单独挂一次性监听
+        // 登录/恢复应答走 auth 类型，单独挂一次性监听
         const off = this.on("auth", (m) => {
           off();
           clearTimeout(timer);
@@ -159,7 +244,7 @@ export class Link {
         });
         const timer = setTimeout(() => {
           off();
-          resolve({ ok: false, msg: "登录超时" });
+          resolve({ ok: false, msg: "认证超时" });
         }, timeoutMs);
         this.ws.send(JSON.stringify(msg));
         return;
@@ -183,6 +268,7 @@ export class Link {
 /** 让 reply 消息接到对应的等待者上（由 App 在构造时挂一次）。 */
 export function bindReplies(link) {
   link.on("reply", (m) => {
+    if (m.ok && Number.isFinite(m.expiresAt)) link._extendSession(m.expiresAt);
     const slot = link.pending.get(m.id);
     if (!slot) return;
     clearTimeout(slot.timer);

@@ -85,3 +85,100 @@ test("mock 同号去重、CONFLICT、旧号拒绝与 SYNC 回放", async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", async () => {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  let sock;
+  const accepted = new Promise((resolve) => server.once("connection", (s) => { sock = s; resolve(s); }));
+  const frames = [];
+  const splitter = new LineSplitter();
+  const waitFor = async (pred, ms = 2000) => {
+    const start = Date.now();
+    while (Date.now() - start < ms) {
+      const hit = frames.find(pred);
+      if (hit) return hit;
+      await sleep(20);
+    }
+    return null;
+  };
+
+  const mock = new MockDevice({ tcpPort: port });
+  try {
+    await mock.start();
+    clearInterval(mock.scriptTimer);
+    mock.scriptTimer = null;
+    for (const t of mock.timers) clearTimeout(t);
+    mock.timers.clear();
+    await accepted;
+    sock.on("data", (chunk) => {
+      for (const line of splitter.push(chunk).lines) {
+        const f = decode(line);
+        if (f) frames.push(f);
+      }
+    });
+
+    const hello = await waitFor((f) => f.kind === "request" && f.cmd === "HELLO");
+    assert.ok(hello);
+    sock.write(encode(hello.seq, "reply", "HELLO", [String(Math.floor(Date.now() / 1000))]));
+    await sleep(50);
+
+    const req = async (seq, cmd, args = []) => {
+      const before = frames.length;
+      sock.write(encode(seq, "request", cmd, args));
+      return waitFor((f) => (f.kind === "reply" || f.kind === "error") && f.cmd === cmd && f.seq === seq && frames.indexOf(f) >= before);
+    };
+
+    let r = await req(10, "AUTH", ["888888"]);
+    assert.equal(r.kind, "reply");
+
+    // 初始没有用户：卡片与指纹均未绑定
+    r = await req(11, "CARD", ["0"]);
+    assert.deepEqual(r.args, ["1A2B3C4D", "--"]);
+    r = await req(12, "USER", ["ADD", "1", "张三"]);
+    assert.equal(r.kind, "reply");
+    r = await req(13, "USER", ["ADD", "2", "李四"]);
+    assert.equal(r.kind, "reply");
+
+    r = await req(14, "PWINFO");
+    assert.deepEqual(r.args, ["--"]);
+    r = await req(15, "SETPW", ["222222", "99"]);
+    assert.equal(r.code, 13);
+    r = await req(16, "SETPW", ["222222", "2"]);
+    assert.equal(r.kind, "reply");
+    r = await req(17, "PWINFO");
+    assert.deepEqual(r.args, ["2"]);
+
+    r = await req(18, "CARDBIND", ["0", "2"]);
+    assert.equal(r.kind, "reply");
+    r = await req(19, "CARD", ["0"]);
+    assert.deepEqual(r.args, ["1A2B3C4D", "2"]);
+
+    r = await req(20, "FPBIND", ["3", "2"]);
+    assert.equal(r.kind, "reply");
+    r = await req(21, "FPLIST");
+    assert.deepEqual(r.args, ["3,2"]);
+
+    // 本地输入已关联用户的密码 → UNLOCK 事件带 user
+    const mark = frames.length;
+    mock.submitLocalPin("222222");
+    const evt = await waitFor((f) => f.kind === "event" && f.cmd === "UNLOCK" && frames.indexOf(f) >= mark, 3000);
+    assert.ok(evt);
+    assert.deepEqual(evt.args, ["P", "2"]);
+
+    // 删除用户 2 → 卡片、指纹、用户密码全部解绑
+    r = await req(22, "USER", ["DEL", "2"]);
+    assert.equal(r.kind, "reply");
+    r = await req(23, "CARD", ["0"]);
+    assert.deepEqual(r.args, ["1A2B3C4D", "--"]);
+    r = await req(24, "FPLIST");
+    assert.deepEqual(r.args, ["3,--"]);
+    r = await req(25, "PWINFO");
+    assert.deepEqual(r.args, ["--"]);
+  } finally {
+    mock.stop();
+    sock?.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

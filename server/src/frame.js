@@ -50,8 +50,9 @@ const index = num(255), page = num(999), seconds = num(4294967295);
 const ref = /^t[0-9a-f]{16}$/;
 const flag = /^[01]$/, state = /^[0-8]$/, person = /^(--|[1-9]\d?)$/;
 const rules = {
-  PING:[[]], STAT:[[]], AUTH:[[pin]], UNLOCK:[[]], SETPW:[[pin]], SETAPW:[[pin]],
-  CARDS:[[]], CARD:[[index]], CARDADD:[[],[user]], CARDDEL:[[index]], CARDCLR:[[]],
+  PING:[[]], STAT:[[]], AUTH:[[pin]], UNLOCK:[[]], SETPW:[[pin],[pin,user]], SETAPW:[[pin]],
+  PWINFO:[[]],
+  CARDS:[[]], CARD:[[index]], CARDADD:[[],[user]], CARDBIND:[[index,user]], CARDDEL:[[index]], CARDCLR:[[]],
   FPCNT:[[]], FPADD:[[]], FPLIST:[[]], FPDEL:[[page]], FPCLR:[[]], FPBIND:[[page,user]],
   TIME:[[seconds]], SYNC:[[safeDecimal]], MODE:[["PEEK"],["PEEK",flag]],
   TEMPPW:[["ADD",pin,seconds,index],["LIST"],["CLR"],["DEL",ref],[num(31)]],
@@ -77,7 +78,8 @@ const events = {
   DENY:[[/^[PRFUT]$/,person]]
 };
 const results = {
-  HELLO:[[seconds]], STAT:[[state,num(256),num(1000)]], CARDS:[[num(256)]], CARD:[[uid]],
+  HELLO:[[seconds]], STAT:[[state,num(256),num(1000)]], CARDS:[[num(256)]], CARD:[[uid],[uid,person]],
+  PWINFO:[[person]],
   FPCNT:[[num(1000)]], CARDADD:[["WAIT"]], FPADD:[["WAIT"]], SYNC:[[safeDecimal]],
   // FPLIST：0~20 个 "page,user" 组，page 升序，未绑定用户记 "--"（04 §3）
   FPLIST:[[fpList]],

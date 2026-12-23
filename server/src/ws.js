@@ -2,11 +2,13 @@
 //
 // 本层是「浏览器能做什么」的唯一闸门，按 08 交接表 P0 要求：
 //   - 校验 Origin / Host、消息大小、结构、速率；
-//   - 授权只属于当前连接，退出 / 过期 / 改密 / 设备断开立即撤销；
+//   - 授权绑定当前连接；登录签发内存会话令牌（TTL，仅成功管理动作滑动续期），
+//     刷新或短暂重连可凭未过期令牌 resume；退出 / 过期 / 改密 / 设备断开立即撤销；
 //   - 未登录不得拿记录、日志、用户、考勤、标签；
 //   - 禁止经通用 cmd 调用 HELLO / AUTH / TIME / SYNC（这些只有网关内部能发）；
 //   - 日志只记操作名、结果、时延、关联号，不记原始参数。
 
+import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { log, onLog, logHistory } from "./log.js";
 
@@ -39,6 +41,12 @@ export class BrowserHub {
     this.wss = null;
     /** @type {Set<import("ws").WebSocket>} */
     this.clients = new Set();
+    /**
+     * 浏览器会话令牌 → { expiresAt }。仅存内存，服务端重启后自然失效。
+     * 令牌只在同源 WS 的 auth/resume 消息中传输，日志绝不记录。
+     * @type {Map<string, {expiresAt:number}>}
+     */
+    this.sessions = new Map();
     this._unsubLog = null;
     this._hb = null;
 
@@ -66,7 +74,7 @@ export class BrowserHub {
       for (const ws of this.clients) {
         if (ws.readyState !== 1 || !ws.authed) continue;
         if (!this._isSessionValid(ws)) {
-          ws.authed = false;
+          this._clearWsSession(ws);
           this._send(ws, { type: "error", code: 8, msg: "会话已过期，请重新登录" });
           continue;
         }
@@ -92,6 +100,7 @@ export class BrowserHub {
   stop() {
     this._unsubLog?.();
     clearInterval(this._hb);
+    this.sessions.clear();
     for (const ws of this.clients) ws.close();
     this.wss?.close();
   }
@@ -134,6 +143,8 @@ export class BrowserHub {
   /** @param {import("ws").WebSocket} ws */
   _onConnection(ws, req) {
     ws.authed = false;
+    ws.sessionToken = null;
+    ws.session = null;
     ws.isAlive = true;
     ws.remote = `${req?.socket?.remoteAddress ?? "?"}`;
     ws.windowStart = Date.now();
@@ -149,18 +160,23 @@ export class BrowserHub {
       type: "hello",
       device: this.device.state(),
       protocol: { version: "5.0", lineBytes: 2048 },
-      auth: { ttl: this.sessionMs },
+      auth: { ttl: this.sessionMs, resume: true },
       serverTime: Date.now(),
     });
 
     ws.on("message", (raw) => this._onMessage(ws, raw));
     ws.on("close", () => {
+      // 仅解除当前连接的绑定；令牌保留到过期，供页面刷新或短暂重连恢复
       ws.authed = false;
+      ws.sessionToken = null;
+      ws.session = null;
       this.clients.delete(ws);
       log.info("WS", `浏览器断开（剩 ${this.clients.size}）`);
     });
     ws.on("error", () => {
       ws.authed = false;
+      ws.sessionToken = null;
+      ws.session = null;
       this.clients.delete(ws);
     });
   }
@@ -200,10 +216,10 @@ export class BrowserHub {
     }
 
     // 4. 会话有效性：过期或设备断开后立即失效；未登录只放行白名单类型
-    const openTypes = new Set(["login", "logout", "ping"]);
+    const openTypes = new Set(["login", "resume", "logout", "ping"]);
     const isPreloginCmd = msg.type === "cmd" && PRELOGIN_CMDS.has(String(msg.cmd ?? "").toUpperCase());
     if (ws.authed && !this._isSessionValid(ws)) {
-      ws.authed = false;
+      this._clearWsSession(ws);
       if (!openTypes.has(msg.type) && !isPreloginCmd) {
         this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
         return;
@@ -217,6 +233,8 @@ export class BrowserHub {
     switch (msg.type) {
       case "login":
         return this._onLogin(ws, msg);
+      case "resume":
+        return this._onResume(ws, msg);
       case "logout":
         return this._onLogout(ws);
       case "cmd":
@@ -260,32 +278,106 @@ export class BrowserHub {
     }
 
     log.info("WS", "登录成功");
-    ws.authed = true;
-    ws.authedAt = Date.now();
-    this._send(ws, { type: "auth", ok: true, expiresIn: this.sessionMs / 1000 });
+    if (ws.sessionToken) this._revokeWsToken(ws);
+    const { token, session } = this._createSession();
+    this._bindSession(ws, token, session);
+    this._send(ws, {
+      type: "auth",
+      ok: true,
+      token,
+      expiresIn: this.sessionMs / 1000,
+      expiresAt: session.expiresAt,
+    });
+    this._send(ws, { type: "state", ...this.device.state() });
+    this._send(ws, { type: "logs", items: logHistory() });
+    this._send(ws, { type: "users", items: this.store.users });
+  }
+
+  /** 刷新页面或短暂重连：凭未过期的会话令牌恢复当前连接的授权。 */
+  _onResume(ws, msg) {
+    const token = typeof msg.token === "string" ? msg.token : "";
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+      this._send(ws, { type: "auth", ok: false, code: 8, msg: "会话已失效，请重新登录" });
+      return;
+    }
+    const session = this.sessions.get(token);
+    const now = Date.now();
+    if (!session || now >= session.expiresAt) {
+      if (session) this.sessions.delete(token);
+      this._send(ws, { type: "auth", ok: false, code: 8, msg: "会话已失效，请重新登录" });
+      return;
+    }
+    if (!this.device.online || !this.device.handshaken) {
+      this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备未就绪" });
+      return;
+    }
+    if (ws.sessionToken && ws.sessionToken !== token) this._revokeWsToken(ws);
+    this._bindSession(ws, token, session);
+    log.info("WS", "会话已恢复");
+    this._send(ws, {
+      type: "auth",
+      ok: true,
+      resumed: true,
+      token,
+      expiresIn: Math.max(0, (session.expiresAt - now) / 1000),
+      expiresAt: session.expiresAt,
+    });
     this._send(ws, { type: "state", ...this.device.state() });
     this._send(ws, { type: "logs", items: logHistory() });
     this._send(ws, { type: "users", items: this.store.users });
   }
 
   _onLogout(ws) {
+    this._revokeWsToken(ws);
+    this._send(ws, { type: "auth", ok: false, msg: "已退出" });
+  }
+
+  /** 创建 256 位随机会话令牌；不写入日志，也不落盘。 */
+  _createSession() {
+    const token = crypto.randomBytes(32).toString("base64url");
+    const session = { expiresAt: Date.now() + this.sessionMs };
+    this.sessions.set(token, session);
+    return { token, session };
+  }
+
+  _bindSession(ws, token, session) {
+    ws.authed = true;
+    ws.sessionToken = token;
+    ws.session = session;
+    ws.authedAt = Date.now();
+  }
+
+  _clearWsSession(ws) {
     ws.authed = false;
     delete ws.authedAt;
-    this._send(ws, { type: "auth", ok: false, msg: "已退出" });
+    ws.sessionToken = null;
+    ws.session = null;
+  }
+
+  _revokeWsToken(ws) {
+    if (ws.sessionToken && this.sessions.get(ws.sessionToken) === ws.session) {
+      this.sessions.delete(ws.sessionToken);
+    }
+    this._clearWsSession(ws);
   }
 
   /** 会话是否仍有效（不发送提示）。滑动续期只由成功管理动作更新。 */
   _isSessionValid(ws) {
     if (!ws.authed) return false;
     if (!this.device.online || !this.device.handshaken) return false;
-    if (Date.now() - (ws.authedAt ?? 0) > this.sessionMs) return false;
+    const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : null;
+    if (!session || session !== ws.session) return false;
+    if (Date.now() >= session.expiresAt) {
+      this.sessions.delete(ws.sessionToken);
+      return false;
+    }
     return true;
   }
 
   /** 授权是否仍然有效（管理动作入口，失效时提示重新登录）。 */
   _authValid(ws) {
     if (this._isSessionValid(ws)) return true;
-    ws.authed = false;
+    this._clearWsSession(ws);
     this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
     return false;
   }
@@ -293,7 +385,11 @@ export class BrowserHub {
   /** 管理动作 → 续期。只读查询不续期（04 §6.3）。 */
   _touch(ws, cmd) {
     if (cmd === "PING" || cmd === "STAT") return;
-    ws.authedAt = Date.now();
+    const session = ws.session;
+    if (!session) return;
+    const now = Date.now();
+    session.expiresAt = now + this.sessionMs;
+    ws.authedAt = now;
   }
 
   /** 通用指令转发：cmd/args 与 04 §3 同名同参。 */
@@ -303,7 +399,7 @@ export class BrowserHub {
     const args = Array.isArray(msg.args) ? msg.args.map(String) : [];
     const t0 = Date.now();
 
-    if (!/^[A-Z]{3,7}$/.test(cmd)) {
+    if (!/^[A-Z]{3,8}$/.test(cmd)) {
       this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "PARAM" });
       return;
     }
@@ -324,6 +420,7 @@ export class BrowserHub {
     // 只记操作名、结果、时延；不记原始参数（可能含 PIN）
     log.info("CMD", `${cmd} → ${res.ok ? "OK" : `ERR ${res.code}`} ${ms}ms`);
 
+    let sessionInfo = null;
     if (!res.ok && res.code === 8) {
       // 设备侧管理员授权已失效：所有浏览器会话一起撤销
       this.revokeAll("设备撤销授权");
@@ -333,6 +430,13 @@ export class BrowserHub {
         this._touch(ws, cmd);
         this.protocol.noteAdminAction(true);
       }
+      if (ws.authed && ws.session) {
+        const now = Date.now();
+        sessionInfo = {
+          expiresAt: ws.session.expiresAt,
+          expiresIn: Math.max(0, (ws.session.expiresAt - now) / 1000),
+        };
+      }
       if (cmd === "STAT") this.protocol.applyStat(res.data);
       if (cmd === "USER") this._syncUserResult(args, res);
     }
@@ -341,7 +445,7 @@ export class BrowserHub {
       type: "reply",
       id,
       ok: res.ok,
-      ...(res.ok ? { data: res.data } : { code: res.code, msg: res.msg }),
+      ...(res.ok ? { data: res.data, ...(sessionInfo ?? {}) } : { code: res.code, msg: res.msg }),
     });
 
     // 管理员改密后撤销所有连接授权（含当前连接），页面需重新登录
@@ -423,15 +527,18 @@ export class BrowserHub {
       .sort((a, b) => (a.in ?? 0) - (b.in ?? 0));
   }
 
-  /** 撤销所有连接的授权（设备断开 / 管理员改密时调用）。 */
+  /** 撤销所有连接的授权与令牌（设备断开 / 管理员改密时调用）。 */
   revokeAll(reason) {
     let n = 0;
+    this.sessions.clear();
     for (const ws of this.clients) {
-      if (ws.authed) {
-        ws.authed = false;
-        delete ws.authedAt;
-        n++;
-        this._send(ws, { type: "error", code: 8, msg: `会话已撤销（${reason}）` });
+      if (ws.authed || ws.sessionToken) {
+        const wasAuthed = ws.authed;
+        this._clearWsSession(ws);
+        if (wasAuthed) {
+          n++;
+          this._send(ws, { type: "error", code: 8, msg: `会话已撤销（${reason}）` });
+        }
       }
     }
     if (n) log.warn("WS", `撤销 ${n} 个会话：${reason}`);
@@ -461,17 +568,20 @@ export class BrowserHub {
           ws.send(text);
           continue;
         }
-        ws.authed = false;
-        delete ws.authedAt;
+        this._clearWsSession(ws);
         this._send(ws, { type: "error", code: 8, msg: "会话已过期，请重新登录" });
       }
       if (publicText) ws.send(publicText);
     }
   }
 
-  /** 定时探活，清理半死连接。 */
+  /** 定时探活，清理半死连接与过期会话令牌。 */
   startHeartbeat() {
     this._hb = setInterval(() => {
+      const now = Date.now();
+      for (const [token, session] of this.sessions) {
+        if (now >= session.expiresAt) this.sessions.delete(token);
+      }
       for (const ws of this.clients) {
         if (!ws.isAlive) {
           ws.terminate();

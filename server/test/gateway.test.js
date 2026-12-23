@@ -110,7 +110,9 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     assert.equal((await c1.waitFor((m) => m.type === "error" && m.code === 8, 4000, nBeforeHello)).code, 8);
 
     c1.send({ type: "login", password: "888888" });
-    assert.equal((await c1.waitFor((m) => m.type === "auth")).ok, true);
+    const login1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
+    assert.match(login1.token, /^[A-Za-z0-9_-]{43}$/);
+    assert.ok(login1.expiresAt > Date.now());
 
     c1.send({ type: "cmd", id: 3, cmd: "USER", args: ["ADD", "7", "张 三"] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 3)).ok, true);
@@ -150,6 +152,13 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     c1.send({ type: "cmd", id: 10, cmd: "UNLOCK", args: [] });
     assert.equal((await c1.waitFor((m) => m.type === "error" && m.code === 8, 4000, nBeforeUnlock2)).code, 8);
 
+    // 管理员改密后，旧会话令牌也不能再恢复
+    const c3 = await openWs(wsUrl);
+    await c3.waitFor((m) => m.type === "hello");
+    c3.send({ type: "resume", token: login1.token });
+    assert.equal((await c3.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
+    c3.ws.close();
+
     const nBeforeLogin2 = c1.msgs.length;
     c1.send({ type: "login", password: "654321" });
     assert.equal((await c1.waitFor((m) => m.type === "auth" && m.ok === true && m.expiresIn, 4000, nBeforeLogin2)).ok, true);
@@ -173,6 +182,149 @@ test("会话超时后拒绝敏感请求，但保留基础 PING/STAT", async () =
     const nBeforeUnlock = c.msgs.length;
     c.send({ type: "cmd", id: 12, cmd: "UNLOCK", args: [] });
     assert.equal((await c.waitFor((m) => m.type === "error" && m.code === 8, 4000, nBeforeUnlock)).code, 8);
+    c.ws.close();
+  });
+});
+
+test("会话令牌刷新恢复、管理动作滑动续期与退出撤销", async () => {
+  await withServer({ sessionMs: 1600 }, async ({ wsUrl }) => {
+    const c1 = await openWs(wsUrl);
+    await c1.waitFor((m) => m.type === "hello");
+    c1.send({ type: "login", password: "888888" });
+    const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
+    assert.ok(a1.token);
+    assert.ok(a1.expiresAt > Date.now());
+    const token = a1.token;
+    const exp0 = a1.expiresAt;
+    c1.ws.close();
+
+    // 刷新/重连：新连接凭令牌恢复，无需重新提交 PIN
+    const c2 = await openWs(wsUrl);
+    await c2.waitFor((m) => m.type === "hello");
+    c2.send({ type: "resume", token });
+    const resumed = await c2.waitFor((m) => m.type === "auth");
+    assert.equal(resumed.ok, true);
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.token, token);
+    const nRecords = c2.msgs.length;
+    c2.send({ type: "records" });
+    assert.ok(await c2.waitFor((m) => m.type === "records", 1500, nRecords));
+
+    // 成功管理动作滑动续期
+    await sleep(500);
+    c2.send({ type: "cmd", id: 1, cmd: "MODE", args: ["PEEK"] });
+    const mode = await c2.waitFor((m) => m.type === "reply" && m.id === 1);
+    assert.equal(mode.ok, true);
+    assert.ok(mode.expiresAt > exp0 + 300, `续期应晚于原到期时间：${mode.expiresAt} vs ${exp0}`);
+
+    // 只读 STAT 不续期
+    await sleep(250);
+    c2.send({ type: "cmd", id: 2, cmd: "STAT", args: [] });
+    const stat = await c2.waitFor((m) => m.type === "reply" && m.id === 2);
+    assert.equal(stat.ok, true);
+    assert.equal(stat.expiresAt, mode.expiresAt);
+
+    // 已超过原到期时间，但仍在续期后的有效期内
+    await sleep(1100);
+    const nRecords2 = c2.msgs.length;
+    c2.send({ type: "records" });
+    assert.ok(await c2.waitFor((m) => m.type === "records", 1500, nRecords2));
+
+    // 退出登录撤销令牌
+    c2.send({ type: "logout" });
+    assert.equal((await c2.waitFor((m) => m.type === "auth" && m.ok === false)).ok, false);
+    c2.ws.close();
+
+    const c3 = await openWs(wsUrl);
+    await c3.waitFor((m) => m.type === "hello");
+    c3.send({ type: "resume", token });
+    assert.equal((await c3.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
+    c3.ws.close();
+  });
+});
+
+test("会话过期后 resume 被拒绝", async () => {
+  await withServer({ sessionMs: 300 }, async ({ wsUrl }) => {
+    const c1 = await openWs(wsUrl);
+    await c1.waitFor((m) => m.type === "hello");
+    c1.send({ type: "login", password: "888888" });
+    const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
+    c1.ws.close();
+    await sleep(450);
+    const c2 = await openWs(wsUrl);
+    await c2.waitFor((m) => m.type === "hello");
+    c2.send({ type: "resume", token: a1.token });
+    assert.equal((await c2.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
+    c2.ws.close();
+  });
+});
+
+test("伪造或格式错误的会话令牌被拒绝", async () => {
+  await withServer({}, async ({ wsUrl }) => {
+    const c = await openWs(wsUrl);
+    await c.waitFor((m) => m.type === "hello");
+    for (const token of ["", "not-a-token", "A".repeat(43), { evil: true }]) {
+      const n = c.msgs.length;
+      c.send({ type: "resume", token });
+      const res = await c.waitFor((m) => m.type === "auth" && m.ok === false, 2000, n);
+      assert.equal(res.code, 8);
+      const before = c.msgs.length;
+      c.send({ type: "records" });
+      assert.equal((await c.waitFor((m) => m.type === "error" && m.code === 8, 2000, before)).code, 8);
+    }
+    c.ws.close();
+  });
+});
+
+test("卡片、指纹与用户密码可关联用户并回读", async () => {
+  await withServer({}, async ({ wsUrl }) => {
+    const c = await openWs(wsUrl);
+    await c.waitFor((m) => m.type === "hello");
+    c.send({ type: "login", password: "888888" });
+    assert.equal((await c.waitFor((m) => m.type === "auth" && m.ok === true)).ok, true);
+    const cmd = async (id, name, args = []) => {
+      c.send({ type: "cmd", id, cmd: name, args });
+      return c.waitFor((m) => m.type === "reply" && m.id === id);
+    };
+
+    let r = await cmd(1, "USER", ["ADD", "1", "张三"]);
+    assert.equal(r.ok, true);
+    r = await cmd(2, "USER", ["ADD", "2", "李四"]);
+    assert.equal(r.ok, true);
+
+    r = await cmd(3, "CARD", ["0"]);
+    assert.equal(r.data, "CARD 1A2B3C4D --");
+    r = await cmd(4, "CARDBIND", ["0", "2"]);
+    assert.equal(r.ok, true);
+    r = await cmd(5, "CARD", ["0"]);
+    assert.equal(r.data, "CARD 1A2B3C4D 2");
+
+    r = await cmd(6, "PWINFO");
+    assert.equal(r.data, "PWINFO --");
+    r = await cmd(7, "SETPW", ["222222", "1"]);
+    assert.equal(r.ok, true);
+    r = await cmd(8, "PWINFO");
+    assert.equal(r.data, "PWINFO 1");
+
+    r = await cmd(9, "FPBIND", ["3", "2"]);
+    assert.equal(r.ok, true);
+    r = await cmd(10, "FPLIST");
+    assert.equal(r.data, "FPLIST 3,2");
+
+    // 删除用户 2：卡片与指纹原子解绑，用户密码绑定用户 1 不受影响
+    r = await cmd(11, "USER", ["DEL", "2"]);
+    assert.equal(r.ok, true);
+    r = await cmd(12, "CARD", ["0"]);
+    assert.equal(r.data, "CARD 1A2B3C4D --");
+    r = await cmd(13, "FPLIST");
+    assert.equal(r.data, "FPLIST 3,--");
+    r = await cmd(14, "PWINFO");
+    assert.equal(r.data, "PWINFO 1");
+
+    r = await cmd(15, "USER", ["DEL", "1"]);
+    assert.equal(r.ok, true);
+    r = await cmd(16, "PWINFO");
+    assert.equal(r.data, "PWINFO --");
     c.ws.close();
   });
 });

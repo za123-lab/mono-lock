@@ -61,6 +61,7 @@
           <div class="progress"><div class="progress__bar" id="chapter-progress"></div></div>
           <div class="toc__meta">
             <span class="mono" id="clock">--:--:--</span>
+            <span class="mono" id="session-left"></span>
             <span id="conn-text">连接中</span>
           </div>
           <div class="toc__lock">
@@ -186,10 +187,15 @@
                 <span class="field__label">新用户密码（6 位数字）</span>
                 <input class="input input--mono" id="inp-setpw" inputmode="numeric" maxlength="6" autocomplete="off" />
               </label>
+              <label class="field">
+                <span class="field__label">关联用户（可选）</span>
+                <select class="input input--sm" id="inp-setpw-user"></select>
+              </label>
               <div class="form-actions">
                 <button class="btn btn--primary" type="submit">提交</button>
               </div>
             </form>
+            <p class="empty" id="pw-bind-note" style="padding: 0"></p>
           </div>
 
           <div class="section">
@@ -240,7 +246,7 @@
             <span class="chapter__no">04</span>
             <h2 class="chapter__title">卡片</h2>
             <p class="chapter__lead">
-              最多登记 10 张 RFID 卡。录卡时门锁进入 30 秒等待窗口，刷卡后由门锁主动上报真实 UID；删除与清空立即生效。
+              最多登记 256 张 RFID 卡。录卡时门锁进入 30 秒等待窗口，刷卡后由门锁主动上报真实 UID；可录入时绑定用户，也可在列表里改绑。删除与清空立即生效。
             </p>
           </header>
 
@@ -251,8 +257,8 @@
             </div>
             <div class="form-row">
               <label class="field">
-                <span class="field__label">绑定用户（可选，1~99）</span>
-                <input class="input input--sm" id="inp-card-user" inputmode="numeric" placeholder="留空则不绑定" />
+                <span class="field__label">关联用户（可选）</span>
+                <select class="input input--sm" id="inp-card-user"></select>
               </label>
               <div class="form-actions">
                 <button class="btn btn--primary" id="card-add" type="button">录入新卡</button>
@@ -297,7 +303,7 @@
               <h3>已登记指纹 <span class="mono" id="fps-count">—</span></h3>
             </div>
             <div class="rows" id="fps-list"></div>
-            <p class="empty">指纹列表由门锁逐条回报 pageID；解绑用户请在「08 用户与考勤」的 FPBIND 里操作。</p>
+            <p class="empty">指纹列表由门锁逐条回报 pageID 与绑定用户；可在每行选择用户后绑定，也可在「08 用户与考勤」的 FPBIND 里操作。</p>
           </div>
         </section>
 
