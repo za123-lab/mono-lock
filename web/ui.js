@@ -71,6 +71,10 @@ export const els = {
   inpSetapw: id("inp-setapw"),
   peekOn: id("peek-on"),
   peekOff: id("peek-off"),
+  peekDot: id("peek-dot"),
+  peekState: id("peek-state"),
+  peekHint: id("peek-hint"),
+  peekNote: id("peek-note"),
 
   // 卡片
   inpCardUser: id("inp-card-user"),
