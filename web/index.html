@@ -19,11 +19,11 @@
     <section class="gate" id="gate">
       <div class="gate__card">
         <div>
-          <p class="eyebrow">GEC-M4 · STM32F407ZET6 · 协议 v5.0</p>
+          <p class="eyebrow">GEC-M4 · STM32F407ZET6 · 协议 v6.0</p>
           <h1 class="gate__mark">联网电子锁<br />管理台</h1>
         </div>
         <p class="gate__hint">
-          请输入 6 位管理员密码。密码会直接送到门锁的 MCU 校验，服务端不保存、不回显；认证成功后 300 秒内无操作需重新登录。
+          请输入 15～64 个字符的管理员口令。密码会直接送到门锁的 MCU 校验，服务端不保存、不回显；认证成功后 300 秒内无操作需重新登录。
         </p>
         <form class="gate__row" id="login-form" novalidate>
           <label class="field">
@@ -32,10 +32,8 @@
               class="input input--mono"
               id="login-pwd"
               type="password"
-              inputmode="numeric"
               autocomplete="current-password"
-              maxlength="6"
-              placeholder="·· ·· ··"
+              maxlength="128"
               aria-describedby="login-msg"
             />
           </label>
@@ -205,14 +203,14 @@
             </div>
             <form class="form-row" id="form-setapw">
               <label class="field">
-                <span class="field__label">新管理员密码（6 位数字）</span>
-                <input class="input input--mono" id="inp-setapw" inputmode="numeric" maxlength="6" autocomplete="off" />
+                <span class="field__label">新管理员口令（15～64 个字符）</span>
+                <input class="input input--mono" id="inp-setapw" type="password" maxlength="128" autocomplete="new-password" />
               </label>
               <div class="form-actions">
                 <button class="btn btn--primary" type="submit">提交</button>
               </div>
             </form>
-            <p class="empty" style="padding: 0">改完请立刻用新密码重新登录，否则 300 秒后旧会话失效将无法再操作。</p>
+            <p class="empty" style="padding: 0">修改后所有管理会话立即失效，请用新口令登录。</p>
           </div>
 
           <div class="section">
@@ -221,10 +219,10 @@
               <h3>防窥密码</h3>
             </div>
             <p class="empty" style="padding: 0">
-              开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁（前后可夹任意数字）。仅对用户密码生效，管理员与临时密码仍要求精确 6 位。
+              开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁（前后可夹任意数字）。仅对用户密码生效，临时密码仍要求精确 6 位，管理员口令单独校验。
             </p>
 
-            <!-- 状态可见：当前值来自 MODE PEEK 无参查询（协议 v5.0），不用盲开关 -->
+            <!-- 状态可见：当前值来自 MODE PEEK 无参查询（协议 v6.0），不用盲开关 -->
             <div class="switch-row">
               <div class="switch-row__state">
                 <span class="dot" id="peek-dot" data-on="0"></span>
@@ -303,7 +301,7 @@
               <h3>已登记指纹 <span class="mono" id="fps-count">—</span></h3>
             </div>
             <div class="rows" id="fps-list"></div>
-            <p class="empty">指纹列表由门锁逐条回报 pageID 与绑定用户；可在每行选择用户后绑定，也可在「08 用户与考勤」的 FPBIND 里操作。</p>
+            <p class="empty">指纹列表由门锁逐条回报 pageID 与绑定用户；可在每行选择用户后绑定。</p>
           </div>
         </section>
 
@@ -313,7 +311,7 @@
             <span class="chapter__no">06</span>
             <h2 class="chapter__title">开锁记录</h2>
             <p class="chapter__lead">
-              服务端按事件时间戳落盘，环形保留最近 2000 条。断线期间产生的记录由门锁缓存，重连后补传并按时间戳去重。
+              服务端按事件时间戳落盘，环形保留最近 2000 条。断线期间产生的记录由门锁缓存，重连后补传并按设备和事件编号去重。
             </p>
           </header>
 
@@ -364,7 +362,7 @@
             <span class="chapter__no">07</span>
             <h2 class="chapter__title">通信日志</h2>
             <p class="chapter__lead">
-              服务端与门锁之间的帧、命令应答与连接状态。调试协议时先看这里：CRC 错的帧会被静默丢弃，只留一条丢弃日志。
+              服务端与门锁之间的帧、命令应答与连接状态。调试协议时先看这里：格式无效的记录会被丢弃。
             </p>
           </header>
 
@@ -393,7 +391,7 @@
             <span class="chapter__no">08</span>
             <h2 class="chapter__title">用户与考勤</h2>
             <p class="chapter__lead">
-              用户 ID 范围 1~99。卡片与指纹可绑定到用户，每次认证成功即记一次打卡；考勤按自然日切分，当天首次上班、最后一次下班。
+              只需填写姓名，系统自动分配唯一编号。卡片与指纹可绑定到用户，时间可信且已关联用户的开锁才计入考勤；考勤按自然日切分，当天首次上班、最后一次下班。
             </p>
           </header>
 
@@ -403,27 +401,14 @@
               <h3>用户表</h3>
             </div>
             <form class="form-row" id="form-user">
-              <div class="field" style="flex: 0 1 10rem">
-                <label class="field__label" for="inp-user-id">用户 ID（1~99）</label>
-                <input class="input input--sm" id="inp-user-id" inputmode="numeric" maxlength="2" />
-              </div>
               <div class="field" style="flex: 1 1 12rem">
-                <label class="field__label" for="inp-user-name">姓名（≤ 8 字节）</label>
-                <input class="input input--sm" id="inp-user-name" maxlength="8" />
+                <label class="field__label" for="inp-user-name">姓名（1～24 个字符）</label>
+                <input class="input input--sm" id="inp-user-name" required maxlength="48" />
               </div>
               <div class="form-actions form-actions--inline">
-                <button class="btn btn--primary" type="submit">添加 / 改名</button>
+                <button class="btn btn--primary" type="submit">添加用户</button>
               </div>
             </form>
-            <div class="form-row">
-              <div class="field" style="flex: 1">
-                <label class="field__label" for="inp-fpbind">指纹绑定 pageID 与用户</label>
-                <input class="input input--sm" id="inp-fpbind" placeholder="格式：pageID userID，例如 3 1" />
-              </div>
-              <div class="form-actions form-actions--inline">
-                <button class="btn" id="fp-bind" type="button">FPBIND</button>
-              </div>
-            </div>
             <div class="rows" id="users-list"></div>
           </div>
 
@@ -502,7 +487,7 @@
               <button class="btn btn--ghost" id="temp-clear" type="button">清空全部（TEMPPW CLR）</button>
             </div>
             <p class="empty">
-              协议 v5 只回显 ref 与有效期，不回读 PIN；列表按 TEMPPW LIST 数量逐条读取，删除按 ref 执行。
+              协议 v6 只回显 ref 与有效期，不回读 PIN；列表按 TEMPPW LIST 数量逐条读取，删除按 ref 执行。
             </p>
           </div>
         </section>

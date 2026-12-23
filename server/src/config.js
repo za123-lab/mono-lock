@@ -1,3 +1,4 @@
+import { adminPassword } from "../../web/contract.mjs";
 // 全局配置：环境变量优先，其次命令行参数，最后默认值。
 // 不把 WiFi 密码、管理员密码写进仓库；管理员密码由 MCU 侧 AUTH 决定（协议 §7）。
 
@@ -43,6 +44,9 @@ export function loadConfig(argv = process.argv.slice(2)) {
 
   const mock = Boolean(args.mock) || process.env.MOCK === "1";
 
+  if (mock && !adminPassword(process.env.MOCK_ADMIN_PASSWORD)) {
+    throw new Error("请在 MOCK_ADMIN_PASSWORD 设置 15～64 个字符的独立演示口令");
+  }
   return {
     /**
      * 设备 TCP 端口（协议 §1）。
@@ -58,7 +62,7 @@ export function loadConfig(argv = process.argv.slice(2)) {
     /** 静态页面根目录。 */
     webDir: path.join(ROOT, "web"),
     /** 数据目录：records/users/attendance/labels 落这里（不进 git）。 */
-    dataDir: path.resolve(args.data ?? process.env.DATA_DIR ?? path.join(ROOT, "server", "data")),
+    dataDir: path.resolve(args.data ?? process.env.DATA_DIR ?? path.join(ROOT, "server", "data", mock ? "mock-u32" : "device-u32")),
     /** 心跳间隔：服务端每 10 s 发 PING（协议 §6）。 */
     pingMs: num(process.env.PING_MS, 10_000),
     /** 下行静默超时：每个周期都发 PING，判断设备失联靠应答缺失，不靠「没流量」。 */
@@ -78,6 +82,7 @@ export function loadConfig(argv = process.argv.slice(2)) {
     maxLogs: num(process.env.MAX_LOGS, 500),
     /** mock 模式：不带板子演示。 */
     mock,
+    scripted: mock && args.scripted === true,
     deviceId: mock ? "mock-01" : process.env.LOCK_ID,
     fingerprint: process.env.LOCK_SHA256?.toUpperCase(),
     ca: process.env.LOCK_CA,
@@ -85,13 +90,13 @@ export function loadConfig(argv = process.argv.slice(2)) {
     key: process.env.LOCK_KEY,
     /**
      * 允许跨源访问管理页面的 Origin 白名单（04 §7、07 §2）。
-     * 默认空 = 只允许同源；mock 演示可设 `--allow-origin *` 放开。
+     * 默认空 = 只允许同源；扩展来源逐个显式填写，不接受通配符。
      */
     allowedOrigins: String(args["allow-origin"] ?? process.env.ALLOW_ORIGIN ?? "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
-    // 旧 ws/mock 的 info/debug 含密码。ws.js 已改为只记操作名/结果/时延（08 §2 P0），
+    // 旧 ws/mock 的 info/debug 含密码。ws.js 已改为只记操作名/结果/时延（07 §2），
     // 所以开发期可显式开启 debug；默认仍压到 warn，避免把敏感参数漏进日志。
     logLevel: (args["log-level"] ?? process.env.LOG_LEVEL) === "debug"
       ? "debug"

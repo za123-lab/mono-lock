@@ -3,7 +3,7 @@
 //   node index.js           正常启动（等板子接入）
 //   node index.js --mock    无板子演示：起一个虚拟门锁连回自己
 //
-// 端口：TCP :4001 接 ESP8266（协议 v5.0）；HTTP + WebSocket :8080 给浏览器并托管 web/。
+// 端口：TCP :4001 接 ESP8266（协议 v6.0）；HTTP + WebSocket :8080 给浏览器并托管 web/。
 
 
 import { loadConfig } from "./src/config.js";
@@ -57,9 +57,10 @@ async function main() {
   let mock = null;
   if (cfg.mock) {
     const { MockDevice } = await import("./src/mock.js");
-    // mock.js 已原生接入 v5（自己即设备端，按 04 §1 明文仅限 127.0.0.1 回环）。
-    // 08 交接表 §1 记录的 DemoLock 过渡适配器已随原生实现完成而移除。
-    mock = await new MockDevice(cfg).start();
+    // mock.js 已原生接入 v6（自己即设备端，按 04 §1 明文仅限 127.0.0.1 回环）。
+    mock = new MockDevice(cfg);
+    for (const { id, name } of store.users) mock.st.users.set(String(id), { name });
+    await mock.start();
     log.info("MOCK", "虚拟门锁就绪（仅演示用）");
   }
 

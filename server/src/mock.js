@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
+import { adminPassword } from "../../web/contract.mjs";
 // --mock 虚拟门锁（01 §7.1：不带板子也能演示网页）。
 //
-// 按协议 v5 原生接入：自己开 TCP 客户端连回 127.0.0.1:4001，
+// 按协议 v6 原生接入：自己开 TCP 客户端连回 127.0.0.1:4001，
 // 用 RFC 7464 记录（0x1E + JSON 数组 + 0x0A）收发。
 // 走的是和真板子完全相同的服务端代码路径，因此能真正验证协议实现。
 //
@@ -21,10 +23,10 @@ const MAX_TEMPS = 32;
 /** 设备侧持久状态（内存）。 */
 class MockState {
   constructor() {
-    this.userPin = "123456";
+    this.userPin = null;
     /** 单一用户密码当前关联的用户（null 表示未关联，密码开锁不计个人考勤）。 */
     this.userPinUser = null;
-    this.adminPin = "888888";
+    this.adminPassword = null;
     /** @type {{uid:string,user:string|null}[]} 按当前列表顺序，index 即协议里的 index */
     this.cards = [
       { uid: "1A2B3C4D", user: null },
@@ -32,7 +34,7 @@ class MockState {
     ];
     /** @type {{page:string,user:string|null}[]} 指纹模板，page 是模块内真实 pageID */
     this.fps = [{ page: "3", user: null }];
-    /** @type {Map<string,{name:string}>} 用户表 1~99；初始为空，避免与服务端用户表不一致 */
+    /** @type {Map<string,{name:string}>} 用户表，启动时可从网关恢复 */
     this.users = new Map();
     /** @type {Map<string,{pin:string,expire:number,maxUses:number,left:number,created:number}>} ref → 临时项 */
     this.temps = new Map();
@@ -64,25 +66,29 @@ class MockState {
   }
 }
 
-const EVENT_WINDOW = 256;
+const EVENT_WINDOW = 512;
 
 export class MockDevice {
   /** @param {{tcpPort:number}} cfg */
   constructor(cfg) {
     this.cfg = cfg;
     this.st = new MockState();
+    const password = cfg.mockPassword ?? process.env.MOCK_ADMIN_PASSWORD;
+    if (!adminPassword(password)) throw new Error("模拟器缺少有效管理口令");
+    this.st.adminPassword = password;
     this.socket = null;
     this.splitter = new LineSplitter();
     /** 服务端请求号 → 上次应答（同号不同内容回 CONFLICT） */
     this.timers = new Set();
     this.scriptTimer = null;
+    this.retryMs = 1000;
     this.stopped = false;
   }
 
   async start() {
     this.stopped = false;
     await this._connect();
-    this._startScripted();
+    if (this.cfg.scripted) this._startScripted();
     return this;
   }
 
@@ -110,6 +116,8 @@ export class MockDevice {
 
       sock.on("connect", () => {
         // 每连接请求号独立编号：新连接清空上一连接的请求缓存与旧号游标
+        this.helloAccepted = this.replayStarted = false;
+        this.st.authed = false;
         this.st.replyCache.clear();
         this.st.maxReqSeq = 0;
         this.st.reqArgs = [];
@@ -122,7 +130,7 @@ export class MockDevice {
         for (const line of lines) {
           const f = decode(line);
           if (!f) {
-            log.warn("MOCK", `收到非法 v5 记录：${String(line).slice(0, 120)}`);
+            log.warn("MOCK", "收到非法记录");
             continue;
           }
           log.debug("MOCK", `← ${f.kind} ${f.cmd}`);
@@ -137,8 +145,10 @@ export class MockDevice {
       sock.on("error", (e) => log.warn("MOCK", `连接错误：${e.message}`));
       sock.on("close", () => {
         if (this.stopped) return;
-        log.warn("MOCK", "与服务端断开，2 s 后重连");
-        this._later(() => this._connect(), 2000);
+        const wait = Math.min(30000, Math.round(this.retryMs * (1 + Math.random() * 0.2)));
+        this.retryMs = Math.min(30000, this.retryMs * 2);
+        log.warn("MOCK", "与服务端断开，等待重连");
+        this._later(() => this._connect(), wait);
       });
     });
   }
@@ -176,7 +186,7 @@ export class MockDevice {
       const dropped = this.st.events.shift();
       this.st.evictedThrough = Math.max(this.st.evictedThrough, dropped.id);
     }
-    this._send("event", op, args, id, ts);
+    if (this.replayStarted) this._send("event", op, args, id, ts);
     log.debug("MOCK", `EVT ${op}`);
   }
 
@@ -185,7 +195,7 @@ export class MockDevice {
     this.st.state = n;
     this._event("STATE", [String(n)]);
     if (n === 4) this._later(() => this._setState(0), 5000);
-    if (n === 5) this._later(() => this._setState(0), 2000);
+    if (n === 5) this._later(() => { if (this.st.state === 5) this._setState(0); }, 2000);
     if (n === 8) this._later(() => {
       this.st.lockoutUntil = 0;
       this._setState(0);
@@ -193,6 +203,7 @@ export class MockDevice {
   }
 
   _reply(seq, op, args) {
+    if (this.st.authed && !["PING", "STAT", "SYNC", "TIME"].includes(op)) this.st.authedAt = Date.now();
     // 同号去重：缓存原应答供重发回放
     const key = `${seq}|${op}`;
     this.st.replyCache.set(key, { reqArgs: [...this.st.reqArgs], kind: "reply", data: [...args] });
@@ -228,13 +239,13 @@ export class MockDevice {
     const pwd = String(pin);
 
     // 精确命中
-    if (pwd === st.userPin) return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
+    if (st.userPin && pwd === st.userPin) return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
     // 防窥混串：16 位以内，连续 6 位命中
-    if (st.peek && pwd.length <= 16 && pwd.length > 6 && pwd.includes(st.userPin)) {
+    if (st.userPin && st.peek && pwd.length <= 16 && pwd.length > 6 && pwd.includes(st.userPin)) {
       return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
     }
     // 临时密码
-    if (/^\d{6}$/.test(pwd)) {
+    if (st.synced && /^\d{6}$/.test(pwd)) {
       for (const [ref, t] of st.temps) {
         if (t.pin !== pwd) continue;
         if (t.expire * 1000 <= Date.now()) continue;
@@ -265,13 +276,20 @@ export class MockDevice {
   _handle(f) {
     const st = this.st;
 
-    if (f.kind === "reply" && f.cmd === "HELLO") {
+    if (!this.helloAccepted) {
+      if (f.kind !== "reply" || f.cmd !== "HELLO" || f.seq !== 1) return this.socket.destroy();
+      this.helloAccepted = true;
+      this.retryMs = 1000;
       log.info("MOCK", "HELLO 已确认，虚拟门锁就绪");
       return;
     }
     if (f.kind !== "request") return;
 
     const { seq, cmd, args } = f;
+    if (cmd === "HELLO") return this.socket.destroy();
+    if (!this.replayStarted && !["PING", "STAT", "SYNC", "TIME"].includes(cmd)) {
+      return this._error(seq, cmd, 1);
+    }
 
     // 同号同指令 → 回放原结果，不重执行（协议 §6.1）
     const cached = st.replyCache.get(`${seq}|${cmd}`);
@@ -296,12 +314,6 @@ export class MockDevice {
     st.maxReqSeq = seq;
     st.reqArgs = [...args];
 
-    // 握手前只接受 HELLO
-    if (cmd === "HELLO") {
-      this._reply(seq, "HELLO", [String(Math.floor(Date.now() / 1000))]);
-      return;
-    }
-
     // 权限门（04 §3）：
     //   PING/STAT 免授权；
     //   TIME/SYNC 是服务端内部指令，由已认证服务端发出，不经管理员授权门；
@@ -309,8 +321,8 @@ export class MockDevice {
     //   其余全部要求已 AUTH。
     const NO_AUTH_GATE = ["PING", "STAT", "TIME", "SYNC", "AUTH"];
     const needAuth = !NO_AUTH_GATE.includes(cmd);
+    if ((needAuth || cmd === "AUTH") && st.adminLockUntil > Date.now()) return this._error(seq, cmd, 11);
     if (needAuth) {
-      if (st.adminLockUntil > Date.now()) return this._error(seq, cmd, 11);
       if (!st.authed || Date.now() - st.authedAt > 300_000) {
         st.authed = false;
         return this._error(seq, cmd, 8);
@@ -319,7 +331,6 @@ export class MockDevice {
       if (st.state === 6 || st.state === 7) {
         return this._error(seq, cmd, 1);
       }
-      st.authedAt = Date.now();
     }
 
     switch (cmd) {
@@ -330,7 +341,7 @@ export class MockDevice {
         return this._reply(seq, "STAT", [String(st.state), String(st.cards.length), String(st.fps.length)]);
 
       case "AUTH": {
-        if (args[0] === st.adminPin) {
+        if (args[0] === st.adminPassword) {
           st.authed = true;
           st.authedAt = Date.now();
           st.adminFails = 0;
@@ -354,6 +365,7 @@ export class MockDevice {
         if (!Number.isSafeInteger(after) || after < 0) return this._error(seq, "SYNC", 7);
         // 服务端游标领先 mock（例如 mock 重启复用数据目录）：延续编号，不回放旧事件
         if (after > st.eventId) {
+          this.replayStarted = true;
           st.eventId = after;
           return this._reply(seq, "SYNC", ["0"]);
         }
@@ -361,6 +373,7 @@ export class MockDevice {
         if (after > 0 && st.evictedThrough > 0 && after < st.evictedThrough) {
           return this._error(seq, "SYNC", 10);
         }
+        this.replayStarted = true;
         const count = st.events.filter((e) => e.id > after).length;
         this._reply(seq, "SYNC", [String(count)]);
         this._sendSyncEvents(after);
@@ -376,6 +389,8 @@ export class MockDevice {
         const [newPin, user] = args;
         if (!/^\d{6}$/.test(newPin ?? "")) return this._error(seq, "SETPW", 7);
         if (user !== undefined && !st.users.has(user)) return this._error(seq, "SETPW", 13);
+        if ([...st.temps.values()].some(t => t.pin === newPin && t.expire * 1000 > Date.now() &&
+            (!t.maxUses || t.left))) return this._error(seq, "SETPW", 10);
         st.userPin = newPin;
         st.userPinUser = user ?? null;
         return this._reply(seq, "SETPW", []);
@@ -385,14 +400,20 @@ export class MockDevice {
         return this._reply(seq, "PWINFO", [st.userPinUser ?? "--"]);
 
       case "SETAPW":
-        if (!/^\d{6}$/.test(args[0] ?? "")) return this._error(seq, "SETAPW", 7);
-        st.adminPin = args[0];
+        if (!adminPassword(args[0])) return this._error(seq, "SETAPW", 7);
+        st.adminPassword = args[0];
         // 改密后撤销所有授权（协议 §3）
         st.authed = false;
         return this._reply(seq, "SETAPW", []);
 
       case "CARDS":
         return this._reply(seq, "CARDS", [String(st.cards.length)]);
+
+      case "CARDLIST": {
+        const offset = Number(args[0] ?? 0);
+        const rows = st.cards.slice(offset, offset + 32).map(c => c.uid + "," + (c.user ?? "--"));
+        return this._reply(seq, cmd, rows);
+      }
 
       case "CARD": {
         const i = Number(args[0]);
@@ -401,7 +422,7 @@ export class MockDevice {
       }
 
       case "CARDBIND": {
-        const i = Number(args[0]);
+        const i = st.cards.findIndex(card => card.uid === args[0]);
         const user = args[1];
         if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARDBIND", 4);
         if (!st.users.has(user)) return this._error(seq, "CARDBIND", 13);
@@ -420,7 +441,12 @@ export class MockDevice {
         this._later(() => {
           st.pending = null;
           const uid = Array.from({ length: 8 }, () => "0123456789ABCDEF"[Math.floor(Math.random() * 16)]).join("");
-          st.cards.push({ uid, user: user ?? null });
+          if (st.cards.some(card => card.uid === uid)) {
+            this._event("CARDADD", ["FAIL", "10"]);
+            this._setState(0);
+            return;
+          }
+          st.cards.push({ uid, user: st.users.has(user) ? user : null });
           this._event("CARDADD", ["OK", uid]);
           this._setState(0);
         }, 3000);
@@ -428,7 +454,7 @@ export class MockDevice {
       }
 
       case "CARDDEL": {
-        const i = Number(args[0]);
+        const i = st.cards.findIndex(card => card.uid === args[0]);
         if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARDDEL", 4);
         st.cards.splice(i, 1);
         return this._reply(seq, "CARDDEL", []);
@@ -445,12 +471,14 @@ export class MockDevice {
         // 真实 pageID 列表（04 §3）：按 page 升序，未绑定用户记 "--"，最多 20 组
         const list = [...st.fps]
           .sort((a, b) => Number(a.page) - Number(b.page))
+          .filter(f => !args.length || Number(f.page) > Number(args[0]))
           .slice(0, 20)
           .map((f) => `${f.page},${f.user ?? "--"}`);
         return this._reply(seq, "FPLIST", list);
       }
 
       case "FPADD": {
+        if (st.fps.length >= 1000) return this._error(seq, "FPADD", 5);
         if (st.state !== 0) return this._error(seq, "FPADD", 1);
         this._setState(7);
         st.pending = { kind: "fp" };
@@ -492,9 +520,7 @@ export class MockDevice {
         const sub = args[0];
         if (sub === "ADD") {
           const [, id, name] = args;
-          if (!/^[1-9]\d?$/.test(id ?? "")) return this._error(seq, "USER", 13);
           if (st.users.has(id)) return this._error(seq, "USER", 13);
-          if (st.users.size >= 99) return this._error(seq, "USER", 13);
           st.users.set(id, { name });
           return this._reply(seq, "USER", []);
         }
@@ -524,6 +550,9 @@ export class MockDevice {
       }
 
       case "TEMPPW": {
+        for (const [ref, t] of st.temps) {
+          if (t.expire * 1000 <= Date.now() || (t.maxUses && !t.left)) st.temps.delete(ref);
+        }
         const sub = args[0];
         if (sub === "ADD") {
           const [, pinVal, expire, maxUses] = args;
@@ -533,8 +562,9 @@ export class MockDevice {
           if (st.temps.size >= MAX_TEMPS) return this._error(seq, "TEMPPW", 12);
           const duplicate = [...st.temps.values()].some((t) =>
             t.pin === pinVal && t.expire * 1000 > Date.now() && (t.maxUses === 0 || t.left > 0));
-          if (duplicate) return this._error(seq, "TEMPPW", 7);
-          const ref = "t" + Array.from({ length: 16 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+          if (duplicate || pinVal === st.userPin) return this._error(seq, "TEMPPW", 7);
+          let ref;
+          do { ref = "t" + randomBytes(8).toString("hex"); } while (st.temps.has(ref));
           st.temps.set(ref, {
             pin: pinVal,
             expire: Number(expire),

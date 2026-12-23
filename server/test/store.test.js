@@ -38,26 +38,46 @@ test("事件去重不重复广播，未知时间不计考勤并标记待核", as
     const out = [];
     const protocol = new Protocol(store, device, (msg) => out.push(msg));
 
-    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "7"], ts: 0, seq: 1 });
+    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "4294967295"], ts: 0, seq: 1 });
     assert.equal(store.records.length, 1);
     assert.equal(store.records[0].timeStatus, "unknown");
     assert.equal(Object.keys(store.attendance).length, 0);
     const firstBroadcastCount = out.length;
     assert.ok(firstBroadcastCount >= 2);
 
-    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "7"], ts: 0, seq: 1 });
+    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "4294967295"], ts: 0, seq: 1 });
     assert.equal(store.records.length, 1);
     assert.equal(out.length, firstBroadcastCount);
 
     const now = Date.now();
-    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "7"], ts: now, seq: 2 });
+    protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "4294967295"], ts: now, seq: 2 });
     assert.equal(store.records.length, 2);
     assert.equal(store.records[1].timeStatus, "ok");
     const day = Object.keys(store.attendance)[0];
     assert.ok(day);
-    assert.ok(store.attendance[day]["7"].in);
+    assert.ok(store.attendance[day]["4294967295"].in);
     await store.flush();
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("并发分配超过 99，不复用删除或预留的编号，重启延续且耗尽不回绕", async () => {
+  const {dir,store} = await tempStore();
+  try {
+    const ids = await Promise.all(Array.from({length: 105}, () => store.reserveUserId()));
+    assert.deepEqual(ids, Array.from({length:105}, (_,i) => i+1));
+    store.upsertUser("104", "测试用户");
+    store.removeUser(104);
+    await store.flush();
+    const next = await new Store(dir, {}).init();
+    assert.equal(await next.reserveUserId(), 106);
+    await fs.writeFile(next.counterFile, "4294967295");
+    const full = await new Store(dir, {}).init();
+    await assert.rejects(full.reserveUserId(), RangeError);
+    await fs.writeFile(next.counterFile, "bad");
+    await assert.rejects(new Store(dir, {}).init(), /序列/);
+  } finally {
+    await fs.rm(dir, {recursive:true,force:true});
   }
 });

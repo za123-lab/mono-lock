@@ -23,6 +23,7 @@ jobs:
         run: npm run check
       - name: Syntax check web
         run: |
+          node --check web/contract.mjs
           node --check web/app.js
           node --check web/ws.js
           node --check web/ui.js

@@ -1,6 +1,7 @@
-// 浏览器 ↔ 服务端：WebSocket JSON 消息（协议 v5 §7）。
+import { WS_PATH, adminPassword, pack, unpack } from "../../web/contract.mjs";
+// 浏览器 ↔ 服务端：WebSocket JSON 消息（协议 v6 §7）。
 //
-// 本层是「浏览器能做什么」的唯一闸门，按 08 交接表 P0 要求：
+// 本层是「浏览器能做什么」的唯一闸门，按 04 §7 要求：
 //   - 校验 Origin / Host、消息大小、结构、速率；
 //   - 授权绑定当前连接；登录签发内存会话令牌（TTL，仅成功管理动作滑动续期），
 //     刷新或短暂重连可凭未过期令牌 resume；退出 / 过期 / 改密 / 设备断开立即撤销；
@@ -8,6 +9,7 @@
 //   - 禁止经通用 cmd 调用 HELLO / AUTH / TIME / SYNC（这些只有网关内部能发）；
 //   - 日志只记操作名、结果、时延、关联号，不记原始参数。
 
+import { uid, user, userName } from "./frame.js";
 import crypto from "node:crypto";
 import { WebSocketServer } from "ws";
 import { log, onLog, logHistory } from "./log.js";
@@ -58,7 +60,7 @@ export class BrowserHub {
   attach(httpServer) {
     this.wss = new WebSocketServer({
       server: httpServer,
-      path: "/ws",
+      path: WS_PATH,
       maxPayload: MAX_WS_BYTES,
       // 交给 _onConnection 自行校验，便于给出统一的拒绝日志
       verifyClient: ({ origin, req }, cb) => {
@@ -89,7 +91,7 @@ export class BrowserHub {
       this.broadcast({ type: "state", ...this.device.state() });
     });
 
-    // 设备断开 → 所有人的管理授权立即失效（04 §6.3、08 P0）
+    // 设备断开 → 所有人的管理授权立即失效（04 §6.3）
     this.device.on("state", (s) => {
       if (!s.online) this.revokeAll("设备断开");
     });
@@ -114,7 +116,7 @@ export class BrowserHub {
     if (!this._hostAllowed(req)) return false;
     // 非浏览器客户端（自动化脚本、curl）不带 Origin，Host 已校验
     if (!origin) return true;
-    if (this.allowedOrigins.has("*") || this.allowedOrigins.has(origin)) return true;
+    if (this.allowedOrigins.has(origin)) return true;
     // 同源：Origin 的主机部分等于请求的 Host
     try {
       const o = new URL(origin);
@@ -158,8 +160,8 @@ export class BrowserHub {
 
     this._send(ws, {
       type: "hello",
-      device: this.device.state(),
-      protocol: { version: "5.0", lineBytes: 2048 },
+      device: {online: this.device.online, ready: this.device.ready},
+      protocol: { version: "6.0", lineBytes: 2048 },
       auth: { ttl: this.sessionMs, resume: true },
       serverTime: Date.now(),
     });
@@ -258,12 +260,12 @@ export class BrowserHub {
 
   /** 登录：把 PIN 转成 AUTH 发往设备，OK 才授权当前连接（04 §7）。 */
   async _onLogin(ws, msg) {
-    const pin = String(msg.password ?? "");
-    if (!/^\d{6}$/.test(pin)) {
-      this._send(ws, { type: "auth", ok: false, msg: "PIN 需为 6 位数字" });
+    const pin = msg.password;
+    if (!adminPassword(pin)) {
+      this._send(ws, { type: "auth", ok: false, msg: "管理员口令需为 15～64 个字符" });
       return;
     }
-    if (!this.device.online || !this.device.handshaken) {
+    if (!this.device.online || !this.device.ready) {
       this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备未就绪" });
       return;
     }
@@ -307,7 +309,7 @@ export class BrowserHub {
       this._send(ws, { type: "auth", ok: false, code: 8, msg: "会话已失效，请重新登录" });
       return;
     }
-    if (!this.device.online || !this.device.handshaken) {
+    if (!this.device.online || !this.device.ready) {
       this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备未就绪" });
       return;
     }
@@ -364,7 +366,7 @@ export class BrowserHub {
   /** 会话是否仍有效（不发送提示）。滑动续期只由成功管理动作更新。 */
   _isSessionValid(ws) {
     if (!ws.authed) return false;
-    if (!this.device.online || !this.device.handshaken) return false;
+    if (!this.device.online || !this.device.ready) return false;
     const session = ws.sessionToken ? this.sessions.get(ws.sessionToken) : null;
     if (!session || session !== ws.session) return false;
     if (Date.now() >= session.expiresAt) {
@@ -392,11 +394,17 @@ export class BrowserHub {
     ws.authedAt = now;
   }
 
-  /** 通用指令转发：cmd/args 与 04 §3 同名同参。 */
+  /** 通用指令转发：先按 04 §7 解码，再映射到设备请求。 */
   async _onCmd(ws, msg) {
     const id = msg.id ?? null;
     const cmd = String(msg.cmd ?? "").toUpperCase();
-    const args = Array.isArray(msg.args) ? msg.args.map(String) : [];
+    let args;
+    try {
+      if (Object.hasOwn(msg, "args") || !Number.isSafeInteger(id) || id < 1) throw new TypeError();
+      args = unpack("request", cmd, msg.payload, true);
+    } catch {
+      return this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "PARAM" });
+    }
     const t0 = Date.now();
 
     if (!/^[A-Z]{3,8}$/.test(cmd)) {
@@ -414,6 +422,21 @@ export class BrowserHub {
       return;
     }
 
+    let userId;
+    if (cmd === "USER" && args[0] === "ADD") {
+      if (args.length !== 2 || !userName(args[1])) {
+        return this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "仅需提供有效姓名" });
+      }
+      const session = ws.session;
+      try {
+        userId = await this.store.reserveUserId();
+      } catch (err) {
+        log.error("STORE", err.message);
+        return this._send(ws, { type: "reply", id, ok: false, code: 13, msg: "分配用户编号失败" });
+      }
+      if (ws.session !== session || !this._authValid(ws)) return;
+      args.splice(1, 0, String(userId));
+    }
     const res = await this.device.send(cmd, args);
     const ms = Date.now() - t0;
 
@@ -437,15 +460,21 @@ export class BrowserHub {
           expiresIn: Math.max(0, (ws.session.expiresAt - now) / 1000),
         };
       }
-      if (cmd === "STAT") this.protocol.applyStat(res.data);
-      if (cmd === "USER") this._syncUserResult(args, res);
+      if (cmd === "STAT") this.protocol.applyStat(res.args);
+      if (cmd === "USER" && ["ADD","DEL"].includes(args[0])) {
+        const saved = await this._syncUserResult(args);
+        if (!saved) {
+          return this._send(ws, { type: "reply", id, ok: false, userId, code: 13,
+            msg: "设备已修改，网关落盘失败，请核对用户表，勿重复提交" });
+        }
+      }
     }
 
     this._send(ws, {
       type: "reply",
       id,
       ok: res.ok,
-      ...(res.ok ? { data: res.data, ...(sessionInfo ?? {}) } : { code: res.code, msg: res.msg }),
+      ...(res.ok ? { payload: res.payload, userId, ...(sessionInfo ?? {}) } : { code: res.code, msg: res.msg }),
     });
 
     // 管理员改密后撤销所有连接授权（含当前连接），页面需重新登录
@@ -453,19 +482,17 @@ export class BrowserHub {
   }
 
   /** USER 子操作成功后同步服务端缓存，并把最新用户列表推给已授权页面。 */
-  _syncUserResult(args, res) {
-    if (!res.ok) return;
+  async _syncUserResult(args) {
     const sub = args[0];
     if (sub === "ADD") {
       this.store.upsertUser(args[1], args[2]);
     } else if (sub === "DEL") {
       this.store.removeUser(args[1]);
       if (this.store.labels.users) delete this.store.labels.users[args[1]];
-      this.store.save("labels");
-    } else {
-      return;
     }
+    const results = await Promise.all([this.store.save("users"), this.store.save("labels")]);
     this.broadcast({ type: "users", items: this.store.users });
+    return results.every(Boolean);
   }
 
   _onRecords(ws, msg) {
@@ -495,14 +522,13 @@ export class BrowserHub {
       const key = String(msg.key);
       const keyOk =
         bucket === "fps" ? /^\d{1,3}$/.test(key) :
-        bucket === "cards" ? /^[A-F0-9]{8}$/.test(key) :
-        bucket === "users" ? /^[1-9]\d?$/.test(key) : false;
+        bucket === "cards" ? uid.test(key) :
+        bucket === "users" ? user(key) && this.store.findUser(key) : false;
       if (bucket && keyOk) {
         this.store.labels[bucket] ??= {};
         const value = String(msg.value ?? "").trim().slice(0, 24);
         if (value) {
           this.store.labels[bucket][key] = value;
-          if (bucket === "users") this.store.upsertUser(key, value);
         } else {
           delete this.store.labels[bucket][key];
         }
@@ -556,6 +582,10 @@ export class BrowserHub {
    * 其余记录、事件、用户、日志等敏感消息一律不向未登录连接推送。
    */
   broadcast(msg) {
+    if (msg.type === "event") {
+      const { args, ...rest } = msg;
+      msg = { ...rest, payload: pack("event", msg.name, args) };
+    }
     const text = JSON.stringify(msg);
     const isState = msg.type === "state";
     const publicText = isState

@@ -24,7 +24,7 @@ test("mock 同号去重、CONFLICT、旧号拒绝与 SYNC 回放", async () => {
     return null;
   };
 
-  const mock = new MockDevice({ tcpPort: port });
+  const mock = new MockDevice({ tcpPort: port, mockPassword: "test-admin-passphrase" });
   try {
     await mock.start();
     clearInterval(mock.scriptTimer);
@@ -40,9 +40,10 @@ test("mock 同号去重、CONFLICT、旧号拒绝与 SYNC 回放", async () => {
     const hello = await waitFor((f) => f.kind === "request" && f.cmd === "HELLO");
     assert.ok(hello);
     sock.write(encode(hello.seq, "reply", "HELLO", [String(Math.floor(Date.now() / 1000))]));
+    sock.write(encode(2, "request", "SYNC", ["0"]));
     await sleep(50);
 
-    sock.write(encode(10, "request", "AUTH", ["888888"]));
+    sock.write(encode(10, "request", "AUTH", ["test-admin-passphrase"]));
     const auth = await waitFor((f) => f.cmd === "AUTH" && f.seq === 10);
     assert.equal(auth.kind, "reply");
 
@@ -104,7 +105,7 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
     return null;
   };
 
-  const mock = new MockDevice({ tcpPort: port });
+  const mock = new MockDevice({ tcpPort: port, mockPassword: "test-admin-passphrase" });
   try {
     await mock.start();
     clearInterval(mock.scriptTimer);
@@ -122,6 +123,7 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
     const hello = await waitFor((f) => f.kind === "request" && f.cmd === "HELLO");
     assert.ok(hello);
     sock.write(encode(hello.seq, "reply", "HELLO", [String(Math.floor(Date.now() / 1000))]));
+    sock.write(encode(2, "request", "SYNC", ["0"]));
     await sleep(50);
 
     const req = async (seq, cmd, args = []) => {
@@ -130,7 +132,7 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
       return waitFor((f) => (f.kind === "reply" || f.kind === "error") && f.cmd === cmd && f.seq === seq && frames.indexOf(f) >= before);
     };
 
-    let r = await req(10, "AUTH", ["888888"]);
+    let r = await req(10, "AUTH", ["test-admin-passphrase"]);
     assert.equal(r.kind, "reply");
 
     // 初始没有用户：卡片与指纹均未绑定
@@ -150,7 +152,7 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
     r = await req(17, "PWINFO");
     assert.deepEqual(r.args, ["2"]);
 
-    r = await req(18, "CARDBIND", ["0", "2"]);
+    r = await req(18, "CARDBIND", ["1A2B3C4D", "2"]);
     assert.equal(r.kind, "reply");
     r = await req(19, "CARD", ["0"]);
     assert.deepEqual(r.args, ["1A2B3C4D", "2"]);
@@ -174,8 +176,27 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
     assert.deepEqual(r.args, ["1A2B3C4D", "--"]);
     r = await req(24, "FPLIST");
     assert.deepEqual(r.args, ["3,--"]);
-    r = await req(25, "PWINFO");
+    mock.st.fps = Array.from({length: 21}, (_, page) => ({page: String(page), user: null}));
+    assert.equal((await req(25, "FPLIST")).args.length, 20);
+    assert.deepEqual((await req(26, "FPLIST", ["19"])).args, ["20,--"]);
+    mock.st.cards = Array.from({length: 256}, (_, i) => ({uid: String(i).padStart(8, "0"), user: null}));
+    for (let i = 0; i < 8; i++) {
+      const page = await req(27 + i, "CARDLIST", [String(i * 32)]);
+      assert.equal(page.args.length, 32);
+      assert.equal(page.args[0], String(i * 32).padStart(8, "0") + ",--");
+    }
+    assert.equal((await req(35, "CARDDEL", ["00000000"])).kind, "reply");
+    assert.equal((await req(36, "CARDBIND", ["00000001", "1"])).kind, "reply");
+    assert.deepEqual((await req(37, "CARD", ["0"])).args, ["00000001", "1"]);
+    for (let i = 2; i <= 101; i++) {
+      const add = await req(36+i, "USER", ["ADD", String(i), "测试用户 " + i]);
+      assert.equal(add.kind, "reply");
+    }
+    assert.deepEqual((await req(138,"USER",["LIST"])).args, ["101"]);
+    r = await req(139, "PWINFO");
     assert.deepEqual(r.args, ["--"]);
+    for (let i = 0; i < 5; i++) await req(140+i, "AUTH", ["invalid test password"]);
+    assert.equal((await req(145, "AUTH", ["test-admin-passphrase"])).code, 11);
   } finally {
     mock.stop();
     sock?.destroy();

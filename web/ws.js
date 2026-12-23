@@ -1,10 +1,11 @@
+import { WS_PATH, pack, unpack } from "./contract.mjs";
 // 网络层唯一出口（02 §3.3）：浏览器只经这里跟服务端说话。
 // 消息格式见 docs/04-通信协议.md §7。断线自动重连；会话令牌保存在 sessionStorage，
 // 刷新页面或短暂重连后自动 resume，退出/过期/撤销时清除。
 
 /** @typedef {(msg:any)=>void} Handler */
 
-const SESSION_KEY = "lock.session.v1";
+const SESSION_KEY = "lock.session.v6";
 const UNKNOWN_MSG = "结果未知：写操作可能已执行，请先查询状态或核对记录，禁止自动重放";
 
 function readStoredSession() {
@@ -104,7 +105,7 @@ export class Link {
   connect() {
     this.closedByUser = false;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws`;
+    const url = `${proto}//${location.host}${WS_PATH}`;
     this.onStatus("connecting");
 
     const ws = new WebSocket(url);
@@ -120,6 +121,7 @@ export class Link {
       let msg;
       try {
         msg = JSON.parse(ev.data);
+        if (msg.type === "event") msg.args = unpack("event", msg.name, msg.payload);
       } catch {
         return;
       }
@@ -188,11 +190,12 @@ export class Link {
    * @param {string} cmd
    * @param {string[]} args
    * @param {number} timeoutMs 默认 10 秒，覆盖只读查询 3 秒 × 3 次的重试预算
-   * @returns {Promise<{ok:boolean, data?:string, code?:number, msg?:string, unknown?:boolean}>}
+   * @returns {Promise<{ok:boolean, args?:string[], userId?:number, code?:number, msg?:string, unknown?:boolean}>}
    */
   async cmd(cmd, args = [], timeoutMs = 10000) {
     const write = isWrite(cmd, args);
     const res = await this._request({ type: "cmd", cmd, args }, timeoutMs);
+    if (res.ok) res.args = unpack("reply", cmd, res.payload);
     if (!res.ok && res.code === 9 && write) {
       return { ...res, unknown: true, msg: UNKNOWN_MSG };
     }
@@ -250,6 +253,13 @@ export class Link {
         return;
       }
 
+      let payload;
+      try {
+        payload = pack("request", msg.cmd, msg.args, true);
+      } catch {
+        resolve({ ok: false, code: 7, msg: "参数格式错误" });
+        return;
+      }
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -260,7 +270,7 @@ export class Link {
         }
       }, timeoutMs);
       this.pending.set(id, { resolve, timer, write: isWrite(msg.cmd, msg.args) });
-      this.ws.send(JSON.stringify({ ...msg, id }));
+      this.ws.send(JSON.stringify({ type: "cmd", cmd: msg.cmd, payload, id }));
     });
   }
 }

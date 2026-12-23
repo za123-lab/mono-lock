@@ -108,10 +108,7 @@ export const els = {
 
   // 用户与考勤
   formUser: id("form-user"),
-  inpUserId: id("inp-user-id"),
   inpUserName: id("inp-user-name"),
-  inpFpbind: id("inp-fpbind"),
-  fpBind: id("fp-bind"),
   usersList: id("users-list"),
   inpAttDate: id("inp-att-date"),
   attLoad: id("att-load"),
