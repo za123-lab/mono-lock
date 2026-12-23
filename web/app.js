@@ -770,8 +770,8 @@ function bindEvents() {
     els.inpSetapw.value = "";
   });
 
-  els.peekOn.addEventListener("click", () => simpleCmd("MODE", ["PEEK", "1"], "防窥密码已开启"));
-  els.peekOff.addEventListener("click", () => simpleCmd("MODE", ["PEEK", "0"], "防窥密码已关闭"));
+  els.peekOn.addEventListener("click", () => togglePeek("1"));
+  els.peekOff.addEventListener("click", () => togglePeek("0"));
 
   els.cardAdd.addEventListener("click", async () => {
     const user = els.inpCardUser.value.trim();
@@ -923,6 +923,19 @@ async function simpleCmd(cmd, args, okText) {
   const res = await link.cmd(cmd, args);
   toast(res.ok ? okText : errText(res), res.ok ? "ok" : "err");
   return res;
+}
+
+/** 防窥开关：写入成功后重新读取门锁权威状态再渲染，避免页面停在旧值。 */
+async function togglePeek(flag) {
+  els.peekOn.disabled = true;
+  els.peekOff.disabled = true;
+  const res = await simpleCmd(
+    "MODE",
+    ["PEEK", flag],
+    flag === "1" ? "防窥密码已开启" : "防窥密码已关闭",
+  );
+  if (res.ok) await refreshPeek();
+  render();
 }
 
 async function doUnlock() {
