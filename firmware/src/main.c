@@ -2,10 +2,11 @@
  * GEC-M4 / STM32F407ZET6 —— v6 电子锁目标固件入口（RT1 + H1 第一阶段）。
  *
  * 启动顺序：
- *   1. HAL_Init()：Flash 预取、NVIC 分组、TIM6 1ms 时基（先按复位后的 HSI）。
- *   2. 阶段1 计时（DWT）：记录 HAL_Init 后 HSI 下每 HAL tick 的 CPU 周期数。
- *   3. SystemClock_Config()：HSE 8MHz → PLL 168MHz；HAL_RCC_ClockConfig 重配 TIM6。
- *   4. 阶段2 计时：记录 PLL 切换后每 HAL tick 周期数。
+ *   0. 启动文件先调用 SystemInit()（RTE system_stm32f4xx.c 的 SetSysClock）：HSE 8MHz → PLL 168MHz。
+ *   1. HAL_Init()：Flash 预取、NVIC 分组、TIM6 1ms 时基（此时时钟已是上一步的 HSE/PLL）。
+ *   2. 阶段1 计时（DWT）：记录 HAL_Init 后每 HAL tick 的 CPU 周期数。
+ *   3. SystemClock_Config()：按相同参数再次配置 HSE 8MHz → PLL 168MHz；HAL_RCC_ClockConfig 重配 TIM6。
+ *   4. 阶段2 计时：记录再次配置时钟后每 HAL tick 周期数。
  *   5. 初始化蜂鸣器、四键、USART1(DMA/IDLE)、板载双灯。
  *   6. rtos_app_start()：创建 RT1 与 H1 任务并启动调度器（内部含阶段3 计时）。
  *
@@ -32,7 +33,7 @@ int main(void)
         vAssertCalled(__FILE__, __LINE__);
     }
 
-    /* T18 阶段1：HAL 初始化后（HSI，内核未启动，仅 HAL 毫秒计数）。 */
+    /* T18 阶段1：HAL 初始化后（SystemInit 已配置 HSE/PLL，内核调度器未启动，仅 HAL 毫秒计数）。 */
     clock_probe_init();
     g_stage1_cpt = clock_probe_hal_cpt(50U);
 
