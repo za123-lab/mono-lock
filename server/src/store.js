@@ -4,6 +4,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { MAX_USER_ID, user as validUser, userName } from "./frame.js";
 import { log } from "./log.js";
 
 /**
@@ -13,18 +14,11 @@ import { log } from "./log.js";
 async function readJson(filePath, fallback) {
   try {
     const text = await fs.readFile(filePath, "utf8");
-    if (!text.trim()) return structuredClone(fallback);
+    if (!text.trim()) throw new Error("空数据文件");
     return JSON.parse(text);
   } catch (err) {
     if (err.code === "ENOENT") return structuredClone(fallback);
-    log.error("STORE", `读取 ${path.basename(filePath)} 失败（按空数据启动）：${err.message}`);
-    // 备份坏文件，免得下次写入把它覆盖掉、无从追查
-    try {
-      await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`);
-    } catch {
-      // 备份失败不阻塞启动
-    }
-    return structuredClone(fallback);
+    throw new Error(`读取 ${path.basename(filePath)} 失败，已停止加载`, { cause: err });
   }
 }
 
@@ -81,7 +75,23 @@ export class Store {
       readJson(this.files.labels, { cards: {}, fps: {} }),
     ]);
     this.records = Array.isArray(records) ? records : [];
-    this.users = Array.isArray(users) ? users : [];
+    this.counterFile = path.join(this.dir, "last-user-id.json");
+    this.allocations = Promise.resolve();
+    try {
+      this.lastId = JSON.parse(await fs.readFile(this.counterFile, "utf8"));
+    } catch (err) {
+      if (err.code !== "ENOENT" || users.length || records.length || Object.keys(attendance).length) {
+        throw new Error("用户序列缺失或损坏，请恢复完整备份或指定全新数据目录", { cause: err });
+      }
+      this.lastId = 0;
+      await writeJsonAtomic(this.counterFile, 0);
+    }
+    if (!Number.isInteger(this.lastId) || this.lastId < 0 || this.lastId > MAX_USER_ID ||
+        !Array.isArray(users) || users.some(u => !Number.isInteger(u.id) || !validUser(u.id) ||
+          u.id > this.lastId || !userName(u.name)) || new Set(users.map(u => u.id)).size !== users.length) {
+      throw new Error("用户表或发号序列无效");
+    }
+    this.users = users;
     this.attendance = attendance && typeof attendance === "object" ? attendance : {};
     this.labels = {
       cards: labels?.cards ?? {},
@@ -109,8 +119,10 @@ export class Store {
           job.dirty = false;
           await writeJsonAtomic(file,this[name]);
         } while (job.dirty);
+        return true;
       } catch (err) {
         log.error("STORE", `写入 ${name}.json 失败：${err.message}`);
+        return false;
       } finally {
         this._timers.delete(name);
       }
@@ -119,6 +131,7 @@ export class Store {
   }
 
   async flush() {
+    await this.allocations;
     await Promise.all(Object.keys(this.files).map(name => this.save(name)));
   }
 
@@ -177,21 +190,35 @@ export class Store {
 
   // ── 用户 ────────────────────────────────────────────────
 
+  // 单进程独占目录。先持久保留，超时或设备拒绝也不回收。
+  reserveUserId() {
+    const next = this.allocations.then(async () => {
+      if (this.lastId >= MAX_USER_ID) throw new RangeError("用户编号已耗尽");
+      const id = this.lastId + 1;
+      await writeJsonAtomic(this.counterFile, id);
+      this.lastId = id;
+      return id;
+    });
+    this.allocations = next.catch(() => {});
+    return next;
+  }
+
   findUser(id) {
     return this.users.find((u) => String(u.id) === String(id)) ?? null;
   }
 
   upsertUser(id, name) {
+    if (!validUser(id) || Number(id) > this.lastId || !userName(name)) throw new Error("用户数据无效");
     const existing = this.findUser(id);
     if (existing) {
       existing.name = name;
-      this.save("users", { immediate: true });
+      this.save("users");
       return existing;
     }
     const user = { id: Number(id), name, createdAt: Date.now() };
     this.users.push(user);
     this.users.sort((a, b) => a.id - b.id);
-    this.save("users", { immediate: true });
+    this.save("users");
     return user;
   }
 
@@ -199,7 +226,7 @@ export class Store {
     const idx = this.users.findIndex((u) => String(u.id) === String(id));
     if (idx < 0) return false;
     this.users.splice(idx, 1);
-    this.save("users", { immediate: true });
+    this.save("users");
     return true;
   }
 }

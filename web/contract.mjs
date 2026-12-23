@@ -1,0 +1,92 @@
+// v6 线上字段映射。位置参数只在进程内部使用。取值范围由网关和设备独立检查。
+export const VERSION = 6;
+export const WS_PATH = "/v6/ws";
+const requests = {
+  HELLO: "deviceId firmware", AUTH: "password", SETPW: "pin userId", SETAPW: "password",
+  CARD: "index", CARDLIST: "offset", CARDADD: "userId", CARDBIND: "uid userId", CARDDEL: "uid",
+  FPLIST: "afterPage", FPDEL: "page", FPBIND: "page userId",
+  TIME: "unixSec", SYNC: "afterEventId", MODE: "mode enabled"
+};
+const replies = {
+  HELLO: "unixSec", STAT: "state cards fingerprints", CARDS: "count", CARD: "uid userId",
+  PWINFO: "userId", FPCNT: "count", CARDADD: "status", FPADD: "status", SYNC: "count",
+  MODE: "enabled", USER: "value"
+};
+const integers = new Set(("state cards fingerprints userId page afterPage index offset unixSec " +
+  "afterEventId expireSec maxUses left count code").split(" "));
+
+function fields(kind, op, args, browser) {
+  const [first] = args;
+  if (kind === "error") return "code";
+  if (kind === "event") {
+    if (op === "STATE") return "state";
+    if (op === "DENY") return "method userId";
+    if (op === "UNLOCK") return first === "R" ? "method uid userId" :
+      first === "F" ? "method page userId" : "method userId";
+    return first === "FAIL" ? "status code" : op === "FPADD" ? "status page" : "status uid";
+  }
+  if (kind === "reply") {
+    if (op === "TEMPPW") return args.length === 1 ? "count" : "ref expireSec maxUses left";
+    return replies[op];
+  }
+  if (op === "USER") {
+    if (first === "ADD") return browser ? "action name" : "action userId name";
+    return first === "DEL" ? "action userId" : first === "LIST" ? "action" : "userId";
+  }
+  if (op === "TEMPPW") {
+    if (first === "ADD") return "action pin expireSec maxUses";
+    if (first === "DEL") return "action ref";
+    return first === "LIST" || first === "CLR" ? "action" : "index";
+  }
+  return requests[op];
+}
+
+function value(key, raw) {
+  if (key === "userId" && raw === "--") return null;
+  if (key === "enabled") {
+    if (raw !== "1" && raw !== "0") throw new TypeError("invalid flag");
+    return raw === "1";
+  }
+  if (!integers.has(key)) return raw;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || String(n) !== raw) throw new TypeError("invalid integer");
+  return n;
+}
+
+const isPage = (kind, op) => kind === "reply" && (op === "CARDLIST" || op === "FPLIST");
+export function pack(kind, op, args, browser = false) {
+  if (isPage(kind, op)) {
+    const key = op === "CARDLIST" ? "uid" : "page";
+    return { items: args.map(pair => {
+      const [id, user] = pair.split(",");
+      return { [key]: value(key, id), userId: value("userId", user) };
+    }) };
+  }
+  if (!args.length) return {};
+  const keys = fields(kind, op, args, browser)?.split(" ");
+  if (!keys || keys.length < args.length) throw new TypeError("invalid payload");
+  return Object.fromEntries(args.map((raw, i) => [keys[i], value(keys[i], raw)]));
+}
+
+function scalar(v) {
+  if (v === null) return "--";
+  if (typeof v === "boolean") return v ? "1" : "0";
+  if (typeof v === "string" || Number.isSafeInteger(v)) return String(v);
+  throw new TypeError("invalid scalar");
+}
+
+export function unpack(kind, op, payload, browser = false) {
+  if (!payload || Array.isArray(payload) || typeof payload !== "object") throw new TypeError("invalid payload");
+  const args = isPage(kind, op)
+    ? payload.items.map(row => Object.values(row).map(scalar).join(","))
+    : Object.values(payload).map(scalar);
+  if (JSON.stringify(pack(kind, op, args, browser)) !== JSON.stringify(payload)) {
+    throw new TypeError("invalid fields");
+  }
+  return args;
+}
+
+// 管理口令不裁剪空格。禁止控制字符、孤立代理项和纯空白。
+export function adminPassword(s) {
+  return typeof s === "string" && /^[^\p{Cc}\p{Cs}]{15,64}$/u.test(s) && /\S/u.test(s);
+}

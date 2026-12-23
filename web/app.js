@@ -1,3 +1,4 @@
+import { adminPassword } from "./contract.mjs";
 // 上位机前端：状态 → 重渲染章节（02 §3.3），不逐节点手改 DOM。
 // 数据来源只有 ws.js 一个出口；渲染函数按章节拆分，入口是 render()。
 
@@ -195,15 +196,15 @@ function showGateHint(message = "") {
       ? "设备在线，请输入管理员密码。"
       : "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。"
   );
-  els.loginBtn.disabled = !state.device.online || state.resuming;
+  els.loginBtn.disabled = !state.device.ready || state.resuming;
 }
 
 async function doLogin(ev) {
   ev?.preventDefault();
   if (state.resuming) return;
-  const pwd = els.loginPwd.value.trim();
-  if (!/^\d{6}$/.test(pwd)) {
-    state.gateMsg = "密码需为 6 位数字。";
+  const pwd = els.loginPwd.value;
+  if (!adminPassword(pwd)) {
+    state.gateMsg = "管理员口令需为 15～64 个字符。";
     els.loginMsg.textContent = state.gateMsg;
     return;
   }
@@ -226,7 +227,7 @@ async function doLogin(ev) {
   } else {
     state.gateMsg = `认证失败：${errText(res)}`;
     els.loginMsg.textContent = state.gateMsg;
-    els.loginBtn.disabled = !state.device.online;
+    els.loginBtn.disabled = !state.device.ready;
   }
   updateSessionDisplay();
 }
@@ -310,43 +311,43 @@ async function enterApp() {
 /* ── 数据刷新 ──────────────────────────────────────────────────────────── */
 async function refreshStatus() {
   const res = await link.cmd("STAT");
-  if (res.ok) applyStat(res.data);
+  if (res.ok) applyStat(res.args);
   return res;
 }
 
 function applyStat(data) {
-  // 应答形如 "STAT <state> <cards> <fps>"
-  const nums = String(data ?? "")
-    .split(/\s+/)
-    .map(Number)
-    .filter(Number.isFinite);
-  if (nums.length < 3) return;
-  const [st, cards, fps] = nums.slice(-3);
+  const [st, cards, fps] = data.map(Number);
   state.device.state = st;
   state.device.cards = cards;
   state.device.fps = fps;
 }
 
 async function refreshCards() {
-  const cnt = await link.cmd("CARDS");
-  if (!cnt.ok) {
-    state.cards = null;
-    return;
+  const cards = [];
+  const seen = new Set();
+  while (cards.length < 256) {
+    const res = await link.cmd("CARDLIST", [String(cards.length)]);
+    if (!res.ok) {
+      state.cards = null;
+      return;
+    }
+    for (const item of res.args) {
+      const [uid, user] = item.split(",");
+      if (seen.has(uid)) {
+        state.cards = null;
+        toast("卡片列表已变化，请刷新", "err");
+        return;
+      }
+      seen.add(uid);
+      cards.push({ idx: cards.length, uid, user: user === "--" ? null : user });
+    }
+    if (res.args.length < 32) break;
   }
-  const n = Number((cnt.data ?? "").replace(/[^\d]/g, "")) || 0;
-  state.cards = [];
-  for (let i = 0; i < n; i++) {
-    const res = await link.cmd("CARD", [String(i)]);
-    // 应答形如 "CARD <uid> [user]"；user 为 "--" 表示未绑定
-    const raw = (res.data ?? "").replace(/^CARD\s+/, "").trim();
-    const [uid = "(读取失败)", userRaw = ""] = raw.split(/\s+/);
-    const user = userRaw && userRaw !== "--" && userRaw !== "-" ? userRaw : null;
-    state.cards.push({ idx: i, uid: res.ok ? uid : "(读取失败)", user: res.ok ? user : null });
-  }
-  state.device.cards = n;
+  state.cards = cards;
+  state.device.cards = cards.length;
 }
 
-/** 读取单一用户密码当前关联的用户（协议 v5：PWINFO → user 或 --）。 */
+/** 读取单一用户密码当前关联的用户（协议 v6：PWINFO → user 或 --）。 */
 async function refreshPassword() {
   const res = await link.cmd("PWINFO");
   if (!res.ok) {
@@ -354,38 +355,31 @@ async function refreshPassword() {
     state.passwordErr = errText(res);
     return;
   }
-  const body = String(res.data ?? "").replace(/^PWINFO\s*/, "").trim();
+  const [body] = res.args;
   state.passwordUser = body && body !== "--" && body !== "-" ? body : null;
   state.passwordErr = "";
 }
 
 async function refreshFps() {
-  // v5 §3：FPCNT 只给数量，FPLIST 给真实 pageID —— 删除必须按真实 page，不能猜 1..n
-  const list = await link.cmd("FPLIST");
-  if (list.ok) {
-    // 应答形如 "FPLIST 3,1 5,--"：data 去掉操作名后按空格切分
-    const body = String(list.data ?? "").replace(/^FPLIST\s*/, "").trim();
-    const groups = body ? body.split(/\s+/) : [];
-    state.fps = groups.map((g) => {
-      const [page, user] = g.split(",");
-      return { page, user: user === "--" ? null : user };
-    });
-    state.fpsErr = "";
-    state.device.fps = state.fps.length;
-    return;
+  const fps = [];
+  let cursor = [];
+  for (;;) {
+    const list = await link.cmd("FPLIST", cursor);
+    if (!list.ok) {
+      state.fps = null;
+      state.fpsErr = errText(list);
+      return;
+    }
+    for (const item of list.args) {
+      const [page, user] = item.split(",");
+      fps.push({ page, user: user === "--" ? null : user });
+    }
+    if (list.args.length < 20 || fps.at(-1).page === "999") break;
+    cursor = [fps.at(-1).page];
   }
-
-  // 设备不支持 FPLIST（旧固件）时降级：只显示数量，删除不可用，避免误删
-  const cnt = await link.cmd("FPCNT");
-  if (!cnt.ok) {
-    state.fps = null;
-    state.fpsErr = errText(cnt);
-    return;
-  }
-  const n = Number((cnt.data ?? "").replace(/[^\d]/g, "")) || 0;
-  state.device.fps = n;
-  state.fps = [];
-  state.fpsErr = n > 0 ? "设备未实现 FPLIST，无法取得真实 pageID；为避免误删，删除已禁用" : "";
+  state.fps = fps;
+  state.fpsErr = "";
+  state.device.fps = fps.length;
 }
 
 async function refreshUsers() {
@@ -394,7 +388,7 @@ async function refreshUsers() {
 }
 
 /**
- * 读取防窥密码开关状态（协议 v5 §3：`MODE PEEK` 无参 → `OK MODE [flag]`）。
+ * 读取防窥密码开关状态（协议 v6 §3：`MODE PEEK` 无参 → `OK MODE [flag]`）。
  * 读到之前 state.peek 为 null，页面显示「未知」，绝不假装是关闭。
  */
 async function refreshPeek() {
@@ -404,9 +398,7 @@ async function refreshPeek() {
     state.peekErr = res.code === 7 ? "设备未实现 MODE PEEK 查询" : errText(res);
     return;
   }
-  // v5 应答形如 "MODE 1"，取最后一个数字
-  const m = /(\d)\s*$/.exec(res.data ?? "");
-  state.peek = m ? m[1] === "1" : null;
+  state.peek = res.args.length ? res.args[0] === "1" : null;
   state.peekErr = state.peek === null ? "应答无法解析" : "";
 }
 
@@ -417,13 +409,13 @@ async function refreshTemps() {
     state.temps = [];
     return;
   }
-  const n = Math.min(32, Number(String(cnt.data ?? "").trim().split(/\s+/).pop()) || 0);
+  const n = Number(cnt.args[0]);
   const list = [];
   for (let i = 0; i < n; i++) {
     const res = await link.cmd("TEMPPW", [String(i)]);
     if (!res.ok) continue;
     // 应答形如 "TEMPPW <ref> <expireSec> <maxUses> <left>"
-    const [, ref, exp, max, left] = (res.data ?? "").split(/\s+/);
+    const [ref, exp, max, left] = res.args;
     if (!ref) continue;
     list.push({
       idx: i,
@@ -537,7 +529,7 @@ function renderOverview() {
         .map(
           (a) => `
         <div class="row">
-          <span class="row__idx">${String(a.userId).padStart(2, "0")}</span>
+          <span class="row__idx">${String(a.userId)}</span>
           <div class="row__main">
             <span class="row__title">${a.name}</span>
             <span class="row__meta">上班 <time>${a.in ? fmtTime(a.in) : "--"}</time> · 下班 <time>${a.out ? fmtTime(a.out) : "--"}</time></span>
@@ -625,7 +617,7 @@ function userOptions(selected) {
     state.users
       .map(
         (u) =>
-          `<option value="${u.id}" ${String(selected ?? "") === String(u.id) ? "selected" : ""}>${escapeHtml(userLabel(u.id))}</option>`,
+          `<option value="${u.id}" ${String(selected ?? "") === String(u.id) ? "selected" : ""}>${escapeHtml(u.id + " · " + u.name)}</option>`,
       )
       .join("")
   );
@@ -640,7 +632,7 @@ function syncUserSelect(sel, placeholder) {
   sel.dataset.userSig = sig;
   sel.innerHTML =
     `<option value="">${escapeHtml(placeholder)}</option>` +
-    state.users.map((u) => `<option value="${u.id}">${escapeHtml(userLabel(u.id))}</option>`).join("");
+    state.users.map((u) => `<option value="${u.id}">${escapeHtml(u.id + " · " + u.name)}</option>`).join("");
   if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
 }
 
@@ -653,7 +645,7 @@ function renderPassword() {
     const prev = sel.value;
     sel.innerHTML =
       `<option value="">不关联用户</option>` +
-      state.users.map((u) => `<option value="${u.id}">${escapeHtml(userLabel(u.id))}</option>`).join("");
+      state.users.map((u) => `<option value="${u.id}">${escapeHtml(u.id + " · " + u.name)}</option>`).join("");
     if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
     pwSelectSyncedTo = undefined;
   }
@@ -711,8 +703,8 @@ function renderCards() {
         </div>
         <div class="row__actions">
           <select class="input input--sm" data-card-bind-sel="${c.idx}" aria-label="第 ${c.idx + 1} 张卡绑定用户">${userOptions(c.user)}</select>
-          <button class="btn btn--ghost" data-card-bind="${c.idx}" type="button">绑定</button>
-          <button class="btn btn--danger" data-card-del="${c.idx}" type="button">删除</button>
+          <button class="btn btn--ghost" data-card-bind="${c.idx}" data-uid="${c.uid}" type="button">绑定</button>
+          <button class="btn btn--danger" data-card-del="${c.idx}" data-uid="${c.uid}" type="button">删除</button>
         </div>
       </div>`;
         })
@@ -729,7 +721,7 @@ function renderCards() {
         return;
       }
       btn.disabled = true;
-      const res = await link.cmd("CARDBIND", [idx, user]);
+      const res = await link.cmd("CARDBIND", [btn.dataset.uid, user]);
       toast(res.ok ? `第 ${Number(idx) + 1} 张卡已绑定用户 ${user}` : errText(res), res.ok ? "ok" : "err");
       await refreshCards();
       render();
@@ -740,7 +732,7 @@ function renderCards() {
     btn.addEventListener("click", async () => {
       const idx = Number(btn.dataset.cardDel);
       if (!confirm(`删除第 ${idx + 1} 张卡？`)) return;
-      const res = await link.cmd("CARDDEL", [String(idx)]);
+      const res = await link.cmd("CARDDEL", [btn.dataset.uid]);
       toast(res.ok ? `已删除第 ${idx + 1} 张` : errText(res), res.ok ? "ok" : "err");
       await refreshCards();
       render();
@@ -870,7 +862,7 @@ function renderUsers() {
           const bindText = bound.length ? `已绑定：${bound.join(" · ")}` : "暂无绑定凭据";
           return `
       <div class="row">
-        <span class="row__idx">${String(u.id).padStart(2, "0")}</span>
+        <span class="row__idx">${String(u.id)}</span>
         <div class="row__main">
           <span class="row__title">${escapeHtml(u.name)}</span>
           <span class="row__meta">创建于 ${fmtDate(u.createdAt ?? Date.now())} · ${escapeHtml(bindText)}</span>
@@ -887,7 +879,7 @@ function renderUsers() {
   for (const btn of $$("[data-user-read]", els.usersList)) {
     btn.addEventListener("click", async () => {
       const res = await link.cmd("USER", [btn.dataset.userRead]);
-      toast(`${btn.dataset.userRead} → ${res.ok ? res.data : errText(res)}`, res.ok ? "ok" : "err");
+      toast(`${btn.dataset.userRead} → ${res.ok ? res.args[0] : errText(res)}`, res.ok ? "ok" : "err");
     });
   }
   for (const btn of $$("[data-user-del]", els.usersList)) {
@@ -907,7 +899,7 @@ function renderUsers() {
         .map(
           (a) => `
       <div class="row">
-        <span class="row__idx">${String(a.userId).padStart(2, "0")}</span>
+        <span class="row__idx">${String(a.userId)}</span>
         <div class="row__main">
           <span class="row__title">${escapeHtml(a.name)}</span>
           <span class="row__meta">上班 <time>${a.in ? fmtTime(a.in) : "--"}</time> · 下班 <time>${a.out ? fmtTime(a.out) : "--"}</time></span>
@@ -992,7 +984,8 @@ function bindEvents() {
   });
   els.formSetapw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    await simpleCmd("SETAPW", [els.inpSetapw.value.trim()], "管理员密码已更新");
+    if (!adminPassword(els.inpSetapw.value)) return toast("管理员口令需为 15～64 个字符", "err");
+    await simpleCmd("SETAPW", [els.inpSetapw.value], "管理员密码已更新");
     els.inpSetapw.value = "";
   });
 
@@ -1063,35 +1056,24 @@ function bindEvents() {
 
   els.formUser.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const id = els.inpUserId.value.trim();
     const name = els.inpUserName.value.trim();
-    if (!/^[1-9]\d?$/.test(id) || !name) {
-      toast("请填写 1~99 的用户 ID 与姓名", "err");
+    if (!/^[\p{L}\p{N} _.-]{1,24}$/u.test(name)) {
+      toast("请输入 1～24 个字符，可用文字、数字、空格、下划线、点和连字符", "err");
       return;
     }
-    const res = await link.cmd("USER", ["ADD", id, name]);
-    if (res.ok) {
-      // 服务端在 USER ADD 成功后同步用户表并广播 users
-      toast(`用户 ${id} 已保存`, "ok");
-      els.inpUserId.value = "";
-      els.inpUserName.value = "";
-    } else {
-      toast(errText(res), "err");
-    }
-  });
-
-  els.fpBind.addEventListener("click", async () => {
-    const [pid, uid] = els.inpFpbind.value.trim().split(/\s+/);
-    if (!pid || !uid) {
-      toast("格式：pageID userID", "err");
-      return;
-    }
-    const res = await link.cmd("FPBIND", [pid, uid]);
-    toast(res.ok ? `pageID ${pid} 已绑定用户 ${uid}` : errText(res), res.ok ? "ok" : "err");
-    if (res.ok) {
-      els.inpFpbind.value = "";
-      await refreshFps();
-      render();
+    const button = els.formUser.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const res = await link.cmd("USER", ["ADD", name]);
+      if (res.ok) {
+        toast("已添加用户，编号 " + res.userId, "ok");
+        els.inpUserName.value = "";
+      } else {
+        toast(errText(res), "err");
+      }
+    } finally {
+      button.disabled = false;
     }
   });
 
@@ -1104,7 +1086,7 @@ function bindEvents() {
 
   els.userListBtn.addEventListener("click", async () => {
     const res = await link.cmd("USER", ["LIST"]);
-    els.userListOut.textContent = res.ok ? res.data : errText(res);
+    els.userListOut.textContent = res.ok ? res.args[0] : errText(res);
   });
 
   els.formTemp.addEventListener("submit", async (ev) => {
@@ -1127,7 +1109,7 @@ function bindEvents() {
   });
   els.tempListBtn.addEventListener("click", async () => {
     const res = await link.cmd("TEMPPW", ["LIST"]);
-    toast(res.ok ? `门锁回报：${res.data}` : errText(res), res.ok ? "ok" : "err");
+    toast(res.ok ? `门锁回报：${res.args[0]}` : errText(res), res.ok ? "ok" : "err");
     await refreshTemps();
     render();
   });
@@ -1284,13 +1266,6 @@ function bindServerEvents() {
 
   link.on("labels", (m) => {
     state.labels = { cards: m.cards ?? {}, fps: m.fps ?? {}, users: m.users ?? {} };
-    // 服务端还存了用户姓名（labels.users）
-    for (const [id, name] of Object.entries(state.labels.users)) {
-      const cur = state.users.find((u) => String(u.id) === String(id));
-      if (cur) cur.name = name;
-      else state.users.push({ id: Number(id), name, createdAt: Date.now() });
-    }
-    state.users.sort((a, b) => a.id - b.id);
     render();
   });
 

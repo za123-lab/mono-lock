@@ -1,3 +1,4 @@
+import { user as validUser } from "./frame.js";
 // 协议业务层：把 MCU 的 EVT 翻译成记录、打卡、页面推送（协议 §4、§7）。
 // 只做「记录 + 统计」，不做业务裁决——密码/卡片/指纹的增删改归 MCU。
 
@@ -27,9 +28,7 @@ export function dateKey(ts) {
 function normUser(v) {
   if (v === undefined || v === null) return "--";
   const s = String(v).trim();
-  if (!s || s === "--" || s === "-") return "--";
-  const n = Number(s);
-  return Number.isInteger(n) && n >= 1 && n <= 99 ? String(n) : "--";
+  return validUser(s) ? s : "--";
 }
 
 /** 设备时间可信度：0 为未知，超过当前时间 5 分钟视为异常待核。 */
@@ -102,7 +101,7 @@ export class Protocol {
     // 只有时间可信且已绑定用户的成功开锁计入考勤
     if (status === "ok" && user !== "--") this.store.markAttendance(dateKey(ts), user, ts);
     if (status !== "ok") log.warn("PROTO", `开锁事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
-    log.info("PROTO", `开锁 ${METHOD_TEXT[method] ?? method}${id ? ` ${id}` : ""}${user !== "--" ? ` 用户 ${user}` : ""}`);
+    log.info("PROTO", "开锁方式 " + (METHOD_TEXT[method] ?? method));
 
     this.broadcast({ type: "event", name: "UNLOCK", args, ts });
     this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
@@ -131,11 +130,11 @@ export class Protocol {
     this.broadcast({ type: "state", ...this.device.state() });
   }
 
-  /** EVT CARDADD OK <uid8> | FAIL <code> */
+  /** EVT CARDADD OK <uid> | FAIL <code> */
   _onCardAdd(args, ts) {
     const [verdict = "", detail = ""] = args;
     if (verdict === "OK") {
-      log.info("PROTO", `录卡成功 ${detail}`);
+      log.info("PROTO", "录卡成功");
     } else {
       log.warn("PROTO", `录卡失败 code=${detail}`);
     }
@@ -154,15 +153,10 @@ export class Protocol {
   }
 
   /**
-   * 从 STAT 应答里同步设备状态：`OK STAT <state> <cards> <fps>`。
-   * @param {string} data
+   * 从已校验的 STAT 结果同步设备状态。
    */
-  applyStat(data) {
-    const parts = String(data ?? "").trim().split(/\s+/);
-    // 应答前可能带 "STAT"，也可能只是 OK <state> <cards> <fps>，两种都收
-    const nums = parts.map(Number).filter((n) => Number.isFinite(n));
-    if (nums.length < 3) return false;
-    const [state, cards, fps] = nums.slice(-3);
+  applyStat(args) {
+    const [state, cards, fps] = args.map(Number);
     this.device.stat = { state, cards, fps, at: Date.now() };
     this.broadcast({ type: "state", ...this.device.state() });
     return true;

@@ -1,3 +1,4 @@
+import { pack } from "../../web/contract.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
@@ -29,7 +30,7 @@ async function withServer(opts, fn) {
     "index.js", "--mock", "--tcp", String(tcpPort), "--web", String(webPort), "--data", dataDir,
   ], {
     cwd: serverDir,
-    env: { ...process.env, LOG_LEVEL: "warn", SESSION_MS: String(opts.sessionMs ?? 300000), ...(opts.env ?? {}) },
+    env: { ...process.env, MOCK_ADMIN_PASSWORD: "test-admin-passphrase", LOG_LEVEL: "warn", SESSION_MS: String(opts.sessionMs ?? 300000), ...(opts.env ?? {}) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -51,7 +52,7 @@ async function withServer(opts, fn) {
     throw new Error(`server failed to start:\n${output}`);
   }
   try {
-    return await fn({ base, wsUrl: `ws://127.0.0.1:${webPort}/ws`, dataDir, output: () => output });
+    return await fn({ base, wsUrl: `ws://127.0.0.1:${webPort}/v6/ws`, dataDir, output: () => output });
   } finally {
     child.kill();
     await sleep(150);
@@ -68,7 +69,10 @@ function openWs(url, options) {
       try { msgs.push(JSON.parse(raw.toString("utf8"))); } catch { /* ignore */ }
     });
     ws.once("open", () => {
-      const send = (msg) => ws.send(JSON.stringify(msg));
+      const send = ({args, ...msg}) => {
+        if (args) msg.payload = pack("request", msg.cmd, args, true);
+        ws.send(JSON.stringify(msg));
+      };
       const waitFor = async (pred, ms = 4000, from = 0) => {
         const start = Date.now();
         while (Date.now() - start < ms) {
@@ -84,7 +88,7 @@ function openWs(url, options) {
   });
 }
 
-test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", async () => {
+test("WS 未登录隔离、授权会话、用户与临时密码 v6 流程", async () => {
   await withServer({}, async ({ base, wsUrl }) => {
     const bad = await new Promise((resolve) => {
       const ws = new WebSocket(wsUrl, { headers: { Origin: "http://evil.example" } });
@@ -96,7 +100,7 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     const c1 = await openWs(wsUrl);
     const c2 = await openWs(wsUrl);
     const hello = await c1.waitFor((m) => m.type === "hello");
-    assert.equal(hello.protocol.version, "5.0");
+    assert.equal(hello.protocol.version, "6.0");
     assert.equal(hello.protocol.lineBytes, 2048);
 
     c1.send({ type: "cmd", id: 1, cmd: "STAT", args: [] });
@@ -109,31 +113,31 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     c1.send({ type: "cmd", id: 2, cmd: "HELLO", args: ["x", "1.0.0"] });
     assert.equal((await c1.waitFor((m) => m.type === "error" && m.code === 8, 4000, nBeforeHello)).code, 8);
 
-    c1.send({ type: "login", password: "888888" });
+    c1.send({ type: "login", password: "test-admin-passphrase" });
     const login1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
     assert.match(login1.token, /^[A-Za-z0-9_-]{43}$/);
     assert.ok(login1.expiresAt > Date.now());
 
-    c1.send({ type: "cmd", id: 3, cmd: "USER", args: ["ADD", "7", "张 三"] });
+    c1.send({ type: "cmd", id: 3, cmd: "USER", args: ["ADD", "张 三"] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 3)).ok, true);
-    const users = await c1.waitFor((m) => m.type === "users" && m.items.some((u) => u.id === 7));
-    assert.equal(users.items.find((u) => u.id === 7).name, "张 三");
+    const users = await c1.waitFor((m) => m.type === "users" && m.items.some((u) => u.id === 1));
+    assert.equal(users.items.find((u) => u.id === 1).name, "张 三");
 
-    c1.send({ type: "labels", kind: "user", key: "7", value: "张 三", set: true });
-    const labels = await c1.waitFor((m) => m.type === "labels" && m.users?.["7"] === "张 三");
-    assert.equal(labels.users["7"], "张 三");
+    c1.send({ type: "labels", kind: "user", key: "1", value: "张 三", set: true });
+    const labels = await c1.waitFor((m) => m.type === "labels" && m.users?.["1"] === "张 三");
+    assert.equal(labels.users["1"], "张 三");
 
     const expire = String(Math.floor(Date.now() / 1000) + 600);
     c1.send({ type: "cmd", id: 4, cmd: "TEMPPW", args: ["ADD", "123456", expire, "1"] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 4)).ok, true);
     c1.send({ type: "cmd", id: 5, cmd: "TEMPPW", args: ["LIST"] });
     const list = await c1.waitFor((m) => m.type === "reply" && m.id === 5);
-    assert.equal(list.data, "TEMPPW 1");
+    assert.deepEqual(list.payload, {count: 1});
     c1.send({ type: "cmd", id: 6, cmd: "TEMPPW", args: ["0"] });
-    const item = await c1.waitFor((m) => m.type === "reply" && m.id === 6);
-    assert.match(item.data, /^TEMPPW t[0-9a-f]{16} \d+ 1 1$/);
-    assert.equal(item.data.includes("123456"), false);
-    const ref = item.data.split(/\s+/)[1];
+    const item = await c1.waitFor(m => m.type === "reply" && m.id === 6);
+    const {ref} = item.payload;
+    assert.match(ref, /^t[0-9a-f]{16}$/);
+    assert.deepEqual(item.payload, {ref, expireSec:Number(expire), maxUses:1, left:1});
     c1.send({ type: "cmd", id: 7, cmd: "TEMPPW", args: ["DEL", ref] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 7)).ok, true);
 
@@ -145,7 +149,7 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     assert.equal(c2.msgs.some((m) => m.type === "state" && Object.hasOwn(m, "cards")), false);
 
     const nBeforeSetapw = c1.msgs.length;
-    c1.send({ type: "cmd", id: 9, cmd: "SETAPW", args: ["654321"] });
+    c1.send({ type: "cmd", id: 9, cmd: "SETAPW", args: ["changed-test-passphrase"] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 9, 4000, nBeforeSetapw)).ok, true);
     assert.ok(await c1.waitFor((m) => m.type === "error" && m.code === 8, 4000, nBeforeSetapw));
     const nBeforeUnlock2 = c1.msgs.length;
@@ -160,7 +164,7 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v5 流程", asyn
     c3.ws.close();
 
     const nBeforeLogin2 = c1.msgs.length;
-    c1.send({ type: "login", password: "654321" });
+    c1.send({ type: "login", password: "changed-test-passphrase" });
     assert.equal((await c1.waitFor((m) => m.type === "auth" && m.ok === true && m.expiresIn, 4000, nBeforeLogin2)).ok, true);
 
     c1.ws.close();
@@ -172,7 +176,7 @@ test("会话超时后拒绝敏感请求，但保留基础 PING/STAT", async () =
   await withServer({ sessionMs: 350 }, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
-    c.send({ type: "login", password: "888888" });
+    c.send({ type: "login", password: "test-admin-passphrase" });
     assert.equal((await c.waitFor((m) => m.type === "auth")).ok, true);
     await sleep(450);
     c.send({ type: "records" });
@@ -190,7 +194,7 @@ test("会话令牌刷新恢复、管理动作滑动续期与退出撤销", async
   await withServer({ sessionMs: 1600 }, async ({ wsUrl }) => {
     const c1 = await openWs(wsUrl);
     await c1.waitFor((m) => m.type === "hello");
-    c1.send({ type: "login", password: "888888" });
+    c1.send({ type: "login", password: "test-admin-passphrase" });
     const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
     assert.ok(a1.token);
     assert.ok(a1.expiresAt > Date.now());
@@ -247,7 +251,7 @@ test("会话过期后 resume 被拒绝", async () => {
   await withServer({ sessionMs: 300 }, async ({ wsUrl }) => {
     const c1 = await openWs(wsUrl);
     await c1.waitFor((m) => m.type === "hello");
-    c1.send({ type: "login", password: "888888" });
+    c1.send({ type: "login", password: "test-admin-passphrase" });
     const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
     c1.ws.close();
     await sleep(450);
@@ -280,51 +284,94 @@ test("卡片、指纹与用户密码可关联用户并回读", async () => {
   await withServer({}, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
-    c.send({ type: "login", password: "888888" });
+    c.send({ type: "login", password: "test-admin-passphrase" });
     assert.equal((await c.waitFor((m) => m.type === "auth" && m.ok === true)).ok, true);
     const cmd = async (id, name, args = []) => {
       c.send({ type: "cmd", id, cmd: name, args });
       return c.waitFor((m) => m.type === "reply" && m.id === id);
     };
 
-    let r = await cmd(1, "USER", ["ADD", "1", "张三"]);
+    c.send({ type: "cmd", id: 100, cmd: "USER", payload: {action:"ADD", userId:7, name:"张三"} });
+    let r = await c.waitFor(m => m.type === "reply" && m.id === 100);
+    assert.equal(r.code, 7);
+    r = await cmd(1, "USER", ["ADD", "张三"]);
+    assert.equal(r.userId, 1);
     assert.equal(r.ok, true);
-    r = await cmd(2, "USER", ["ADD", "2", "李四"]);
+    r = await cmd(2, "USER", ["ADD", "李四"]);
     assert.equal(r.ok, true);
 
+    const batch = await cmd(101, "CARDLIST", ["0"]);
+    assert.deepEqual(batch.payload.items, [{uid:"1A2B3C4D",userId:null},{uid:"5E6F7A8B",userId:null}]);
     r = await cmd(3, "CARD", ["0"]);
-    assert.equal(r.data, "CARD 1A2B3C4D --");
-    r = await cmd(4, "CARDBIND", ["0", "2"]);
+    assert.deepEqual(r.payload, {uid:"1A2B3C4D",userId:null});
+    r = await cmd(4, "CARDBIND", ["1A2B3C4D", "2"]);
     assert.equal(r.ok, true);
     r = await cmd(5, "CARD", ["0"]);
-    assert.equal(r.data, "CARD 1A2B3C4D 2");
+    assert.deepEqual(r.payload, {uid:"1A2B3C4D",userId:2});
 
     r = await cmd(6, "PWINFO");
-    assert.equal(r.data, "PWINFO --");
+    assert.deepEqual(r.payload, {userId:null});
     r = await cmd(7, "SETPW", ["222222", "1"]);
     assert.equal(r.ok, true);
     r = await cmd(8, "PWINFO");
-    assert.equal(r.data, "PWINFO 1");
+    assert.deepEqual(r.payload, {userId:1});
 
     r = await cmd(9, "FPBIND", ["3", "2"]);
     assert.equal(r.ok, true);
     r = await cmd(10, "FPLIST");
-    assert.equal(r.data, "FPLIST 3,2");
+    assert.deepEqual(r.payload, {items:[{page:3,userId:2}]});
 
     // 删除用户 2：卡片与指纹原子解绑，用户密码绑定用户 1 不受影响
     r = await cmd(11, "USER", ["DEL", "2"]);
     assert.equal(r.ok, true);
     r = await cmd(12, "CARD", ["0"]);
-    assert.equal(r.data, "CARD 1A2B3C4D --");
+    assert.deepEqual(r.payload, {uid:"1A2B3C4D",userId:null});
     r = await cmd(13, "FPLIST");
-    assert.equal(r.data, "FPLIST 3,--");
+    assert.deepEqual(r.payload, {items:[{page:3,userId:null}]});
     r = await cmd(14, "PWINFO");
-    assert.equal(r.data, "PWINFO 1");
+    assert.deepEqual(r.payload, {userId:1});
 
     r = await cmd(15, "USER", ["DEL", "1"]);
     assert.equal(r.ok, true);
     r = await cmd(16, "PWINFO");
-    assert.equal(r.data, "PWINFO --");
+    assert.deepEqual(r.payload, {userId:null});
     c.ws.close();
+  });
+});
+
+test("网页实际 Link 模块通过 v6 管理接口创建、查询和删除用户", async (t) => {
+  await withServer({}, async ({base, output}) => {
+    const {Link, bindReplies} = await import("../../web/ws.js");
+    const oldWs = globalThis.WebSocket;
+    const oldLocation = globalThis.location;
+    globalThis.WebSocket = WebSocket;
+    globalThis.location = new URL(base);
+    const link = new Link();
+    bindReplies(link);
+    try {
+      const ready = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("设备就绪超时")), 4000);
+        function check(device) {
+          if (device.ready) { clearTimeout(timer); resolve(); }
+        }
+        link.on("hello", m => check(m.device));
+        link.on("state", check);
+      });
+      link.connect();
+      await ready;
+      assert.equal((await link.login("test-admin-passphrase")).ok, true);
+      const created = await link.cmd("USER", ["ADD", "李 一"]);
+      assert.equal(created.userId, 1);
+      assert.deepEqual((await link.cmd("USER", ["1"])).args, ["李 一"]);
+      assert.equal((await link.cmd("MODE", ["PEEK","1"])).ok,true);
+      assert.deepEqual((await link.cmd("MODE", ["PEEK"])).args,["1"]);
+      assert.equal((await link.cmd("USER", ["DEL","1"])).ok,true);
+      assert.equal((await link.cmd("USER", ["ADD","李 二"])).userId,2);
+      assert.ok(!output().includes("test-admin-passphrase"));
+    } finally {
+      link.close();
+      globalThis.WebSocket = oldWs;
+      globalThis.location = oldLocation;
+    }
   });
 });

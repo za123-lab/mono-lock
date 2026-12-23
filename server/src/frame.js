@@ -1,3 +1,4 @@
+import { VERSION, adminPassword, pack, unpack } from "../../web/contract.mjs";
 export const ERR_NAMES = Object.freeze({
   1: "BUSY",
   2: "CARD_FAIL",
@@ -41,33 +42,37 @@ export const LOCK_STATE_TEXT = Object.freeze({
 });
 
 
-// RFC 7464 子集。固定数组避免重复键，所有业务参数保留前导零。
+// RFC 7464 子集。内部参数按位置校验，外部对象由 contract.mjs 编解码。
 export const MAX_BYTES = 2048;
 export const NO_AUTH_CMDS = new Set(["PING", "STAT"]);
-const pin = /^\d{6}$/, uid = /^[A-F0-9]{8}$/, user = /^[1-9]\d?$/;
+const pin = /^\d{6}$/;
+export const uid = /^(?:[A-F0-9]{8}|[A-F0-9]{14}|[A-F0-9]{20})$/;
+export const MAX_USER_ID = 0xffffffff;
+export const user = s => /^[1-9]\d{0,9}$/.test(s) && Number(s) <= MAX_USER_ID;
+export const userName = s => typeof s === "string" && s.trim() === s && /^[\p{L}\p{N} _.-]{1,24}$/u.test(s);
 const num = max => s => /^(0|[1-9]\d*)$/.test(s) && Number(s) <= max;
 const index = num(255), page = num(999), seconds = num(4294967295);
 const ref = /^t[0-9a-f]{16}$/;
-const flag = /^[01]$/, state = /^[0-8]$/, person = /^(--|[1-9]\d?)$/;
+const flag = /^[01]$/, state = /^[0-8]$/, person = s => s === "--" || user(s);
 const rules = {
-  PING:[[]], STAT:[[]], AUTH:[[pin]], UNLOCK:[[]], SETPW:[[pin],[pin,user]], SETAPW:[[pin]],
+  PING:[[]], STAT:[[]], AUTH:[[adminPassword]], UNLOCK:[[]], SETPW:[[pin],[pin,user]], SETAPW:[[adminPassword]],
   PWINFO:[[]],
-  CARDS:[[]], CARD:[[index]], CARDADD:[[],[user]], CARDBIND:[[index,user]], CARDDEL:[[index]], CARDCLR:[[]],
-  FPCNT:[[]], FPADD:[[]], FPLIST:[[]], FPDEL:[[page]], FPCLR:[[]], FPBIND:[[page,user]],
+  CARDS:[[]], CARDLIST:[[],[index]], CARD:[[index]], CARDADD:[[],[user]], CARDBIND:[[uid,user]], CARDDEL:[[uid]], CARDCLR:[[]],
+  FPCNT:[[]], FPADD:[[]], FPLIST:[[],[page]], FPDEL:[[page]], FPCLR:[[]], FPBIND:[[page,user]],
   TIME:[[seconds]], SYNC:[[safeDecimal]], MODE:[["PEEK"],["PEEK",flag]],
   TEMPPW:[["ADD",pin,seconds,index],["LIST"],["CLR"],["DEL",ref],[num(31)]],
-  USER:[["ADD",user,/^[\p{L}\p{N} _.-]{1,24}$/u],["DEL",user],["LIST"],[user]]
+  USER:[["ADD",user,userName],["DEL",user],["LIST"],[user]]
 };
 function safeDecimal(s) { return num(Number.MAX_SAFE_INTEGER)(s); }
-/** FPLIST 应答的整体校验：0~20 个 "page,user" 组，page 0~999 升序，user 为 1~99 或 "--"。 */
+/** FPLIST 应答的整体校验：0~20 个 "page,user" 组，page 0~999 升序，user 为用户编号或 "--"。 */
 function fpList(args) {
   if (args.length > 20) return false;
   let prev = -1;
   for (const item of args) {
-    const m = /^([0-9]{1,3}),(--|[1-9]\d?)$/.exec(item);
-    if (!m) return false;
-    const page = Number(m[1]);
-    if (page > 999 || page <= prev) return false;
+    const parts = item.split(",");
+    if (parts.length !== 2 || !num(999)(parts[0]) || !person(parts[1])) return false;
+    const page = Number(parts[0]);
+    if (page <= prev) return false;
     prev = page;
   }
   return true;
@@ -84,7 +89,7 @@ const results = {
   // FPLIST：0~20 个 "page,user" 组，page 升序，未绑定用户记 "--"（04 §3）
   FPLIST:[[fpList]],
   MODE:[[],[flag]], TEMPPW:[[],[num(32)],[ref,seconds,index,index]],
-  USER:[[],[/^[\p{L}\p{N} _.-]{1,24}$/u]]
+  USER:[[],[userName]]
 };
 function matches(patterns, args) {
   return patterns.some(row => row.length === args.length && row.every((r,i) =>
@@ -92,16 +97,21 @@ function matches(patterns, args) {
 }
 
 /**
- * 请求子操作与应答形状关联检查（08 交接 §1）。
+ * 请求子操作与应答形状关联检查（04 §3）。
  * decode 只校验单帧形状，这里补上「这个请求应该得到哪种结果」。
  */
 export function replyMatchesRequest(cmd, reqArgs, replyArgs) {
   if (!Array.isArray(reqArgs) || !Array.isArray(replyArgs)) return false;
+  if (cmd === "CARDLIST") return Number(reqArgs[0] ?? 0) + replyArgs.length <= 256;
+  if (cmd === "FPLIST") {
+    return fpList(replyArgs) && (!reqArgs.length || !replyArgs.length ||
+      Number(replyArgs[0].split(",")[0]) > Number(reqArgs[0]));
+  }
   if (cmd === "USER") {
     const sub = reqArgs[0];
     if (sub === "ADD" || sub === "DEL") return replyArgs.length === 0;
-    if (sub === "LIST") return replyArgs.length === 1 && num(99)(replyArgs[0]);
-    return replyArgs.length === 1 && /^[\p{L}\p{N} _.-]{1,24}$/u.test(replyArgs[0]);
+    if (sub === "LIST") return replyArgs.length === 1 && num(MAX_USER_ID)(replyArgs[0]);
+    return replyArgs.length === 1 && userName(replyArgs[0]);
   }
   if (cmd === "TEMPPW") {
     const sub = reqArgs[0];
@@ -117,10 +127,19 @@ export function replyMatchesRequest(cmd, reqArgs, replyArgs) {
   return true;
 }
 function valid([v, seq, kind, cmd, args, ts], length) {
-  if (v !== 5 || !Number.isSafeInteger(seq) || seq < 1 || typeof cmd !== "string" ||
+  if (v !== VERSION || !Number.isSafeInteger(seq) || seq < 1 || typeof cmd !== "string" ||
       !Array.isArray(args) || !args.every(s => typeof s === "string")) return false;
   // FPLIST 是整体校验：0~20 个 "page,user" 组，args 长度本身不固定（可超过 4 项）。
   if (kind === "reply" && cmd === "FPLIST") return length === 5 && fpList(args);
+  if (kind === "reply" && cmd === "CARDLIST") {
+    const seen = new Set();
+    return length === 5 && args.length <= 32 && args.every(item => {
+      const parts = item.split(",");
+      if (parts.length !== 2 || !uid.test(parts[0]) || !person(parts[1]) || seen.has(parts[0])) return false;
+      seen.add(parts[0]);
+      return true;
+    });
+  }
   if (args.length > 4) return false;
   if (kind === "event") return length === 6 && Number.isSafeInteger(ts) && ts >= 0 &&
     ts <= 8640000000000000 && Object.hasOwn(events,cmd) && matches(events[cmd],args);
@@ -131,24 +150,25 @@ function valid([v, seq, kind, cmd, args, ts], length) {
   return kind === "reply" && matches(results[cmd] ?? [[]],args);
 }
 export function encode(seq, kind, cmd, args = [], ts) {
-  const row = [5,seq,kind,cmd,args];
+  const row = [VERSION,seq,kind,cmd,args];
   if (kind === "event") row.push(ts);
-  if (!valid(row,row.length)) throw new TypeError("invalid v5 record");
-  const wire = "\x1e" + JSON.stringify(row) + "\n";
+  if (!valid(row,row.length)) throw new TypeError("invalid v6 record");
+  const payload = pack(kind, cmd, args);
+  const wire = "\x1e" + JSON.stringify({ v: VERSION, id: seq, kind, op: cmd, payload, ts: row[5] }) + "\n";
   if (Buffer.byteLength(wire) > MAX_BYTES) throw new RangeError("oversize");
   return wire;
 }
 export function decode(line) {
   try {
-    // v5 数值字段只收十进制整数，避免浮点舍入后碰撞。
+    // v6 数值字段只收十进制整数，避免浮点舍入后碰撞。
     if (typeof line !== "string" || Buffer.byteLength(line) > MAX_BYTES - 2 ||
         /[\r\n]/.test(line)) return null;
-    const row = JSON.parse(line);
-    if (JSON.stringify(row) !== line) return null;
-    if (!Array.isArray(row) || !valid(row,row.length)) return null;
-    const [,seq,kind,cmd,args,ts] = row;
-    const data = [cmd === "PING" ? "PONG" : cmd,...args].join(" ");
-    return {seq,kind,cmd,args,ts,data,name:cmd,code:kind === "error" ? Number(args[0]) : undefined};
+    const { v, id: seq, kind, op: cmd, payload, ts } = JSON.parse(line);
+    if (v !== VERSION || typeof cmd !== "string" || (kind === "event") !== (ts !== undefined)) return null;
+    const args = unpack(kind, cmd, payload);
+    // 重编码同时检查重复键、非规范数字、字段顺序和所有业务约束。
+    if (encode(seq, kind, cmd, args, ts).slice(1, -1) !== line) return null;
+    return { seq, kind, cmd, args, payload, ts, name: cmd, code: kind === "error" ? payload.code : undefined };
   } catch { return null; }
 }
 export class LineSplitter {

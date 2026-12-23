@@ -2,7 +2,7 @@
   "name": "lock-server",
   "version": "0.1.0",
   "private": true,
-  "description": "二周目联网电子锁本地服务端：TCP 接 ESP8266（协议 v5.0）+ WebSocket/HTTP 给浏览器",
+  "description": "二周目联网电子锁本地服务端：TCP 接 ESP8266（协议 v6.0）+ WebSocket/HTTP 给浏览器",
   "type": "module",
   "engines": {
     "node": ">=20"

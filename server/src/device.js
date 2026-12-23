@@ -65,7 +65,9 @@ export class DeviceLink extends EventEmitter {
     const peer = `${socket.remoteAddress ?? "?"}:${socket.remotePort ?? "?"}`;
 
     if (this.socket) return socket.destroy();
-    socket.setTimeout(8000, () => socket.destroy());
+    const helloDeadline = setTimeout(() => socket.destroy(), 8000);
+    socket.once("close", () => clearTimeout(helloDeadline));
+    this.helloDeadline = helloDeadline;
     this.socket = socket;
     this.splitter.reset();
     this.online = true;
@@ -76,6 +78,7 @@ export class DeviceLink extends EventEmitter {
     this.adminSessionAt = 0;
     this.syncRemaining = null;
     this.syncDone = false;
+    this.calibrated = false;
     this.syncError = null;
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
@@ -132,10 +135,12 @@ export class DeviceLink extends EventEmitter {
     }, this.cfg.timeSyncMs);
   }
 
+  get ready() { return this.handshaken && this.syncDone && this.calibrated === true; }
+
   state() {
     return {
       online: this.online,
-      ready: this.handshaken,
+      ready: this.ready,
       fw: this.info?.fw ?? null,
       proto: this.info?.proto ?? null,
       lastSeen: this.lastSeen,
@@ -154,14 +159,14 @@ export class DeviceLink extends EventEmitter {
     if (dropped) log.warn("NET", "丢弃损坏记录");
     for (const line of lines) {
       const frame = decode(line);
-      if (!frame) { log.warn("NET", "非法 v5 记录"); continue; }
-      const {seq,cmd,args,kind,code,data} = frame;
+      if (!frame) { log.warn("NET", "非法 v6 记录"); continue; }
+      const {seq,cmd,args,kind,code} = frame;
       if (!this.handshaken) {
         if (kind !== "request" || cmd !== "HELLO" || args[0] !== this.cfg.deviceId)
           return this.socket.destroy();
-        this.socket.setTimeout(0);
+        clearTimeout(this.helloDeadline);
         this.lastSeen = Date.now();
-        this.info = {fw:args[1],proto:"5.0",helloAt:this.lastSeen};
+        this.info = {fw:args[1],proto:"6.0",helloAt:this.lastSeen};
         this.handshaken = true;
         this.socket.write(encode(seq,"reply","HELLO",[String(Math.floor(Date.now()/1000))]));
         this.emit("hello",this.info);
@@ -195,7 +200,9 @@ export class DeviceLink extends EventEmitter {
         if (code === 8) this.adminSessionAt = 0;
         if (cmd === "AUTH") this.adminSessionAt = code ? 0 : this.lastSeen;
         if (cmd === "SYNC" && code) log.warn("NET", "事件补传失败，请核查游标");
-        p.resolve(code ? {ok:false,code,msg:ERR_NAMES[code],seq} : {ok:true,data,seq});
+        // 同一 TCP 块可能紧接回放事件，必须在 Promise 回调前设置剩余数。
+        if (cmd === "SYNC" && !code) this.syncRemaining = frame.payload.count;
+        p.resolve(code ? {ok:false,code,msg:ERR_NAMES[code],seq} : {ok:true,payload:frame.payload,args:frame.args,seq});
       }
     }
   }
@@ -215,18 +222,19 @@ export class DeviceLink extends EventEmitter {
           this.syncError = "CONFLICT";
           log.error("NET", `SYNC 游标缺口（afterId=${after}），需人工核对后从 0 重新拉取`);
         } else {
+          this.socket?.destroy();
           this.syncError = res.msg ?? "SYNC_FAIL";
           log.warn("NET", `SYNC 失败 code=${res.code}`);
         }
         return;
       }
-      const count = Number(String(res.data ?? "").trim().split(/\s+/).pop());
+      const count = res.payload.count;
       if (!Number.isSafeInteger(count) || count < 0) {
         this.syncError = "PARAM";
         log.warn("NET", "SYNC 应答无法解析");
         return;
       }
-      this.syncRemaining = count;
+      if (this.syncDone) return;
       log.info("NET", `SYNC 待补事件 ${count} 条（afterId=${after}）`);
       if (count === 0) return this._finishSync();
       this.syncTimer = setTimeout(() => {
@@ -244,7 +252,10 @@ export class DeviceLink extends EventEmitter {
     this.syncDone = true;
     log.info("NET", "SYNC 回放完成，发送 STAT 校准");
     this.send("STAT", [], { silent: true }).then((res) => {
-      if (res?.ok) this.emit("stat", res.data);
+      if (res?.ok) {
+        this.calibrated = true;
+        this.emit("stat", res.args);
+      } else this.socket?.destroy();
     }).catch(() => {});
   }
 
