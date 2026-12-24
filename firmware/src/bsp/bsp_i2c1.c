@@ -30,7 +30,8 @@ volatile uint32_t g_bsp_i2c1_err_count = 0u;
  *   并避免在任务上下文空转 5 ms 拖延低优先级任务和回锁截止检查。
  * 调度器尚未启动：仅在启动期诊断写路径可能出现，退回 DWT 周期计数有界忙等；
  *   前提是 bsp_i2c1_init() 已打开 CYCCNTENA，未打开时直接返回以免死循环。
- * M1 自检只调用探测路径（len==0，不经过本函数）。
+ * M1 自检只读探测路径（len==0）不经过本函数；M1_SELFTEST 写测的页写路径会经过，
+ * 此时任务已运行，走 vTaskDelay 分支（5 ms/页）。
  */
 static void bsp_i2c1_dwt_enable(void)
 {

@@ -53,6 +53,7 @@ void h1_start(void)
 
 /* M1 自检报告行缓冲（仅自检构建；同样由 BSP 拷入静态 DMA 缓冲）。 */
 static char s_m1_line[M1_REPORT_LINE_MAX];
+static char s_w_line[M1_WTEST_LINE_MAX];
 #endif
 
 static void uart_task(void *arg)
@@ -164,6 +165,23 @@ static void input_task(void *arg)
             if ((m1len > 0U) && (m1len < sizeof(s_m1_line)))
             {
                 (void)bsp_uart1_send_heartbeat((const uint8_t *)s_m1_line, (uint32_t)m1len);
+            }
+        }
+        /*
+         * 每 5 s 在 M1 行之后 500 ms（loopn%500==300）输出一行 "W ..." 写测结果：
+         * eepw/eepr=24C02 写+校验/还原+比对；eeps=原值字节和；fst/fsum=W25Q128 末尾扇区
+         * 写测状态与字节和。与 M1 行、心跳错开，避免发送缓冲在途被跳过。
+         */
+        if ((loopn >= 300U) && ((loopn % 500U) == 300U))
+        {
+            m1_wtest_t wt;
+            size_t wlen;
+
+            m1_wtest_fill(&wt);
+            wlen = m1_wtest_format(s_w_line, sizeof(s_w_line), &wt);
+            if ((wlen > 0U) && (wlen < sizeof(s_w_line)))
+            {
+                (void)bsp_uart1_send_heartbeat((const uint8_t *)s_w_line, (uint32_t)wlen);
             }
         }
 #endif

@@ -72,4 +72,9 @@ run_case test_m1_report \
     "${ROOT}/firmware/src/app/m1_report.c" \
     "${ROOT}/firmware/test/host/test_m1_report.c"
 
+# M1 写测报告行 "W ..." 格式化（含自检观测全局定义，默认未定义 M1_SELFTEST 不编探测/写代码）
+run_case test_m1_wtest \
+    "${ROOT}/firmware/src/app/m1_selftest.c" \
+    "${ROOT}/firmware/test/host/test_m1_wtest.c"
+
 echo "[native] all host tests passed"

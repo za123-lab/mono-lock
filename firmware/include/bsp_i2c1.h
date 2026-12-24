@@ -13,8 +13,12 @@
 
 #include "at24c02.h"
 
-/* 单次 HAL I2C 存储读写超时（100 kHz 下 8 B 页写约 1 ms，留足余量）。 */
-#define BSP_I2C1_TIMEOUT_MS 20u
+/*
+ * 单次 HAL I2C 存储读写超时。100 kHz 下 8 B 页写约 1 ms，但单次连续读可达 256 B
+ * （约 256*9/100k ≈ 23 ms，见 at24c02_read 全片读与写测原值快照），故取 50 ms 覆盖
+ * 最坏传输并留余量；超时仍为有界毫秒值，不使用 HAL_Delay/忙等。
+ */
+#define BSP_I2C1_TIMEOUT_MS 50u
 /* 探测 0x50 的重试次数与每次地址等待超时；最坏约 TRIALS*TIMEOUT 毫秒。 */
 #define BSP_I2C1_PROBE_TRIALS 2u
 #define BSP_I2C1_PROBE_TIMEOUT_MS 5u
@@ -24,7 +28,7 @@
  * 无时钟拉伸。同时使能 DWT 周期计数器（仅调度器未启动时的写周期延时兜底）。
  * 幂等；0=成功，负值=参数/HAL 初始化失败（此时总线回调返回 AT24C02_ERR_BUS）。
  * 写路径（at24c02_write）每页后等待 tWR：调度器运行时用 vTaskDelay 让出 CPU，
- * 须在任务上下文调用；M1 自检只调用只读探测路径。
+ * 须在任务上下文调用（M1_SELFTEST 写测在 Input 任务内执行）。
  */
 int bsp_i2c1_init(void);
 
