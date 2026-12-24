@@ -50,7 +50,7 @@ pwsh -NoProfile -File .\tools\build-keil.ps1 -Rebuild
 - `Program Size: Code=924 RO-data=424 RW-data=24 ZI-data=1024`
 - 生成 `firmware/mdk/Objects/lock.axf`（20,992 字节）与 `lock.hex`（3,913 字节）
 
-同机以 `ba77514` 的已提交固件文件在独立目录重建通过，生成的 HEX 摘要与工作目录一致。复现方法和 SHA-256 见 [05 调试记录](../../docs/05-调试记录.md)。
+同机以 `6bd9569` 的已提交固件文件在独立目录重建通过，生成的 HEX 摘要与工作目录一致。复现方法和 SHA-256 见 [05 调试记录](../../docs/05-调试记录.md)。
 
 ## 3. 下载与上板
 
