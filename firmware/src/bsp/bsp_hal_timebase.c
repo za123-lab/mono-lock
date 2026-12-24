@@ -49,6 +49,17 @@ HAL_StatusTypeDef HAL_InitTick(uint32_t TickPriority)
     status = HAL_TIM_Base_Init(&htim6);
     if (status == HAL_OK)
     {
+        /*
+         * TIM_Base_SetConfig() 通过 EGR.UG 产生一次更新事件并置 SR.UIF；
+         * 在使能更新中断前清掉该软件触发的挂起标志，避免 HAL_InitTick 返回后
+         * 立即多计 1 tick（HAL_Init / HAL_RCC_ClockConfig 各调用一次）。
+         * 是否实际产生过额外 tick 仍以实板读 SR/EGR/UG 与 HAL 增量为准，此处不预扣。
+         */
+        __HAL_TIM_CLEAR_FLAG(&htim6, TIM_FLAG_UPDATE);
+#ifdef M0_TIM6_DEBUG_FREEZE
+        /* 仅独立登记的对照构建定义：调试器 halt 时冻结 TIM6 计数（DBGMCU->APB1FZ bit4）。 */
+        __HAL_DBGMCU_FREEZE_TIM6();
+#endif
         status = HAL_TIM_Base_Start_IT(&htim6);
         if (status == HAL_OK)
         {

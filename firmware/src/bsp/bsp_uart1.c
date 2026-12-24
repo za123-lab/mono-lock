@@ -2,7 +2,9 @@
  * USART1（PA9=TX / PA10=RX，AF7，115200 8N1，docs/03 已核）。
  *
  * 两条中断路径：
- *   1) RX：循环 DMA（DMA2 Stream2 Ch4）+ IDLE。IDLE 且 DMA 有新字节时计数并通知 Uart 任务。
+ *   1) RX：循环 DMA（DMA2 Stream2 Ch4）+ IDLE。DMA 半传输(HT)/全传输(TC) 回调与 USART IDLE
+ *      统一交给 uart_rx_account 分段记账（每次只加自上次边界以来的正向字节，整圈不依赖
+ *      NDTR 差值）；有新增字节才通知 Uart 任务。IDLE 无新字节只计 idle_events。
  *   2) 心跳 TX：Input 任务每 1000ms 交来一行 fw_heartbeat 文本；BSP 拷入 384 字节静态缓冲，
  *      用 HAL_UART_Transmit_DMA（DMA2 Stream7 Ch4，单次）非阻塞发送。DMA 传输完成中断只清 DMAT
  *      并使能 USART TC 中断；真正完成在 USART1 TC 中断：
@@ -10,13 +12,17 @@
  *      只有到达该回调才释放缓冲（s_tx_busy=0）、计 g_hb_tx_done，并通知 Uart 任务。
  *      （旧注释“TX DMA 完成中断唤醒任务”不准确：HAL 的 normal 模式 DMA 完成不直接调
  *       TxCpltCallback，唤醒来自随后的 USART1 TC 中断。）
- *   Uart 任务保留 300ms 限时等待：有通知记唤醒次数/最大时延，无通知记超时（超时对照）。
+ *   Uart 任务保留 300ms 限时等待：ISR 每次通知把 RX/TX 来源与 DWT CYCCNT/内核 tick 写入
+ *   uart_wake_latency 小环形队列，任务唤醒时一次消费并按来源分别累计最大周期时延；若任务
+ *   一次等待收到多次通知，xTaskNotifyWait 返回合并计数并记入 merged_count。无通知记超时对照。
  *
  * 并发约定见 rtos_stats.h：
  *   - s_tx_busy 标记一帧已占用 s_tx_buf（从启动 DMA 到 TC 完成、错误或中止结束）。
- *   - 任务侧 send/service 用 taskENTER_CRITICAL()/taskEXIT_CRITICAL() 包住状态与计数操作；
+ *   - 任务侧 send/service/consume 用 taskENTER_CRITICAL()/taskEXIT_CRITICAL() 包住状态与计数操作；
  *     USART1/DMA2 的 ISR 优先级为 6（>= configMAX_SYSCALL_INTERRUPT_PRIORITY 0x50），
  *     被 BASEPRI 屏蔽，因此不会看到半提交的“状态 + HAL 启动 + 接受计数”。
+ *     RX 记账 s_rx_account 与唤醒环形队列 s_wake_latency 的 ISR 写者同为优先级 6，互相不抢占；
+ *     任务只在其临界区内消费/复位，ISR 不会插入。
  *   - ISR 内不打印、不解析、不阻塞、不调用 HAL 阻塞 API；只计数/置标志/FromISR 通知。
  *     出错的 RX 恢复由 Uart 任务调用 bsp_uart1_service() 在任务上下文完成。
  *   - 若连续 3 次心跳（约 3s）都因上一帧未完成而跳过，任务调用 HAL_UART_AbortTransmit_IT
@@ -28,8 +34,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "h1_io.h"
+#include "uart_rx_account.h"
+#include "uart_wake_latency.h"
 
-#define UART1_RX_BUF_SIZE            64U
+#define UART1_RX_BUF_SIZE            256U   /* 循环 DMA 环；64→256 覆盖 197 字节突发且保留半/全边界 */
 #define UART1_TX_BUF_SIZE            384U   /* = FW_HEARTBEAT_LINE_MAX；最长心跳 351 字节 */
 #define UART1_TX_ABORT_SKIP_STREAK   3U     /* 连续 3 次忙碌跳过（约 3s）后请求中止 */
 
@@ -38,7 +46,8 @@ DMA_HandleTypeDef  hdma_usart1_rx;
 DMA_HandleTypeDef  hdma_usart1_tx;
 
 static uint8_t  s_rx_buf[UART1_RX_BUF_SIZE];
-static volatile uint16_t s_last_pos;
+static uart_rx_account_t s_rx_account;
+static uart_wake_latency_t s_wake_latency;
 static uint8_t  s_tx_buf[UART1_TX_BUF_SIZE];
 
 /* 心跳 TX 状态：任务与 ISR 共用的状态机（写入均受任务临界区或 ISR 优先级保护）。 */
@@ -66,8 +75,92 @@ volatile uint32_t g_uart_rx_error_count;
 volatile uint32_t g_uart_tx_error_count;
 volatile uint32_t g_uart_tx_abort_count;
 
+volatile uint32_t g_uart_rx_dma_half_count;
+volatile uint32_t g_uart_rx_dma_full_count;
+volatile uint32_t g_uart_rx_idle_count;
+volatile uint32_t g_uart_rx_recovery_count;
+volatile uint32_t g_uart_rx_stale_count;
+volatile uint32_t g_uart_rx_invalid_count;
+volatile uint32_t g_uart_notify_merged_count;
+volatile uint32_t g_uart_notify_dropped_count;
+volatile uint32_t g_uart_wake_event_rx_count;
+volatile uint32_t g_uart_wake_event_tx_count;
+volatile uint32_t g_uart_wake_latency_max_rx;
+volatile uint32_t g_uart_wake_latency_max_tx;
+volatile uint32_t g_uart_wake_latency_max_ticks;
+
 extern TaskHandle_t g_uart_task_handle;
 extern void vAssertCalled(const char *pcFile, unsigned long ulLine);
+
+static void rx_account_reset(void)
+{
+    if (uart_rx_account_init(&s_rx_account, (uint16_t)UART1_RX_BUF_SIZE) == 0)
+    {
+        vAssertCalled(__FILE__, __LINE__);
+    }
+}
+
+/* ISR 通知任务：先记唤醒事件（DWT 周期 + 内核 tick + 来源），再 FromISR 通知。 */
+static BaseType_t notify_task_from_isr(uint8_t source)
+{
+    BaseType_t woken = pdFALSE;
+    uint32_t tick = (uint32_t)xTaskGetTickCountFromISR();
+    uint32_t cycle = (uint32_t)DWT->CYCCNT;
+
+    g_uart_isr_tick = tick; /* 兼容旧探针：最近一次通知 tick，不再用于时延 */
+
+    if (g_uart_task_handle != NULL)
+    {
+        (void)uart_wake_latency_record(&s_wake_latency, cycle, tick, source);
+        g_uart_notify_dropped_count = s_wake_latency.dropped;
+        vTaskNotifyGiveFromISR(g_uart_task_handle, &woken);
+    }
+    return woken;
+}
+
+/*
+ * 统一 RX 分段记账入口（仅 USART1_IRQHandler / DMA2_Stream2 回调，同优先级 6 串行）。
+ * 先按事件类型计回调次数，再推进纯 C 记账器；只有有效新增字节才累加 isrrx/isr/bytes 并通知。
+ * 参数非法或迟到半圈事件只计 stale/invalid，不重复加字节、不通知。
+ */
+static BaseType_t rx_account_event(uart_rx_seg_t seg, uint16_t pos)
+{
+    uart_rx_account_delta_t delta;
+
+    if (seg == UART_RX_SEG_HALF)
+    {
+        g_uart_rx_dma_half_count++;
+    }
+    else if (seg == UART_RX_SEG_FULL)
+    {
+        g_uart_rx_dma_full_count++;
+    }
+    else
+    {
+        g_uart_rx_idle_count++;
+    }
+
+    delta = uart_rx_account_push(&s_rx_account, seg, pos);
+    if (delta.invalid != 0U)
+    {
+        g_uart_rx_invalid_count++;
+        return pdFALSE;
+    }
+    if (delta.stale != 0U)
+    {
+        g_uart_rx_stale_count++;
+        return pdFALSE;
+    }
+    if (delta.bytes == 0U)
+    {
+        return pdFALSE;
+    }
+
+    g_uart_isr_rx_count++;
+    g_uart_isr_count++;
+    g_uart_bytes += delta.bytes;
+    return notify_task_from_isr(UART_WAKE_SOURCE_RX);
+}
 
 void bsp_uart1_init(void)
 {
@@ -138,11 +231,15 @@ void bsp_uart1_init(void)
     HAL_NVIC_SetPriority(USART1_IRQn, 6U, 0U);
     HAL_NVIC_EnableIRQ(USART1_IRQn);
 
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
     s_tx_busy = 0U;
     s_tx_abort_req = 0U;
     s_tx_skip_streak = 0U;
     s_rx_restart_pending = 0U;
-    s_last_pos = 0U;
+    rx_account_reset();
+    uart_wake_latency_init(&s_wake_latency);
     if (HAL_UART_Receive_DMA(&huart1, s_rx_buf, UART1_RX_BUF_SIZE) != HAL_OK)
     {
         vAssertCalled(__FILE__, __LINE__);
@@ -246,9 +343,10 @@ void bsp_uart1_service(void)
             }
             else if (huart1.hdmarx->State == HAL_DMA_STATE_READY)
             {
-                s_last_pos = 0U;
+                rx_account_reset();
                 if (HAL_UART_Receive_DMA(&huart1, s_rx_buf, UART1_RX_BUF_SIZE) == HAL_OK)
                 {
+                    g_uart_rx_recovery_count++;
                     __HAL_UART_CLEAR_IDLEFLAG(&huart1);
                     __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
                 }
@@ -271,6 +369,41 @@ void bsp_uart1_service(void)
     taskEXIT_CRITICAL();
 }
 
+/*
+ * 仅 Uart 任务在 xTaskNotifyWait 返回 pdTRUE 后调用（任务上下文）。
+ * 消费 ISR 记录的 RX/TX 唤醒事件并更新最大时延/计数；notify_value 为 xTaskNotifyWait
+ * 返回的通知值（每次 vTaskNotifyGiveFromISR 加 1），>1 的差额计入通知合并数。
+ * 全程临界区：优先级 6 的 USART1/DMA2 ISR 不能插入队列消费。
+ */
+void bsp_uart1_consume_wake_events(uint32_t notify_value)
+{
+    uint32_t now_tick;
+    uint32_t now_cycle;
+    uint32_t rx = 0U;
+    uint32_t tx = 0U;
+
+    /*
+     * 时间戳必须在同一临界区内读取：若先读 now 再进临界区，优先级 6 的 USART1/DMA
+     * 中断可能插入并记录更晚的事件，随后无符号差会下溢成极大的假时延。
+     */
+    taskENTER_CRITICAL();
+    now_tick = (uint32_t)xTaskGetTickCount();
+    now_cycle = (uint32_t)DWT->CYCCNT;
+    (void)uart_wake_latency_consume(&s_wake_latency, now_cycle, now_tick, &rx, &tx);
+    g_uart_wake_event_rx_count += rx;
+    g_uart_wake_event_tx_count += tx;
+    g_uart_wake_latency_max = s_wake_latency.max_cycles;
+    g_uart_wake_latency_max_rx = s_wake_latency.max_rx_cycles;
+    g_uart_wake_latency_max_tx = s_wake_latency.max_tx_cycles;
+    g_uart_wake_latency_max_ticks = s_wake_latency.max_ticks;
+    g_uart_notify_dropped_count = s_wake_latency.dropped;
+    if (notify_value > 1U)
+    {
+        g_uart_notify_merged_count += (notify_value - 1U);
+    }
+    taskEXIT_CRITICAL();
+}
+
 /* 轮询写一个字节（兼容外部短接自环调试用）。 */
 void bsp_uart1_tx_byte(uint8_t b)
 {
@@ -281,50 +414,66 @@ void bsp_uart1_tx_byte(uint8_t b)
     USART1->DR = (uint16_t)b;
 }
 
-/* RX IDLE 中断：计算 DMA 环形缓冲新增字节并通知任务（外部短接时用）。 */
+/* RX IDLE 中断：由分段记账器计算自上次边界以来的新增字节并通知任务。 */
 void USART1_IRQHandler(void)
 {
     if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE) != RESET)
     {
         uint16_t pos;
-        uint16_t n;
-        BaseType_t woken = pdFALSE;
+        BaseType_t woken;
+
+        /*
+         * 先把已挂起的循环 DMA 半传输/全传输事件按时间顺序结算，再读取 NDTR 作为 IDLE 位置。
+         * 若 IDLE 先推进 last_pos，随后到达的 HALF/FULL 会被误判迟到或被重复记为整圈。
+         * DMA2_Stream2 与 USART1 同为优先级 6，不会互相抢占；这里手动补处理挂起标志，
+         * 随后 DMA2_Stream2_IRQHandler 看到标志已清空即返回。
+         */
+        if ((DMA2->LISR & (DMA_LISR_HTIF2 | DMA_LISR_TCIF2)) != 0U)
+        {
+            HAL_DMA_IRQHandler(&hdma_usart1_rx);
+        }
 
         __HAL_UART_CLEAR_IDLEFLAG(&huart1);
 
         pos = (uint16_t)(UART1_RX_BUF_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart1_rx));
-        if (pos >= s_last_pos)
-        {
-            n = (uint16_t)(pos - s_last_pos);
-        }
-        else
-        {
-            n = (uint16_t)(UART1_RX_BUF_SIZE - s_last_pos + pos);
-        }
-        s_last_pos = pos;
-
-        if (n > 0U)
-        {
-            g_uart_isr_rx_count++;
-            g_uart_isr_count++;
-            g_uart_bytes += n;
-            g_uart_isr_tick = (uint32_t)xTaskGetTickCountFromISR();
-            if (g_uart_task_handle != NULL)
-            {
-                vTaskNotifyGiveFromISR(g_uart_task_handle, &woken);
-            }
-            portYIELD_FROM_ISR(woken);
-        }
+        woken = rx_account_event(UART_RX_SEG_IDLE, pos);
+        portYIELD_FROM_ISR(woken);
     }
 
     /* TC/TXE/错误交 HAL 处理：错误走 HAL_UART_ErrorCallback，TX 完成走 HAL_UART_TxCpltCallback。 */
     HAL_UART_IRQHandler(&huart1);
 }
 
+/* RX 循环 DMA 半传输回调（DMA2 Stream2 中断上下文）：位置固定为 buf_size/2。 */
+void HAL_UART_RxHalfCpltCallback(UART_HandleTypeDef *huart)
+{
+    BaseType_t woken;
+
+    if ((huart == NULL) || (huart->Instance != USART1))
+    {
+        return;
+    }
+    woken = rx_account_event(UART_RX_SEG_HALF, (uint16_t)(UART1_RX_BUF_SIZE / 2U));
+    portYIELD_FROM_ISR(woken);
+}
+
+/* RX 循环 DMA 全传输回调（DMA2 Stream2 中断上下文）：位置回到 0，表示一圈边界。 */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    BaseType_t woken;
+
+    if ((huart == NULL) || (huart->Instance != USART1))
+    {
+        return;
+    }
+    woken = rx_account_event(UART_RX_SEG_FULL, 0U);
+    portYIELD_FROM_ISR(woken);
+}
+
 /* USART1 TC 中断上下文（HAL_UART_IRQHandler -> UART_EndTransmit_IT）：仅此处算一帧完成。 */
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
-    BaseType_t woken = pdFALSE;
+    BaseType_t woken;
 
     if ((huart == NULL) || (huart->Instance != USART1))
     {
@@ -340,11 +489,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
     g_uart_isr_tx_count++;
     g_uart_isr_count++;
     g_hb_tx_done++;
-    g_uart_isr_tick = (uint32_t)xTaskGetTickCountFromISR();
-    if (g_uart_task_handle != NULL)
-    {
-        vTaskNotifyGiveFromISR(g_uart_task_handle, &woken);
-    }
+    woken = notify_task_from_isr(UART_WAKE_SOURCE_TX);
     portYIELD_FROM_ISR(woken);
 }
 

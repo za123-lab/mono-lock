@@ -41,4 +41,12 @@ run_case test_fw_heartbeat \
     "${ROOT}/firmware/src/app/fw_heartbeat.c" \
     "${ROOT}/firmware/test/host/test_fw_heartbeat.c"
 
+run_case test_uart_rx_account \
+    "${ROOT}/firmware/src/app/uart_rx_account.c" \
+    "${ROOT}/firmware/test/host/test_uart_rx_account.c"
+
+run_case test_uart_wake_latency \
+    "${ROOT}/firmware/src/app/uart_wake_latency.c" \
+    "${ROOT}/firmware/test/host/test_uart_wake_latency.c"
+
 echo "[native] all host tests passed"

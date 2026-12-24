@@ -21,7 +21,7 @@
  *   odup=g_out_dup_ignored, uwake=g_uart_wake_count, utmo=g_uart_timeout_count,
  *   isrrx=g_uart_isr_rx_count, isrtx=g_uart_isr_tx_count, hbok=g_hb_tx_accepted,
  *   hbdone=g_hb_tx_done, hbskip=g_hb_tx_skipped, hbfail=g_hb_tx_failed,
- *   latmax=g_uart_wake_latency_max。
+ *   latmax=g_uart_wake_latency_max（字段名与 21 字段布局不变；值为 DWT 周期数，不再是 1ms tick 差）。
  *
  * fw_heartbeat_format() 约定：
  *   - 返回“所需长度”（不含结尾 NUL），与 cap 是否足够无关；截断时也如实返回完整长度。

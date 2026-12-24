@@ -11,7 +11,8 @@
  * 蜂鸣器(PF8) / 三阶段时基测量(DWT)。引脚依据 docs/03 板载已核。
  *
  * USART1 两条中断通道（RX 与心跳 TX）：
- *   1) RX 循环 DMA + IDLE：DMA 收到新字节后 IDLE 中断计算增量，通知 Uart 任务；RX 路径保留。
+ *   1) RX 循环 DMA + IDLE：DMA HT/TC 回调与 IDLE 按半圈/全圈/尾部增量分段记账，有新字节才
+ *      通知 Uart 任务（不再只靠 NDTR 位置差，整圈不丢）；RX 路径保留。
  *   2) 心跳 TX：Input 任务每 1000ms 把一行 fw_heartbeat 文本交给 BSP（静态 384 字节缓冲，非阻塞）；
  *      HAL_UART_Transmit_DMA 启动 DMA2 Stream7 传输后，DMA 传输完成中断只做“使能 USART TC 中断”，
  *      真正的完成/释放缓冲/通知任务发生在 USART1 TC 中断：USART1_IRQHandler -> HAL_UART_IRQHandler
@@ -46,6 +47,8 @@ void bsp_uart1_init(void);
 bsp_uart1_tx_result_t bsp_uart1_send_heartbeat(const uint8_t *data, uint32_t len);
 /* 仅 Uart 任务调用：把 ISR 只置标志的 RX 停收恢复（HAL_UART_Receive_DMA 重装）放到任务上下文。 */
 void bsp_uart1_service(void);
+/* 仅 Uart 任务调用：xTaskNotifyWait 返回 pdTRUE 后消费 RX/TX 唤醒时延事件（notify_value 为通知值）。 */
+void bsp_uart1_consume_wake_events(uint32_t notify_value);
 void bsp_uart1_tx_byte(uint8_t b);                /* 轮询发送（外部短接自环调试用）*/
 void bsp_keys_init(void);
 uint32_t bsp_keys_read_raw(void);

@@ -2,8 +2,8 @@
  * H1 第一阶段任务：USART1 唤醒/超时任务、四键扫描+蜂鸣器+任务心跳任务。
  *
  * Uart 任务：每轮先调用 bsp_uart1_service() 在任务上下文处理 RX 停收恢复；再限时(300ms)等待
- *             USART1(心跳 TC 完成 / RX IDLE)中断通知，统计唤醒次数与最大时延；无通知则计超时
- *             （保留超时对照）。
+ *             USART1(心跳 TC 完成 / RX DMA 半圈·全圈·IDLE)中断通知，唤醒后消费 RX/TX 分离的
+ *             DWT 周期时延事件并统计合并通知数；无通知则计超时（保留超时对照）。
  * Input 任务：每 10ms 采样四键消抖（稳定 20ms），按下计次并短鸣 30ms（beep_timer 分离
  *             active 与 deadline，截止值允许为 0 或回绕）；每 1000ms 在任务临界区一次拷贝
  *             21 个观测计数为快照，格式化为一行 fw_heartbeat 文本后交给 BSP 非阻塞发送。
@@ -55,14 +55,8 @@ static void uart_task(void *arg)
 
         if (xTaskNotifyWait(0U, 0xFFFFFFFFU, &ulValue, pdMS_TO_TICKS(300)) == pdTRUE)
         {
-            uint32_t now = (uint32_t)xTaskGetTickCount();
-            uint32_t lat = now - g_uart_isr_tick;
-
             g_uart_wake_count++;
-            if (lat > g_uart_wake_latency_max)
-            {
-                g_uart_wake_latency_max = lat;
-            }
+            bsp_uart1_consume_wake_events(ulValue);
         }
         else
         {
