@@ -58,6 +58,12 @@ void bsp_beep_set(int on);
 void clock_probe_init(void);
 uint32_t clock_probe_hal_cpt(uint32_t n_ticks);
 uint32_t clock_probe_kernel_cpt(uint32_t n_ticks);
+#ifdef M0_STAGE_PF9_PROBE
+/* 仅测试固件（编译定义 M0_STAGE_PF9_PROBE）：阶段1/2 在 PF9 输出翻转窗口，
+ * 由示波器/逻辑分析仪独立测量窗口周期；正常运行构建不编译、不链接这两个函数。 */
+void clock_probe_pf9_init(void);
+void clock_probe_pf9_window(uint32_t half_ticks, uint32_t edges);
+#endif
 void bsp_hal_timebase_reset_tick(void);
 
 void h1_start(void);

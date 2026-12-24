@@ -33,15 +33,27 @@ int main(void)
         vAssertCalled(__FILE__, __LINE__);
     }
 
+#ifdef M0_STAGE_PF9_PROBE
+    /* 仅测试固件：PF9 作为阶段1/2 独立可观测输出，须在测量前配置为输出（空闲高=灭）。 */
+    clock_probe_pf9_init();
+#endif
     /* T18 阶段1：HAL 初始化后（SystemInit 已配置 HSE/PLL，内核调度器未启动，仅 HAL 毫秒计数）。 */
     clock_probe_init();
     g_stage1_cpt = clock_probe_hal_cpt(50U);
+#ifdef M0_STAGE_PF9_PROBE
+    /* 阶段1 窗口：4 次 PF9 翻转，间隔 100 HAL tick（标称 100 ms），供外部仪器测周期。 */
+    clock_probe_pf9_window(100U, 4U);
+#endif
 
     /* 切换到 168MHz。 */
     SystemClock_Config();
 
     /* T18 阶段2：PLL 切换后。 */
     g_stage2_cpt = clock_probe_hal_cpt(50U);
+#ifdef M0_STAGE_PF9_PROBE
+    /* 阶段2 窗口：同样 4 次翻转、间隔 100 HAL tick；结束后保持高电平（灭）。 */
+    clock_probe_pf9_window(100U, 4U);
+#endif
 
     /* H1 板级外设。 */
     bsp_beep_init();

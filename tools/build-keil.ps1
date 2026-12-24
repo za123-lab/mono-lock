@@ -2,7 +2,9 @@ param(
     [switch]$Rebuild,
     [string]$Target = "Lock_F407ZE",
     [string]$Uv4Path = "",
-    [int]$TimeoutSeconds = 120
+    [int]$TimeoutSeconds = 120,
+    # 仅测试构建使用的附加宏（逗号分隔），如 M0_STAGE_PF9_PROBE；构建结束恢复 lock.uvprojx 原文。
+    [string]$ExtraDefines = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,12 +37,29 @@ Remove-Item $logFile -ErrorAction SilentlyContinue
 $mode = if ($Rebuild) { "-r" } else { "-b" }
 $arguments = "$mode `"$projectFile`" -t `"$Target`" -j0 -o `"$logFile`""
 
-$proc = Start-Process -FilePath $Uv4Path -ArgumentList $arguments -PassThru
-if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-    try { $proc.Kill() } catch {}
-    throw "UV4 timed out after $TimeoutSeconds seconds."
+$projectBackup = $null
+if ($ExtraDefines) {
+    $projectBackup = [System.IO.File]::ReadAllText($projectFile)
+    $defineTag = '<Define>STM32F40_41xxx,STM32F407xx,HSE_VALUE=8000000,USE_HAL_DRIVER</Define>'
+    if (-not $projectBackup.Contains($defineTag)) {
+        throw "Cannot inject -ExtraDefines: expected Define tag not found in $projectFile"
+    }
+    $patched = $projectBackup.Replace($defineTag, $defineTag.Replace('</Define>', ",$ExtraDefines</Define>"))
+    [System.IO.File]::WriteAllText($projectFile, $patched, (New-Object System.Text.UTF8Encoding($false)))
 }
-$exitCode = $proc.ExitCode
+
+try {
+    $proc = Start-Process -FilePath $Uv4Path -ArgumentList $arguments -PassThru
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        try { $proc.Kill() } catch {}
+        throw "UV4 timed out after $TimeoutSeconds seconds."
+    }
+    $exitCode = $proc.ExitCode
+} finally {
+    if ($null -ne $projectBackup) {
+        [System.IO.File]::WriteAllText($projectFile, $projectBackup, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
 
 if (Test-Path $logFile) {
     Get-Content -LiteralPath $logFile -Encoding UTF8 | ForEach-Object { Write-Host $_ }
