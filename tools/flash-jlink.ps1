@@ -63,6 +63,7 @@ Set-Content -LiteralPath $scriptFile -Value $script -Encoding ASCII
 
 $proc = Start-Process -FilePath $JLinkPath `
     -ArgumentList "-CommanderScript `"$scriptFile`"" `
+    -WorkingDirectory (Split-Path -Parent $JLinkPath) `
     -RedirectStandardOutput $stdoutFile `
     -RedirectStandardError $stderrFile `
     -PassThru -NoNewWindow

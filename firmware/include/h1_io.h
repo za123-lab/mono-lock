@@ -58,6 +58,7 @@ void bsp_beep_set(int on);
 void clock_probe_init(void);
 uint32_t clock_probe_hal_cpt(uint32_t n_ticks);
 uint32_t clock_probe_kernel_cpt(uint32_t n_ticks);
+void bsp_hal_timebase_reset_tick(void);
 
 void h1_start(void);
 

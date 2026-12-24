@@ -84,6 +84,24 @@ void HAL_SuspendTick(void)
     __HAL_TIM_DISABLE_IT(&htim6, TIM_IT_UPDATE);
 }
 
+/*
+ * 在启动调度器前把 HAL 毫秒计数原点清零，供阶段1/2 启动测量完成后与内核 tick 对齐。
+ * 调用时调度器尚未启动、无 HAL 延时在途；仅清除已置起的挂起更新标志并复位计数器。
+ */
+void bsp_hal_timebase_reset_tick(void)
+{
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    uwTick = 0U;
+    __HAL_TIM_CLEAR_FLAG(&htim6, TIM_FLAG_UPDATE);
+    htim6.Instance->CNT = 0U;
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+}
+
 void HAL_ResumeTick(void)
 {
     __HAL_TIM_ENABLE_IT(&htim6, TIM_IT_UPDATE);
