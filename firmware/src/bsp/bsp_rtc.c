@@ -112,7 +112,10 @@ int bsp_rtc_init(void)
     }
     __HAL_RCC_RTC_ENABLE();
 
-    /* 3) 初始化 RTC 外设（24h、1 Hz 预分频）。 */
+    /* 3) 填好句柄并读后备域标记：标记有效说明日历已由 LSE 驱动并在走。
+     *    HAL_RTC_Init 每次都会进入初始化模式并重写 PRER，使亚秒计数清零，
+     *    当前秒被拉长、单次复位最多损失约 1 s（20261224-11 实测复现）；
+     *    因此仅在标记无效（首次上电或后备域丢失）时才调用 HAL_RTC_Init。 */
     s_hrtc.Instance = RTC;
     s_hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
     s_hrtc.Init.AsynchPrediv = 127u;
@@ -120,25 +123,28 @@ int bsp_rtc_init(void)
     s_hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
     s_hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
     s_hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+    magic = HAL_RTCEx_BKUPRead(&s_hrtc, BSP_RTC_BKP_REG);
+    g_bsp_rtc_magic_before = magic;
+    if (magic == BSP_RTC_BKP_MAGIC)
+    {
+        s_hrtc.State = HAL_RTC_STATE_READY;
+        s_rtc_inited = 1;
+        return 0;
+    }
+
+    /* 4) 标记无效：初始化 RTC 外设（24h、1 Hz 预分频）并写测量基准（非可信时间）。 */
     if (HAL_RTC_Init(&s_hrtc) != HAL_OK)
     {
         g_bsp_rtc_err_count++;
         return BSP_RTC_ERR_HAL;
     }
-
-    /* 4) 后备域标记：无效则写测量基准（不代表可信时间），有效则保留现有日历。 */
-    magic = HAL_RTCEx_BKUPRead(&s_hrtc, BSP_RTC_BKP_REG);
-    g_bsp_rtc_magic_before = magic;
-    if (magic != BSP_RTC_BKP_MAGIC)
+    rc = bsp_rtc_set_unix_inner(BSP_RTC_BASELINE_UNIX);
+    if (rc != 0)
     {
-        rc = bsp_rtc_set_unix_inner(BSP_RTC_BASELINE_UNIX);
-        if (rc != 0)
-        {
-            return rc;
-        }
-        HAL_RTCEx_BKUPWrite(&s_hrtc, BSP_RTC_BKP_REG, BSP_RTC_BKP_MAGIC);
-        g_bsp_rtc_first_init = 1u;
+        return rc;
     }
+    HAL_RTCEx_BKUPWrite(&s_hrtc, BSP_RTC_BKP_REG, BSP_RTC_BKP_MAGIC);
+    g_bsp_rtc_first_init = 1u;
 
     s_rtc_inited = 1;
     return 0;
