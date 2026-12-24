@@ -2,7 +2,7 @@
 
 本目录是目标固件的 Keil MDK 工程，已由最小 LED 骨架升级为 **RT1 FreeRTOS 最小系统**：
 FreeRTOS-Kernel V11.3.3（RVDS/ARM_CM4F 端口）+ STM32CubeF4 HAL 1.8.1 驱动，SysTick 专供内核、
-TIM6 提供 HAL 独立 1ms 时基；运行 Lock / Health / 合成事件三个静态任务。板载双灯（PF9/PF10，实板红色）作模拟输出：LED0=锁定空闲常亮、LED1=模拟开锁输出（合成请求触发，保持 5s 后自动撤销，期内重复请求不续期）。HSE 8MHz 经 PLL 配置为 168MHz。
+TIM6 提供 HAL 独立 1ms 时基；运行 Lock、Health、Event、Uart、Input 五个静态应用任务。板载双灯（PF9/PF10，实板红色）作模拟输出：LED0=锁定空闲常亮、LED1=模拟开锁输出（合成请求触发，保持 5s 后自动撤销，期内重复请求不续期）。HSE 8MHz 经 PLL 配置为 168MHz。
 
 > 仍是 v6 应用前的调度骨架：**尚无锁控业务、存储与联网**，输出仅为板载指示灯/模拟输出，
 > 不得据此宣称门禁功能。业务与联网按 [docs/10](../../docs/10-现代化改造任务书.md)、
@@ -91,13 +91,13 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 
 - LED0：D1，PF9，VDD3V3 → 330R → LED → PF9，低电平点亮，实板为红色。
 - LED1：D2，PF10，VDD3V3 → 330R → LED → PF10，低电平点亮，实板同为红色。
-- BEEP：PF8，经 S8050 NPN 三极管驱动，高电平有效（尚未实测）。
+- BEEP：PF8，经 S8050 NPN 三极管驱动，高电平有效（历史按键联动记录见 03 §5）。
 - KEY0~3：PA0 / PE2 / PE3 / PE4，低有效。
 
 ## 5. 后续迁移注意
 
 - ARMCC 5 采用 `portable/RVDS/ARM_CM4F`，接入与替换 SysTick 轮询的步骤见 [docs/14](../../docs/14-FreeRTOS接入规范.md)。
-- 当前 `firmware/platformio.ini` 仅保留历史骨架和 `native` 主机测试配置，不再作为目标固件构建入口。
+- 当前 `firmware/platformio.ini` 仅保留历史配置，主机测试用 WSL Ubuntu 的 `tools/run-native-tests.sh`，不再作为目标固件构建入口。
 - 已接入 HAL 驱动与 FreeRTOS 最小系统；**锁控业务、存储与联网仍未接入**，不得据此宣称 v6 固件功能或实板业务验收完成。
 
 ## 6. FreeRTOS + HAL 最小系统（RT1）
@@ -117,7 +117,7 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 - `firmware/include/FreeRTOSConfig.h`：照 docs/14 §2.1；1000Hz、全部静态分配、栈溢出检查、SysTick/PendSV/SVC 映射到端口。
 - `firmware/include/stm32f4xx_hal_conf.h`：仅开 `HAL/RCC/CORTEX/GPIO/TIM/PWR/DMA/FLASH/UART` 模块（与所编 .c 一致）。
 - `firmware/src/bsp/bsp_hal_timebase.c`：覆写 `HAL_InitTick/SuspendTick/ResumeTick`，`TIM6_DAC_IRQHandler`→`HAL_IncTick`（只对 TIM6）。
-- `firmware/src/rtos/rtos_start.c`：静态创建 Lock/Health/Event 三任务与事件队列；`rtos_hooks.c`：栈溢出/断言故障停机。
+- `firmware/src/rtos/rtos_start.c`：创建 Lock/Health/Event 和事件队列，再经 h1_start() 创建 Uart/Input；`rtos_hooks.c`：栈溢出/断言故障停机。
 - `firmware/src/main.c`：`HAL_Init()` →（用 HAL）`SystemClock_Config()` HSE8→PLL168MHz → LED → 启动调度器。**SysTick 不在 HAL 初始化**，留给内核。
 
 ### 资源与实测（2026-12-23）
