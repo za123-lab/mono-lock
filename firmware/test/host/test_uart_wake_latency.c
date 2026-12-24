@@ -157,7 +157,9 @@ static void test_last_samples_ring(void)
         CHECK(uart_wake_latency_record(&st, 100U + i, i, UART_WAKE_SOURCE_TX) == 1);
         CHECK(uart_wake_latency_consume(&st, 300U + 2U * i, i + 1U, &rx, &tx) == 1U);
     }
-    CHECK(st.last_tx_pos == 1U);
+    /* pos 为 uint8_t 写计数，访问数组时才取模。 */
+    CHECK(st.last_tx_pos == UART_WAKE_LATENCY_SAMPLES + 1U);
+    CHECK(st.last_tx_pos % UART_WAKE_LATENCY_SAMPLES == 1U);
     CHECK(st.last_tx_cycles[0] == 208U);   /* 第 9 个事件覆盖槽 0 */
     CHECK(st.last_tx_cycles[1] == 201U);
     CHECK(st.last_tx_cycles[UART_WAKE_LATENCY_SAMPLES - 1U] == 207U);
