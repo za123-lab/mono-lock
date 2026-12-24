@@ -42,6 +42,19 @@ void h1_start(void)
     }
 }
 
+/*
+ * M1 自检构建（-ExtraDefines M1_SELFTEST）专用包含与缓冲放在 h1_start 之后，
+ * 不改变其行号：默认构建的 __LINE__ 断言常量与 M0 基线 HEX 保持一致。
+ */
+#ifdef M1_SELFTEST
+#include "stm32f4xx_hal.h"
+#include "m1_selftest.h"
+#include "m1_report.h"
+
+/* M1 自检报告行缓冲（仅自检构建；同样由 BSP 拷入静态 DMA 缓冲）。 */
+static char s_m1_line[M1_REPORT_LINE_MAX];
+#endif
+
 static void uart_task(void *arg)
 {
     uint32_t ulValue;
@@ -124,6 +137,36 @@ static void input_task(void *arg)
             bsp_beep_set(0);
             beep_timer_clear(&beep);
         }
+
+#ifdef M1_SELFTEST
+        /*
+         * M1 自检构建（-ExtraDefines M1_SELFTEST）：
+         *   loopn==50（启动约 0.5 s）执行一次性探测：24C02 0x50 / W25Q128 JEDEC / LSE-RTC；
+         *   此后每 5 s（loopn = 250, 750, ...）刷新 RTC 并输出一行 "M1 ..." 诊断文本。
+         *   心跳在 loopn%100==0 已发送，两条文本间隔 500 ms，不会互相覆盖发送缓冲。
+         *   LSE 起振失败时 bsp_rtc_init 最长阻塞约 5 s（仅诊断构建），返回后重置周期基准
+         *   避免 vTaskDelayUntil 补跑欠下的周期。
+         */
+        if (loopn == 50U)
+        {
+            m1_selftest_run();
+            last = xTaskGetTickCount();
+        }
+        if ((loopn >= 250U) && ((loopn % 500U) == 250U))
+        {
+            m1_report_t rpt;
+            size_t m1len;
+
+            m1_selftest_sample();
+            g_m1_report_count++;
+            m1_selftest_fill(&rpt, (uint32_t)HAL_GetTick());
+            m1len = m1_report_format(s_m1_line, sizeof(s_m1_line), &rpt);
+            if ((m1len > 0U) && (m1len < sizeof(s_m1_line)))
+            {
+                (void)bsp_uart1_send_heartbeat((const uint8_t *)s_m1_line, (uint32_t)m1len);
+            }
+        }
+#endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */
         if ((loopn % 100U) == 0U)

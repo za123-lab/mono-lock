@@ -12,12 +12,18 @@ mkdir -p "${BUILD_DIR}"
 CC="${CC:-gcc}"
 CFLAGS=(-std=c11 -Wall -Wextra -Werror -I"${ROOT}/firmware/include")
 
+# Windows/MSYS 下 MinGW gcc 生成带 .exe 后缀的可执行文件；WSL/Ubuntu 下为空。
+EXE_SUFFIX=""
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win32*) EXE_SUFFIX=".exe" ;;
+esac
+
 echo "[native] compiler: $(${CC} --version | head -1)"
 
 run_case() {
     local name="$1"; shift
-    "${CC}" "${CFLAGS[@]}" "$@" -o "${BUILD_DIR}/${name}"
-    "${BUILD_DIR}/${name}"
+    "${CC}" "${CFLAGS[@]}" "$@" -o "${BUILD_DIR}/${name}${EXE_SUFFIX}"
+    "${BUILD_DIR}/${name}${EXE_SUFFIX}"
 }
 
 # lock_deadline：截止判断/回绕/毫秒->tick
@@ -48,5 +54,22 @@ run_case test_uart_rx_account \
 run_case test_uart_wake_latency \
     "${ROOT}/firmware/src/app/uart_wake_latency.c" \
     "${ROOT}/firmware/test/host/test_uart_wake_latency.c"
+
+# M1 板载存储与时钟纯 C 模块：AT24C02 / W25Q128 驱动核与 UTC 日历换算
+run_case test_rtc_time \
+    "${ROOT}/firmware/src/app/rtc_time.c" \
+    "${ROOT}/firmware/test/host/test_rtc_time.c"
+
+run_case test_at24c02 \
+    "${ROOT}/firmware/src/drivers/at24c02.c" \
+    "${ROOT}/firmware/test/host/test_at24c02.c"
+
+run_case test_w25q128 \
+    "${ROOT}/firmware/src/drivers/w25q128.c" \
+    "${ROOT}/firmware/test/host/test_w25q128.c"
+
+run_case test_m1_report \
+    "${ROOT}/firmware/src/app/m1_report.c" \
+    "${ROOT}/firmware/test/host/test_m1_report.c"
 
 echo "[native] all host tests passed"

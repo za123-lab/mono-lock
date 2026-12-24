@@ -418,6 +418,14 @@
             <File><FileName>bsp_beep.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_beep.c</FilePath></File>
             <File><FileName>bsp_clock_probe.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_clock_probe.c</FilePath></File>
             <File><FileName>h1_tasks.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\h1_tasks.c</FilePath></File>
+            <File><FileName>bsp_i2c1.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_i2c1.c</FilePath></File>
+            <File><FileName>at24c02.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\at24c02.c</FilePath></File>
+            <File><FileName>bsp_spi1.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_spi1.c</FilePath></File>
+            <File><FileName>w25q128.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\w25q128.c</FilePath></File>
+            <File><FileName>bsp_rtc.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_rtc.c</FilePath></File>
+            <File><FileName>rtc_time.c</FileName><FileType>1</FileType><FilePath>..\src\app\rtc_time.c</FilePath></File>
+            <File><FileName>m1_report.c</FileName><FileType>1</FileType><FilePath>..\src\app\m1_report.c</FilePath></File>
+            <File><FileName>m1_selftest.c</FileName><FileType>1</FileType><FilePath>..\src\app\m1_selftest.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>
