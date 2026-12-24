@@ -86,4 +86,9 @@ run_case test_key_input \
     "${ROOT}/firmware/src/app/key_input.c" \
     "${ROOT}/firmware/test/host/test_key_input.c"
 
+# M2 键盘验证报告行 "K ..." 格式化
+run_case test_keypad_report \
+    "${ROOT}/firmware/src/app/keypad_report.c" \
+    "${ROOT}/firmware/test/host/test_keypad_report.c"
+
 echo "[native] all host tests passed"
