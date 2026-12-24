@@ -88,6 +88,11 @@ volatile uint32_t g_uart_wake_event_tx_count;
 volatile uint32_t g_uart_wake_latency_max_rx;
 volatile uint32_t g_uart_wake_latency_max_tx;
 volatile uint32_t g_uart_wake_latency_max_ticks;
+/* 逐次时延样本（最近 8 次已消费事件，环写；索引 pos = 下一个写入位置）。 */
+volatile uint32_t g_uart_wake_lat_rx_last[UART_WAKE_LATENCY_SAMPLES];
+volatile uint32_t g_uart_wake_lat_tx_last[UART_WAKE_LATENCY_SAMPLES];
+volatile uint32_t g_uart_wake_lat_rx_pos;
+volatile uint32_t g_uart_wake_lat_tx_pos;
 
 extern TaskHandle_t g_uart_task_handle;
 extern void vAssertCalled(const char *pcFile, unsigned long ulLine);
@@ -396,6 +401,16 @@ void bsp_uart1_consume_wake_events(uint32_t notify_value)
     g_uart_wake_latency_max_rx = s_wake_latency.max_rx_cycles;
     g_uart_wake_latency_max_tx = s_wake_latency.max_tx_cycles;
     g_uart_wake_latency_max_ticks = s_wake_latency.max_ticks;
+    {
+        uint32_t i;
+        for (i = 0U; i < UART_WAKE_LATENCY_SAMPLES; i++)
+        {
+            g_uart_wake_lat_rx_last[i] = s_wake_latency.last_rx_cycles[i];
+            g_uart_wake_lat_tx_last[i] = s_wake_latency.last_tx_cycles[i];
+        }
+        g_uart_wake_lat_rx_pos = (uint32_t)s_wake_latency.last_rx_pos;
+        g_uart_wake_lat_tx_pos = (uint32_t)s_wake_latency.last_tx_pos;
+    }
     g_uart_notify_dropped_count = s_wake_latency.dropped;
     if (notify_value > 1U)
     {

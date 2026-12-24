@@ -15,6 +15,8 @@
 #define UART_WAKE_SOURCE_RX 0U
 #define UART_WAKE_SOURCE_TX 1U
 #define UART_WAKE_EVENT_CAP 16U
+/* 最近若干次已消费事件的分来源时延样本（环形，单位 DWT 周期），用于逐次配对取证。 */
+#define UART_WAKE_LATENCY_SAMPLES 8U
 
 typedef struct
 {
@@ -39,6 +41,10 @@ typedef struct
     uint32_t max_ticks;
     uint32_t max_rx_ticks;
     uint32_t max_tx_ticks;
+    uint32_t last_rx_cycles[UART_WAKE_LATENCY_SAMPLES];
+    uint32_t last_tx_cycles[UART_WAKE_LATENCY_SAMPLES];
+    uint8_t last_rx_pos;
+    uint8_t last_tx_pos;
 } uart_wake_latency_t;
 
 void uart_wake_latency_init(uart_wake_latency_t *st);

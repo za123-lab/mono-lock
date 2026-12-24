@@ -21,6 +21,11 @@ void uart_wake_latency_init(uart_wake_latency_t *st)
         st->events[i].tick = 0U;
         st->events[i].source = 0U;
     }
+    for (i = 0U; i < UART_WAKE_LATENCY_SAMPLES; i++)
+    {
+        st->last_rx_cycles[i] = 0U;
+        st->last_tx_cycles[i] = 0U;
+    }
     st->head = 0U;
     st->count = 0U;
     st->recorded = 0U;
@@ -34,6 +39,8 @@ void uart_wake_latency_init(uart_wake_latency_t *st)
     st->max_ticks = 0U;
     st->max_rx_ticks = 0U;
     st->max_tx_ticks = 0U;
+    st->last_rx_pos = 0U;
+    st->last_tx_pos = 0U;
 }
 
 int uart_wake_latency_record(uart_wake_latency_t *st,
@@ -114,6 +121,8 @@ uint32_t uart_wake_latency_consume(uart_wake_latency_t *st,
         if (ev.source == UART_WAKE_SOURCE_RX)
         {
             rx++;
+            st->last_rx_cycles[st->last_rx_pos % UART_WAKE_LATENCY_SAMPLES] = lat_cycle;
+            st->last_rx_pos = (uint8_t)(st->last_rx_pos + 1U);
             if (lat_cycle > st->max_rx_cycles)
             {
                 st->max_rx_cycles = lat_cycle;
@@ -126,6 +135,8 @@ uint32_t uart_wake_latency_consume(uart_wake_latency_t *st,
         else
         {
             tx++;
+            st->last_tx_cycles[st->last_tx_pos % UART_WAKE_LATENCY_SAMPLES] = lat_cycle;
+            st->last_tx_pos = (uint8_t)(st->last_tx_pos + 1U);
             if (lat_cycle > st->max_tx_cycles)
             {
                 st->max_tx_cycles = lat_cycle;

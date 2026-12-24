@@ -54,6 +54,11 @@ static void test_basic_and_source(void)
     CHECK(st.max_tx_ticks == 2U);
     CHECK(st.rx_events == 1U);
     CHECK(st.tx_events == 1U);
+    /* 逐次样本：本次 RX=160、TX=60 周期分别落入各自环形槽。 */
+    CHECK(st.last_rx_cycles[0] == 160U);
+    CHECK(st.last_tx_cycles[0] == 60U);
+    CHECK(st.last_rx_pos == 1U);
+    CHECK(st.last_tx_pos == 1U);
 
     /* 再消费空队列不改最大值。 */
     CHECK(uart_wake_latency_consume(&st, 1000U, 100U, &rx, &tx) == 0U);
@@ -66,6 +71,8 @@ static void test_basic_and_source(void)
     CHECK(uart_wake_latency_consume(&st, 310U, 31U, NULL, NULL) == 1U);
     CHECK(st.max_cycles == 160U);
     CHECK(st.max_ticks == 12U);
+    CHECK(st.last_rx_cycles[1] == 10U);
+    CHECK(st.last_rx_pos == 2U);
 }
 
 static void test_wrap(void)
@@ -136,11 +143,35 @@ static void test_capacity_and_invalid(void)
     uart_wake_latency_init(NULL);
 }
 
+/* 逐次样本环形覆盖：第 9 个样本应覆盖槽 0，且不改变最大值统计。 */
+static void test_last_samples_ring(void)
+{
+    uart_wake_latency_t st;
+    uint32_t i;
+    uint32_t rx;
+    uint32_t tx;
+
+    uart_wake_latency_init(&st);
+    for (i = 0U; i < (UART_WAKE_LATENCY_SAMPLES + 1U); i++)
+    {
+        CHECK(uart_wake_latency_record(&st, 100U + i, i, UART_WAKE_SOURCE_TX) == 1);
+        CHECK(uart_wake_latency_consume(&st, 300U + 2U * i, i + 1U, &rx, &tx) == 1U);
+    }
+    CHECK(st.last_tx_pos == 1U);
+    CHECK(st.last_tx_cycles[0] == 208U);   /* 第 9 个事件覆盖槽 0 */
+    CHECK(st.last_tx_cycles[1] == 201U);
+    CHECK(st.last_tx_cycles[UART_WAKE_LATENCY_SAMPLES - 1U] == 207U);
+    CHECK(st.max_tx_cycles == 208U);
+    CHECK(st.tx_events == (UART_WAKE_LATENCY_SAMPLES + 1U));
+    CHECK(st.last_rx_pos == 0U);
+}
+
 int main(void)
 {
     test_basic_and_source();
     test_wrap();
     test_capacity_and_invalid();
+    test_last_samples_ring();
 
     printf("test_uart_wake_latency: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
