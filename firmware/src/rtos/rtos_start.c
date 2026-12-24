@@ -101,6 +101,12 @@ void rtos_app_start( void )
     /* 创建 H1 任务（Uart/Input），须在启动调度器前。 */
     h1_start();
 
+    /*
+     * 阶段1/2 已在调度前完成；进入调度器前将 HAL tick 原点与内核 tick 零点对齐，
+     * 避免启动前校准耗时让调度后两计数始终带固定绝对偏移。
+     */
+    bsp_hal_timebase_reset_tick();
+
     vTaskStartScheduler();
 
     vAssertCalled( __FILE__, __LINE__ );

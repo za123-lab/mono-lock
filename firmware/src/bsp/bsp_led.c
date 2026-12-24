@@ -37,6 +37,14 @@ void board_led_set(int led_index, int on)
     uint16_t pin;
     GPIO_PinState st;
 
+#ifdef M0_STAGE_PF9_PROBE
+    /* 仅测试固件：PF9 只作阶段1/2 探针输出，调度后锁定指示不再驱动它，避免污染波形。 */
+    if (led_index == 0)
+    {
+        return;
+    }
+#endif
+
     if (led_index == 0)
     {
         pin = (uint16_t)(1U << PIN_LED0_PIN);

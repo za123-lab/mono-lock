@@ -128,3 +128,5 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 - USART1(PA9/PA10)+DMA：RX 循环 DMA+IDLE；**FromISR 唤醒经 TX-DMA 完成中断**验证（`g_uart_isr=g_uart_wake` 递增、`timeout`≈3/s、`latency_max=0`）；RX 外部回环(3-4 短接)已验证：`g_uart_bytes` 增长、`NDTR` 递减。
 - 四键(PA0/PE2/PE3/PE4) `g_key_press=[1,1,1,1]`、蜂鸣 `g_beep_on_count=4`；模拟输出 5s 撤销/重复不续期正常。
 - 探针：`pwsh -NoProfile -File tools/probe-rtos.ps1`（读双时基/时钟源/健康量）。主机纯 C 用例：`bash tools/run-native-tests.sh`（WSL gcc）。
+
+> 2026-12-24 收口：以上为 2026-12-23 旧镜像记录。M0 关闭镜像为 20261224-06（`lock.hex` SHA-256 `40a3aca2…04792970`，Code=57208，0 Error/0 Warning）；T18 已按用户调整范围关闭（四项依赖示波器/逻辑分析仪的波形与独立计时记「取消（无仪器）」不记通过，`stale/invalid` 仅主机单测），M0 复判完成并打注释标签 `v0.1.1`、合入 `main`。详见 [docs/05](../../docs/05-调试记录.md) 与 [docs/16](../../docs/16-阶段验收报告.md)。

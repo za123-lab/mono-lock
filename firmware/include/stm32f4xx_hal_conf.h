@@ -34,8 +34,10 @@
   * @brief This is the list of modules to be used in the HAL driver 
   */
 #define HAL_MODULE_ENABLED  
-/* RT1 最小系统：仅启用 HAL_Init + TIM6 毫秒时基 + GPIO(LED 回归)所需模块。
- * 随外设接入逐步增加（USART/SPI/I2C/RTC/IWDG 等），须与已编译的 HAL 源保持一致。 */
+/* RT1 最小系统 + M1：HAL_Init + TIM6 毫秒时基 + GPIO + USART1 + I2C1/SPI1/RTC。
+ * 启用项须与 firmware/third_party 下已编译的 HAL 源保持一致。
+ * 20261223-02：I2C/SPI/RTC 源取自本仓库锁定的 CubeF4 v1.27.1（FW.F4.1.27.1），
+ * 不再用裸寄存器替代 HAL 外设驱动（见 third_party/README.md）。 */
 #define HAL_DMA_MODULE_ENABLED
 #define HAL_FLASH_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
@@ -43,6 +45,9 @@
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_TIM_MODULE_ENABLED
 #define HAL_UART_MODULE_ENABLED
+#define HAL_I2C_MODULE_ENABLED
+#define HAL_SPI_MODULE_ENABLED
+#define HAL_RTC_MODULE_ENABLED
 #define HAL_CORTEX_MODULE_ENABLED
 
 /* ########################## HSE/HSI Values adaptation ##################### */

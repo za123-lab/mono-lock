@@ -30,4 +30,23 @@ run_case test_lock_wait \
     "${ROOT}/firmware/src/app/lock_wait.c" \
     "${ROOT}/firmware/test/host/test_lock_wait.c"
 
+# beep_timer：截止值为零/回绕/普通到期/重设/清除（含旧哨兵逻辑的对照）
+run_case test_beep_timer \
+    "${ROOT}/firmware/src/app/beep_timer.c" \
+    "${ROOT}/firmware/src/app/lock_deadline.c" \
+    "${ROOT}/firmware/test/host/test_beep_timer.c"
+
+# fw_heartbeat：21 字段文本心跳的格式/截断/空指针/最坏长度
+run_case test_fw_heartbeat \
+    "${ROOT}/firmware/src/app/fw_heartbeat.c" \
+    "${ROOT}/firmware/test/host/test_fw_heartbeat.c"
+
+run_case test_uart_rx_account \
+    "${ROOT}/firmware/src/app/uart_rx_account.c" \
+    "${ROOT}/firmware/test/host/test_uart_rx_account.c"
+
+run_case test_uart_wake_latency \
+    "${ROOT}/firmware/src/app/uart_wake_latency.c" \
+    "${ROOT}/firmware/test/host/test_uart_wake_latency.c"
+
 echo "[native] all host tests passed"
