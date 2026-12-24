@@ -130,3 +130,38 @@ J-Link Commander V4.96d 不擅长处理非 ASCII 路径，脚本会先把 hex �
 - 探针：`pwsh -NoProfile -File tools/probe-rtos.ps1`（读双时基/时钟源/健康量）。主机纯 C 用例：`bash tools/run-native-tests.sh`（WSL gcc）。
 
 > 2026-12-24 收口：以上为 2026-12-23 旧镜像记录。M0 关闭镜像为 20261224-06（`lock.hex` SHA-256 `40a3aca2…04792970`，Code=57208，0 Error/0 Warning）；T18 已按用户调整范围关闭（四项依赖示波器/逻辑分析仪的波形与独立计时记「取消（无仪器）」不记通过，`stale/invalid` 仅主机单测），M0 复判完成并打注释标签 `v0.1.1`、合入 `main`。详见 [docs/05](../../docs/05-调试记录.md) 与 [docs/16](../../docs/16-阶段验收报告.md)。
+
+## 7. M1 板载存储与 RTC（20261224-10 纳入，板测待验）
+
+Keil 工程已追加 8 个源文件。**默认构建不执行任何 M1 探测**，产物 HEX 与 v0.1.1 基线逐字节一致（`40a3aca2…04792970`）：
+
+- I²C1 / 24C02：`bsp_i2c1.c` + `drivers/at24c02.c`（PB8/PB9，100 kHz，仅 7 位地址 0x50；不扫描、不访问 MPU6050 0x68 / WM8978 0x1A）。写路径每页 5 ms：调度器运行时 `vTaskDelay`，仅探测路径不经过延时。
+- SPI1 / W25Q128：`bsp_spi1.c` + `drivers/w25q128.c`（PB3/PB4/PB5 AF5、CS=PB14，模式 0、2.625 MHz；只选中 Flash，不碰 RC522 片选 PG6/PG7）。
+- RTC：`bsp_rtc.c` + `app/rtc_time.c`（LSE 32.768 kHz → RTC 1 Hz，`RTC_BKP_DR0=0x32F2` 标记后备域；首次标记无效写基准 2026-01-01T00:00:00Z，仅作测量基准，不是可信时间）。
+- 自检：`app/m1_selftest.c` + `app/m1_report.c`（仅 `M1_SELFTEST` 构建在 Input 任务执行，默认构建为空的调用路径）。
+
+自检构建（只读探测，不擦写 EEPROM/Flash）：
+
+```powershell
+pwsh -NoProfile -File tools/build-keil.ps1 -Rebuild -ExtraDefines M1_SELFTEST
+pwsh -NoProfile -File tools/flash-jlink.ps1 -NoBuild   # 或 Keil Download
+```
+
+- `M1_SELFTEST` 构建：0 Error/0 Warning，Code=96644 RO=608 RW=436 ZI=13852，`lock.hex` SHA-256 `bdf79fc9…8a12`；构建后 `lock.uvprojx` 的 `<Define>` 自动恢复。
+- **前提：U13/RC522 已空座或隔离**（SPI1 与 Flash 共用总线，未隔离时只烧默认诊断镜像）。
+- 串口 USART1 115200 8N1：启动约 0.5 s 执行一次自检，此后每 5 s 一行（与 `HB ` 心跳错开 500 ms）：
+
+```text
+M1 eep=<i32> jedec=<6hex> jrc=<i32> lse=<i32> first=<u32> rtc=<i32> sec=<u32> tick=<u32> n=<u32>
+```
+
+| 字段 | 判读 |
+|---|---|
+| `eep` | `0`=0x50 应答；`-2` NACK，`-3` 超时，`-4` 其他总线错误 |
+| `jedec` / `jrc` | `jedec=EF4018` 且 `jrc=0` 为 W25Q128 识别通过；`jrc=-8` 为 ID 不符（`jedec` 仍显示实际值），`-6` 短包，`-7` 总线错误 |
+| `lse` | `0`=LSE 起振且 RTC 初始化成功；`-3` LSE 超时，`-4` 时钟源，`-5` HAL |
+| `first` | `1`=后备域首次初始化并写入基准 `sec=1767225600`；复位后应为 `0` 且 `sec` 延续 |
+| `rtc` / `sec` | `rtc=0` 时 `sec` 为当前 UTC 秒；负值为读失败 |
+| `tick` / `n` | HAL 毫秒 tick / 报告序号；J-Link 也可直接读 `g_m1_*` |
+
+自检基线口径与未完成板测项见 [docs/05](../../docs/05-调试记录.md) 的 20261224-10 与 [docs/17](../../docs/17-下一步开发计划.md)。
