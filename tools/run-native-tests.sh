@@ -77,4 +77,13 @@ run_case test_m1_wtest \
     "${ROOT}/firmware/src/app/m1_selftest.c" \
     "${ROOT}/firmware/test/host/test_m1_wtest.c"
 
+# M2 外设开发（一）：矩阵键盘物理层（消抖/鬼键锁出）与按键输入状态机（PIN/退格/取消/超时）
+run_case test_keypad_matrix \
+    "${ROOT}/firmware/src/app/keypad_matrix.c" \
+    "${ROOT}/firmware/test/host/test_keypad_matrix.c"
+
+run_case test_key_input \
+    "${ROOT}/firmware/src/app/key_input.c" \
+    "${ROOT}/firmware/test/host/test_key_input.c"
+
 echo "[native] all host tests passed"

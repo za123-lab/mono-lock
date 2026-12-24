@@ -410,6 +410,8 @@
             <File><FileName>lock_deadline.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_deadline.c</FilePath></File>
             <File><FileName>lock_wait.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_wait.c</FilePath></File>
             <File><FileName>beep_timer.c</FileName><FileType>1</FileType><FilePath>..\src\app\beep_timer.c</FilePath></File>
+            <File><FileName>keypad_matrix.c</FileName><FileType>1</FileType><FilePath>..\src\app\keypad_matrix.c</FilePath></File>
+            <File><FileName>key_input.c</FileName><FileType>1</FileType><FilePath>..\src\app\key_input.c</FilePath></File>
             <File><FileName>fw_heartbeat.c</FileName><FileType>1</FileType><FilePath>..\src\app\fw_heartbeat.c</FilePath></File>
             <File><FileName>uart_rx_account.c</FileName><FileType>1</FileType><FilePath>..\src\app\uart_rx_account.c</FilePath></File>
             <File><FileName>uart_wake_latency.c</FileName><FileType>1</FileType><FilePath>..\src\app\uart_wake_latency.c</FilePath></File>
