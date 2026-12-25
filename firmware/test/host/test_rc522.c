@@ -53,6 +53,7 @@ typedef struct
     uint8_t uid[4];
     int no_card;      /* 1=无卡（寻卡超时） */
     int bad_bcc;      /* 1=BCC 变异 */
+    int short_frame;
     int collision;    /* 1=防冲突报位冲突 */
 } fake_t;
 
@@ -94,7 +95,7 @@ static void fake_transceive_exec(fake_t *f)
             f->fifo_out[i] = f->uid[i];
         }
         f->fifo_out[4] = bcc;
-        f->fifo_out_len = 5;
+        f->fifo_out_len = f->short_frame ? 4 : 5;
         f->comirq = 0x20u;
         f->error = (f->collision != 0) ? 0x08u : 0x00u;
         return;
@@ -236,7 +237,7 @@ static int fake_transfer(void *ctx, const uint8_t *tx, uint8_t *rx, uint16_t len
         return -1; /* 本驱动只用 2 字节寄存器事务 */
     }
     addrbyte = tx[0];
-    reg = (uint8_t)((addrbyte >> 1) & 0x7Fu);
+    reg = (uint8_t)((addrbyte & 0x7Eu) >> 1); /* bit7 为读标志 */
     rx[0] = 0u;
     if ((addrbyte & 0x80u) != 0u)
     {
@@ -275,7 +276,7 @@ static void test_reg_addr(void)
     fake_reset(&f);
     bus = make_bus(&f, 1);
 
-    /* 写 VersionReg 后读回：验证地址编码 ((reg<<1)&0x7E)|read<<7。 */
+    /* 写普通寄存器后读回：验证地址编码 ((reg<<1)&0x7E)|read<<7。 */
     CHECK(rc522_write_reg(&bus, &f, 0x12u, 0xA5u) == RC522_OK);
     CHECK(f.regs[0x12] == 0xA5u);
     CHECK(rc522_read_reg(&bus, &f, 0x12u, &v) == RC522_OK);
@@ -379,6 +380,10 @@ static void test_read_uid_errors(void)
     f.collision = 1;
     CHECK(rc522_read_uid(&bus, &f, uid, &len) == RC522_ERR_COLLISION);
 
+    fake_reset(&f);
+    f.short_frame = 1;
+    CHECK(rc522_read_uid(&bus, &f, uid, &len) == RC522_ERR_TIMEOUT);
+
     /* 参数边界。 */
     CHECK(rc522_read_uid(&bus, &f, NULL, &len) == RC522_ERR_ARG);
     CHECK(rc522_read_uid(&bus, &f, uid, NULL) == RC522_ERR_ARG);
@@ -393,6 +398,31 @@ static void test_read_uid_errors(void)
     CHECK(f.cs_active == 0);
 }
 
+/* 在正常读卡路径的每一次 SPI 事务分别注入一次故障。 */
+static void test_uid_transfer_faults(void)
+{
+    fake_t f;
+    rc522_bus_t bus = make_bus(&f, 1);
+    uint8_t uid[RC522_UID_MAX];
+    uint8_t len = 0u;
+    int calls;
+    int i;
+
+    fake_reset(&f);
+    CHECK(rc522_read_uid(&bus, &f, uid, &len) == RC522_OK);
+    calls = f.transfer_calls;
+    for (i = 1; i <= calls; i++)
+    {
+        fake_reset(&f);
+        f.xfer_err_on_call = i;
+        f.xfer_err_rc = -9;
+        len = 0u;
+        CHECK(rc522_read_uid(&bus, &f, uid, &len) == RC522_ERR_BUS);
+        CHECK(len == 0u);
+        CHECK(f.cs_active == 0 && f.cs_violation == 0);
+    }
+}
+
 int main(void)
 {
     test_reg_addr();
@@ -400,6 +430,7 @@ int main(void)
     test_init();
     test_read_uid_ok();
     test_read_uid_errors();
+    test_uid_transfer_faults();
 
     printf("test_rc522: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

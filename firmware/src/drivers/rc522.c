@@ -308,7 +308,11 @@ static int rc522_pcd_com(const rc522_bus_t *bus, void *ctx,
             break;
         }
     }
-    (void)rc522_clear_bit(bus, ctx, RC522_REG_BITFRAMING, 0x80u);
+    if (rc522_clear_bit(bus, ctx, RC522_REG_BITFRAMING, 0x80u) != RC522_OK)
+    {
+        (void)rc522_write_reg(bus, ctx, RC522_REG_COMMAND, RC522_CMD_IDLE);
+        return RC522_ERR_BUS;
+    }
 
     if (polls == 0u)
     {
@@ -333,8 +337,12 @@ static int rc522_pcd_com(const rc522_bus_t *bus, void *ctx,
         {
             uint8_t level = 0u;
             uint8_t ctrl = 0u;
-            (void)rc522_read_reg(bus, ctx, RC522_REG_FIFOLEVEL, &level);
-            (void)rc522_read_reg(bus, ctx, RC522_REG_CONTROL, &ctrl);
+            if ((rc522_read_reg(bus, ctx, RC522_REG_FIFOLEVEL, &level) != RC522_OK) ||
+                (rc522_read_reg(bus, ctx, RC522_REG_CONTROL, &ctrl) != RC522_OK))
+            {
+                (void)rc522_write_reg(bus, ctx, RC522_REG_COMMAND, RC522_CMD_IDLE);
+                return RC522_ERR_BUS;
+            }
             {
                 uint8_t lastbits = (uint8_t)(ctrl & 0x07u);
                 *out_bits = (lastbits != 0u) ? (uint16_t)(((uint16_t)level - 1u) * 8u + lastbits)
@@ -358,9 +366,12 @@ static int rc522_pcd_com(const rc522_bus_t *bus, void *ctx,
                 }
             }
         }
-        (void)rc522_set_bit(bus, ctx, RC522_REG_CONTROL, 0x80u);
-        (void)rc522_write_reg(bus, ctx, RC522_REG_COMMAND, RC522_CMD_IDLE);
-        return RC522_OK;
+        rc = rc522_set_bit(bus, ctx, RC522_REG_CONTROL, 0x80u);
+        if (rc522_write_reg(bus, ctx, RC522_REG_COMMAND, RC522_CMD_IDLE) != RC522_OK)
+        {
+            return RC522_ERR_BUS;
+        }
+        return rc;
     }
 
     (void)rc522_set_bit(bus, ctx, RC522_REG_CONTROL, 0x80u);
@@ -375,9 +386,12 @@ static int rc522_request(const rc522_bus_t *bus, void *ctx, uint8_t req_code, ui
     uint16_t bits = 0u;
     int rc;
 
-    (void)rc522_clear_bit(bus, ctx, RC522_REG_STATUS2, 0x08u);
-    (void)rc522_write_reg(bus, ctx, RC522_REG_BITFRAMING, 0x07u);
-    (void)rc522_set_bit(bus, ctx, RC522_REG_TXCONTROL, 0x03u);
+    if ((rc522_clear_bit(bus, ctx, RC522_REG_STATUS2, 0x08u) != RC522_OK) ||
+        (rc522_write_reg(bus, ctx, RC522_REG_BITFRAMING, 0x07u) != RC522_OK) ||
+        (rc522_set_bit(bus, ctx, RC522_REG_TXCONTROL, 0x03u) != RC522_OK))
+    {
+        return RC522_ERR_BUS;
+    }
 
     buf[0] = req_code;
     rc = rc522_pcd_com(bus, ctx, buf, 1u, buf, &bits);
@@ -403,13 +417,20 @@ static int rc522_anticoll(const rc522_bus_t *bus, void *ctx, uint8_t snr[5])
     uint8_t i;
     int rc;
 
-    (void)rc522_clear_bit(bus, ctx, RC522_REG_STATUS2, 0x08u);
-    (void)rc522_write_reg(bus, ctx, RC522_REG_BITFRAMING, 0x00u);
-    (void)rc522_clear_bit(bus, ctx, RC522_REG_COLL, 0x80u);
+    if ((rc522_clear_bit(bus, ctx, RC522_REG_STATUS2, 0x08u) != RC522_OK) ||
+        (rc522_write_reg(bus, ctx, RC522_REG_BITFRAMING, 0x00u) != RC522_OK) ||
+        (rc522_clear_bit(bus, ctx, RC522_REG_COLL, 0x80u) != RC522_OK))
+    {
+        return RC522_ERR_BUS;
+    }
 
     buf[0] = 0x93u; /* PICC_ANTICOLL1 */
     buf[1] = 0x20u;
     rc = rc522_pcd_com(bus, ctx, buf, 2u, buf, &bits);
+    if ((rc == RC522_OK) && (bits != 40u))
+    {
+        rc = RC522_ERR_TIMEOUT; /* 仅接受完整的 4 字节 UID 和 1 字节 BCC */
+    }
     if (rc == RC522_OK)
     {
         for (i = 0u; i < 4u; i++)
@@ -422,7 +443,10 @@ static int rc522_anticoll(const rc522_bus_t *bus, void *ctx, uint8_t snr[5])
             rc = RC522_ERR_BCC;
         }
     }
-    (void)rc522_set_bit(bus, ctx, RC522_REG_COLL, 0x80u);
+    if (rc522_set_bit(bus, ctx, RC522_REG_COLL, 0x80u) != RC522_OK)
+    {
+        return RC522_ERR_BUS;
+    }
     return rc;
 }
 

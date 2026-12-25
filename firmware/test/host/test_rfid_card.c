@@ -126,10 +126,11 @@ static void test_age_and_wrap(void)
 
     rfid_card_init(&s, 2u, base);
     CHECK(rfid_card_feed(&s, 1u, UID_A, 4u, base) == RFID_EV_NONE);
-    CHECK(rfid_card_feed(&s, 1u, UID_A, 4u, base + 10u) == RFID_EV_PRESENT); /* 跨回绕 */
-    /* age 用无符号差：now(0x00000014) - since(0xFFFFFFFA) = 26。 */
-    CHECK(rfid_card_state_age_ms(&s, base + 20u) == 20u);
-    CHECK(rfid_card_state_age_ms(&s, base + 30u) == 30u);
+    CHECK(rfid_card_feed(&s, 1u, UID_A, 4u, base + 10u) == RFID_EV_PRESENT);
+    /* 第二次采样确认在场，从 0xFFFFFFFA 起算，之后跨回绕。 */
+    CHECK(rfid_card_state_age_ms(&s, base + 10u) == 0u);
+    CHECK(rfid_card_state_age_ms(&s, base + 20u) == 10u);
+    CHECK(rfid_card_state_age_ms(&s, base + 30u) == 20u);
 }
 
 static void test_gap_reset(void)
