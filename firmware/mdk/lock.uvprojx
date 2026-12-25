@@ -452,6 +452,9 @@
             <File><FileName>bus_spi.c</FileName><FileType>1</FileType><FilePath>..\src\bus\bus_spi.c</FilePath></File>
             <File><FileName>bsp_rfid.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_rfid.c</FilePath></File>
             <File><FileName>m2_rfid.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_rfid.c</FilePath></File>
+            <File><FileName>esp_at.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\esp_at.c</FilePath></File>
+            <File><FileName>bsp_usart3.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_usart3.c</FilePath></File>
+            <File><FileName>m2_esp.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_esp.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>

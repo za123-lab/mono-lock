@@ -20,7 +20,16 @@ TaskHandle_t g_uart_task_handle = NULL;
 static StaticTask_t s_uart_tcb;
 static StaticTask_t s_input_tcb;
 static StackType_t  s_uart_stack[512];
-static StackType_t  s_input_stack[384];
+
+/* Input 任务栈字数：M2_ESP 的 join→cwjap→escape 路径更深，单独增大以留足 25% 余量(S02)；
+ * 数组长度与 xTaskCreateStatic 深度共用同一常量，避免两处漂移。 */
+#ifdef M2_ESP
+#define H1_INPUT_STACK_WORDS 512u
+#else
+#define H1_INPUT_STACK_WORDS 384u
+#endif
+
+static StackType_t  s_input_stack[H1_INPUT_STACK_WORDS];
 
 /* 心跳文本缓冲（仅 Input 任务使用；BSP 接收后拷入自己的 DMA 缓冲，返回前有效即可）。 */
 static char s_hb_line[FW_HEARTBEAT_LINE_MAX];
@@ -34,7 +43,7 @@ void h1_start(void)
 {
     g_uart_task_handle = xTaskCreateStatic(uart_task, "Uart", 512, NULL, 5,
                                            s_uart_stack, &s_uart_tcb);
-    (void)xTaskCreateStatic(input_task, "Input", 384, NULL, 3,
+    (void)xTaskCreateStatic(input_task, "Input", H1_INPUT_STACK_WORDS, NULL, 3,
                             s_input_stack, &s_input_tcb);
     if (g_uart_task_handle == NULL)
     {
@@ -78,6 +87,10 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 
 #ifdef M2_RFID
 #include "m2_rfid.h"
+#endif
+
+#ifdef M2_ESP
+#include "m2_esp.h"
 #endif
 
 static void uart_task(void *arg)
@@ -238,6 +251,11 @@ static void input_task(void *arg)
 #ifdef M2_RFID
         /* M2 RFID 验证构建（-ExtraDefines M2_RFID）：经 Bus 任务读卡并输出 "R ..." 行。 */
         m2_rfid_loop(loopn, (uint32_t)now);
+#endif
+
+#ifdef M2_ESP
+        /* M2 ESP-01 验证构建（-ExtraDefines M2_ESP）：USART1 命令行经 USART3(DMA) 操作 ESP-01。 */
+        m2_esp_loop(loopn, (uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */

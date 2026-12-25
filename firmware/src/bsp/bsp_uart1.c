@@ -429,9 +429,9 @@ void bsp_uart1_tx_byte(uint8_t b)
     USART1->DR = (uint16_t)b;
 }
 
-#if defined(M2_TTS) || defined(M2_FINGER)
+#if defined(M2_TTS) || defined(M2_FINGER) || defined(M2_ESP)
 /*
- * 读取 USART1 RX 循环 DMA 已收到的新增字节（仅 M2_TTS / M2_FINGER 验证构建编译）。
+ * 读取 USART1 RX 循环 DMA 已收到的新增字节（仅 M2_TTS / M2_FINGER / M2_ESP 验证构建编译）。
  * 用独立读指针 s_drain_pos，按 DMA 当前写位置（NDTR）计算可读区间，不改动 uart_rx_account
  * 的分段记账。低速人工输入下不会落后超过一圈；若整圈被覆盖则以当前写位置为准。
  * 默认构建不定义这些宏，本段整体不编译，默认镜像与基线逐字节一致。
@@ -456,6 +456,10 @@ uint32_t bsp_uart1_read_rx(uint8_t *dst, uint32_t cap)
     }
     return n;
 }
+#endif
+
+#ifdef M2_ESP
+#include "bsp_usart3.h"
 #endif
 
 /* RX IDLE 中断：由分段记账器计算自上次边界以来的新增字节并通知任务。 */
@@ -493,6 +497,13 @@ void HAL_UART_RxHalfCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_rx_half(huart);
+        return;
+    }
+#endif
     if ((huart == NULL) || (huart->Instance != USART1))
     {
         return;
@@ -506,6 +517,13 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_rx_cplt(huart);
+        return;
+    }
+#endif
     if ((huart == NULL) || (huart->Instance != USART1))
     {
         return;
@@ -519,6 +537,13 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_tx_cplt(huart);
+        return;
+    }
+#endif
     if ((huart == NULL) || (huart->Instance != USART1))
     {
         return;
@@ -540,6 +565,13 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 /* 非阻塞 TX 中止完成（DMA 中断上下文，或 HAL 无法中止时由任务同步调用）。 */
 void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *huart)
 {
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_abort_tx(huart);
+        return;
+    }
+#endif
     if ((huart == NULL) || (huart->Instance != USART1))
     {
         return;
@@ -558,6 +590,13 @@ void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *huart)
 /* RX 中止完成（DMA 中断上下文）：仅置标志，真正的 HAL_UART_Receive_DMA 在任务里做。 */
 void HAL_UART_AbortReceiveCpltCallback(UART_HandleTypeDef *huart)
 {
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_abort_rx(huart);
+        return;
+    }
+#endif
     if ((huart != NULL) && (huart->Instance == USART1))
     {
         s_rx_restart_pending = 1U;
@@ -581,6 +620,13 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     uint32_t rx_err;
     uint32_t tx_dma_err;
 
+#ifdef M2_ESP
+    if ((huart != NULL) && (huart->Instance == USART3))
+    {
+        bsp_usart3_on_error(huart);
+        return;
+    }
+#endif
     if ((huart == NULL) || (huart->Instance != USART1))
     {
         return;

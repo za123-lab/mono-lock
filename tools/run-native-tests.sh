@@ -136,6 +136,23 @@ run_case test_fpm10a \
         "${ROOT}/firmware/src/drivers/fpm10a.c"
 )
 
+# ESP-01 WiFi：esp_at 驱动核（分帧/URC/命令事务）与 m2_esp 应用回声状态机（W01~W07 回归）。
+run_case test_esp_at \
+    "${ROOT}/firmware/src/drivers/esp_at.c" \
+    "${ROOT}/firmware/src/app/lock_deadline.c" \
+    "${ROOT}/firmware/test/host/test_esp_at.c"
+
+# M2_ESP 应用层：测试替身目录（esp_stub）必须置于正式 include 之前，链接真实 m2_esp.c。
+(
+    CFLAGS=(-I"${ROOT}/firmware/test/host/esp_stub" "${CFLAGS[@]}")
+    run_case test_m2_esp \
+        -DM2_ESP \
+        "${ROOT}/firmware/test/host/test_m2_esp.c" \
+        "${ROOT}/firmware/src/app/m2_esp.c" \
+        "${ROOT}/firmware/src/drivers/esp_at.c" \
+        "${ROOT}/firmware/src/app/lock_deadline.c"
+)
+
 # M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
 run_case test_rc522 \
     "${ROOT}/firmware/src/drivers/rc522.c" \

@@ -1,6 +1,11 @@
 #ifndef H1_IO_H
 #define H1_IO_H
 
+/* M2 单件镜像互斥(S06)：M2_ESP 与其它 M2 验证镜像争用 USART1/调度，禁止同时定义。 */
+#if defined(M2_ESP) && (defined(M2_RFID) || defined(M2_FINGER) || defined(M2_TTS))
+#error "M2_ESP conflicts with M2_RFID/M2_FINGER/M2_TTS: define only one M2 image"
+#endif
+
 #include <stdint.h>
 #include "FreeRTOS.h"
 #include "task.h"
@@ -50,9 +55,9 @@ void bsp_uart1_service(void);
 /* 仅 Uart 任务调用：xTaskNotifyWait 返回 pdTRUE 后消费 RX/TX 唤醒时延事件（notify_value 为通知值）。 */
 void bsp_uart1_consume_wake_events(uint32_t notify_value);
 void bsp_uart1_tx_byte(uint8_t b);                /* 轮询发送（外部短接自环调试用）*/
-#if defined(M2_TTS) || defined(M2_FINGER)
+#if defined(M2_TTS) || defined(M2_FINGER) || defined(M2_ESP)
 /* 验证构建专用：读取 USART1 RX 收到的新增字节（独立读指针，不改变分段记账）。
- * 仅 M2_TTS 与 M2_FINGER 验证构建调用；默认构建不编译该函数。返回实际拷贝字节数。 */
+ * 仅 M2_TTS / M2_FINGER / M2_ESP 验证构建调用；默认构建不编译该函数。返回实际拷贝字节数。 */
 uint32_t bsp_uart1_read_rx(uint8_t *dst, uint32_t cap);
 #endif
 void bsp_keys_init(void);
