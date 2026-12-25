@@ -446,6 +446,12 @@
             <File><FileName>fpm10a.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\fpm10a.c</FilePath></File>
             <File><FileName>bsp_usart2.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_usart2.c</FilePath></File>
             <File><FileName>m2_finger.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_finger.c</FilePath></File>
+            <File><FileName>rc522.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\rc522.c</FilePath></File>
+            <File><FileName>rfid_card.c</FileName><FileType>1</FileType><FilePath>..\src\app\rfid_card.c</FilePath></File>
+            <File><FileName>rfid_report.c</FileName><FileType>1</FileType><FilePath>..\src\app\rfid_report.c</FilePath></File>
+            <File><FileName>bus_spi.c</FileName><FileType>1</FileType><FilePath>..\src\bus\bus_spi.c</FilePath></File>
+            <File><FileName>bsp_rfid.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_rfid.c</FilePath></File>
+            <File><FileName>m2_rfid.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_rfid.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>

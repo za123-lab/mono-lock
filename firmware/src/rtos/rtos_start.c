@@ -18,6 +18,10 @@
 #include "lock_wait.h"
 #include "board_pins.h"
 
+#ifdef M2_RFID
+#include "bus_spi.h"
+#endif
+
 #define LOCK_TASK_PRIO       ( 7 )
 #define HEALTH_TASK_PRIO     ( 6 )
 #define EVENT_TASK_PRIO      ( 4 )
@@ -100,6 +104,14 @@ void rtos_app_start( void )
 
     /* 创建 H1 任务（Uart/Input），须在启动调度器前。 */
     h1_start();
+
+#ifdef M2_RFID
+    /* RFID 验证构建：创建 SPI1 Bus 任务（唯一事务调度者）与队列。 */
+    if( bus_spi_start() != 0 )
+    {
+        vAssertCalled( __FILE__, __LINE__ );
+    }
+#endif
 
     /*
      * 阶段1/2 已在调度前完成；进入调度器前将 HAL tick 原点与内核 tick 零点对齐，

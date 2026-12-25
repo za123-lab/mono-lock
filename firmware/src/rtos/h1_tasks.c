@@ -76,6 +76,10 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 #include "m2_finger.h"
 #endif
 
+#ifdef M2_RFID
+#include "m2_rfid.h"
+#endif
+
 static void uart_task(void *arg)
 {
     uint32_t ulValue;
@@ -229,6 +233,11 @@ static void input_task(void *arg)
 #ifdef M2_FINGER
         /* M2 指纹验证构建（-ExtraDefines M2_FINGER）：USART1 命令行经 USART2 操作 FPM10A。 */
         m2_finger_loop(loopn, (uint32_t)now);
+#endif
+
+#ifdef M2_RFID
+        /* M2 RFID 验证构建（-ExtraDefines M2_RFID）：经 Bus 任务读卡并输出 "R ..." 行。 */
+        m2_rfid_loop(loopn, (uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */

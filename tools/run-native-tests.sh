@@ -125,4 +125,17 @@ run_case test_fpm10a \
     "${ROOT}/firmware/src/drivers/fpm10a.c" \
     "${ROOT}/firmware/test/host/test_fpm10a.c"
 
+# M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
+run_case test_rc522 \
+    "${ROOT}/firmware/src/drivers/rc522.c" \
+    "${ROOT}/firmware/test/host/test_rc522.c"
+
+run_case test_rfid_card \
+    "${ROOT}/firmware/src/app/rfid_card.c" \
+    "${ROOT}/firmware/test/host/test_rfid_card.c"
+
+run_case test_rfid_report \
+    "${ROOT}/firmware/src/app/rfid_report.c" \
+    "${ROOT}/firmware/test/host/test_rfid_report.c"
+
 echo "[native] all host tests passed"
