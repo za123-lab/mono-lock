@@ -125,6 +125,17 @@ run_case test_fpm10a \
     "${ROOT}/firmware/src/drivers/fpm10a.c" \
     "${ROOT}/firmware/test/host/test_fpm10a.c"
 
+# M2/FW1 指纹状态机（docs/22 F01~F07 回归）：测试替身目录（fp_stub）必须置于正式 include 之前。
+(
+    CFLAGS=(-I"${ROOT}/firmware/test/host/fp_stub" "${CFLAGS[@]}")
+    run_case test_m2_finger \
+        -DM2_FINGER \
+        -I"${ROOT}/firmware/src/app" \
+        "${ROOT}/firmware/test/host/test_m2_finger.c" \
+        "${ROOT}/firmware/src/app/m2_finger.c" \
+        "${ROOT}/firmware/src/drivers/fpm10a.c"
+)
+
 # M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
 run_case test_rc522 \
     "${ROOT}/firmware/src/drivers/rc522.c" \

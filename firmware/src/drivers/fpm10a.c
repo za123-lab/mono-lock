@@ -606,6 +606,59 @@ uint16_t fpm10a_con_list_next_page(const uint8_t *table, uint16_t table_len, uin
     return 0xFFFFu;
 }
 
+int fpm10a_validate_index(const uint8_t *table, uint16_t table_len, uint16_t count,
+                          uint16_t capacity, uint16_t *occupied_out)
+{
+    uint16_t i;
+    uint16_t occupied = 0u;
+
+    if (occupied_out != NULL)
+    {
+        *occupied_out = 0u;
+    }
+    /* 可信容量：仅接受本次有效 ReadSysPara 得到的 1..1000。 */
+    if ((capacity == 0u) || (capacity > (uint16_t)FPM10A_PAGE_COUNT_MAX))
+    {
+        return (int)FPM10A_INDEX_ERR_CAP;
+    }
+    if (table == NULL)
+    {
+        return (int)FPM10A_INDEX_ERR_TABLE;
+    }
+    /* 表长必须等于可信容量，短表/长表/表长 0 一律拒绝，不把任意页长度当总容量。 */
+    if (table_len != capacity)
+    {
+        return (int)FPM10A_INDEX_ERR_LEN;
+    }
+    if (count > capacity)
+    {
+        return (int)FPM10A_INDEX_ERR_COUNT;
+    }
+    for (i = 0u; i < table_len; i++)
+    {
+        if (table[i] == 0u)
+        {
+            continue;
+        }
+        if (table[i] == 1u)
+        {
+            occupied++;
+            continue;
+        }
+        /* 未定义值（如 2/0xFF）不得被当作空闲或占用。 */
+        return (int)FPM10A_INDEX_ERR_VALUE;
+    }
+    if (occupied != count)
+    {
+        return (int)FPM10A_INDEX_ERR_MISMATCH;
+    }
+    if (occupied_out != NULL)
+    {
+        *occupied_out = occupied;
+    }
+    return (int)FPM10A_INDEX_OK;
+}
+
 const char *fpm10a_ack_name(uint8_t ack)
 {
     switch (ack)

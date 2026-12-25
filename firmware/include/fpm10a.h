@@ -193,6 +193,31 @@ int      fpm10a_con_list_page_used(const uint8_t *table, uint16_t table_len, uin
 /* 返回大于 after_page 的最小已用页；无则返回 0xFFFF。 */
 uint16_t fpm10a_con_list_next_page(const uint8_t *table, uint16_t table_len, uint16_t after_page);
 
+/* 索引表覆盖校验结果（F05 单一校验入口，失败时调用方必须视为「索引未知」）。 */
+typedef enum
+{
+    FPM10A_INDEX_OK = 0,
+    FPM10A_INDEX_ERR_ARG = -1,      /* 输出指针为空 */
+    FPM10A_INDEX_ERR_TABLE = -2,    /* table 为空（缺表/短包已被解析器拦截，此为二次防御） */
+    FPM10A_INDEX_ERR_CAP = -3,      /* 可信容量不在 1..1000（无有效 ReadSysPara 时禁止校验通过） */
+    FPM10A_INDEX_ERR_LEN = -4,      /* 表长 != 可信容量（短表/长表/表长 0） */
+    FPM10A_INDEX_ERR_COUNT = -5,    /* count > 容量 */
+    FPM10A_INDEX_ERR_VALUE = -6,    /* 表项出现非 0/1 的未定义值 */
+    FPM10A_INDEX_ERR_MISMATCH = -7  /* 统计 occupied != count */
+} fpm10a_index_err_t;
+
+/*
+ * 用「可信容量」校验一次 ReadConList 结果（纯 C，供 app 层写前/写后核对统一调用）：
+ *   - capacity 必须由本次有效 ReadSysPara 得来，且 1..1000；
+ *   - table 非空，table_len 必须等于 capacity（不把任意页长度当总容量）；
+ *   - count <= capacity；
+ *   - 每个表项只能是已定义的空闲(0)或占用(1)，统计 occupied 必须等于 count；
+ *   - 成功返回 FPM10A_INDEX_OK 并写 *occupied_out（可为 NULL）。
+ * 任一条件失败返回对应负值，调用方不得据此放宽容量或确认「空闲/清空成功」。
+ */
+int fpm10a_validate_index(const uint8_t *table, uint16_t table_len, uint16_t count,
+                          uint16_t capacity, uint16_t *occupied_out);
+
 /* 确认码名称（通用手册 0x00～0x0A；其余返回 "UNKNOWN"）。 */
 const char *fpm10a_ack_name(uint8_t ack);
 

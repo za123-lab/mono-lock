@@ -784,6 +784,78 @@ static void test_end_to_end_response(void)
     CHECK(score == 150u);
 }
 
+/* ---------------- 索引覆盖校验 fpm10a_validate_index（F05） ---------------- */
+
+static void test_validate_index(void)
+{
+    uint16_t occ;
+
+    /* 合法容量 + 完整空表：count=0，全 0。 */
+    {
+        static const uint8_t t[] = { 0u, 0u };
+        occ = 0xFFFFu;
+        CHECK(fpm10a_validate_index(t, 2u, 0u, 2u, &occ) == FPM10A_INDEX_OK);
+        CHECK(occ == 0u);
+    }
+    /* 合法容量 + 1 页占用：count=1，表 [1,0]。 */
+    {
+        static const uint8_t t[] = { 1u, 0u };
+        CHECK(fpm10a_validate_index(t, 2u, 1u, 2u, &occ) == FPM10A_INDEX_OK);
+        CHECK(occ == 1u);
+        /* occupied_out 允许为 NULL。 */
+        CHECK(fpm10a_validate_index(t, 2u, 1u, 2u, NULL) == FPM10A_INDEX_OK);
+    }
+    /* 空表指针：拒绝。 */
+    CHECK(fpm10a_validate_index(NULL, 2u, 0u, 2u, &occ) == FPM10A_INDEX_ERR_TABLE);
+    /* 短表（表长 1 < 容量 2）：拒绝。 */
+    {
+        static const uint8_t t[] = { 0u };
+        CHECK(fpm10a_validate_index(t, 1u, 0u, 2u, &occ) == FPM10A_INDEX_ERR_LEN);
+    }
+    /* 长表（表长 3 > 容量 2）：拒绝。 */
+    {
+        static const uint8_t t[] = { 0u, 0u, 0u };
+        CHECK(fpm10a_validate_index(t, 3u, 0u, 2u, &occ) == FPM10A_INDEX_ERR_LEN);
+    }
+    /* 表长 0：拒绝。 */
+    {
+        static const uint8_t t[] = { 0u };
+        CHECK(fpm10a_validate_index(t, 0u, 0u, 2u, &occ) == FPM10A_INDEX_ERR_LEN);
+    }
+    /* 未定义表项值 2：拒绝（不得当作空闲/占用）。 */
+    {
+        static const uint8_t t[] = { 0u, 2u };
+        CHECK(fpm10a_validate_index(t, 2u, 1u, 2u, &occ) == FPM10A_INDEX_ERR_VALUE);
+    }
+    /* 数量冲突：count=3 > 容量 2。 */
+    {
+        static const uint8_t t[] = { 1u, 0u };
+        CHECK(fpm10a_validate_index(t, 2u, 3u, 2u, &occ) == FPM10A_INDEX_ERR_COUNT);
+    }
+    /* 数量与统计不符：表 [1,0] occupied=1 但 count=2。 */
+    {
+        static const uint8_t t[] = { 1u, 0u };
+        CHECK(fpm10a_validate_index(t, 2u, 2u, 2u, &occ) == FPM10A_INDEX_ERR_MISMATCH);
+    }
+    /* 可信容量非法：0 与 1001 均拒绝。 */
+    {
+        static const uint8_t t[] = { 0u, 0u };
+        CHECK(fpm10a_validate_index(t, 2u, 0u, 0u, &occ) == FPM10A_INDEX_ERR_CAP);
+        CHECK(fpm10a_validate_index(t, 2u, 0u, 1001u, &occ) == FPM10A_INDEX_ERR_CAP);
+    }
+    /* 容量 1000 的完整空表：通过（换个尺寸再验一次边界）。 */
+    {
+        static uint8_t big[1000];
+        uint16_t i;
+        for (i = 0u; i < 1000u; i++)
+        {
+            big[i] = 0u;
+        }
+        CHECK(fpm10a_validate_index(big, 1000u, 0u, 1000u, &occ) == FPM10A_INDEX_OK);
+        CHECK(occ == 0u);
+    }
+}
+
 int main(void)
 {
     test_command_vectors();
@@ -797,6 +869,7 @@ int main(void)
     test_parse_match();
     test_parse_sys_para();
     test_parse_con_list();
+    test_validate_index();
     test_ack_and_null();
     test_end_to_end_response();
 
