@@ -50,6 +50,11 @@ void bsp_uart1_service(void);
 /* 仅 Uart 任务调用：xTaskNotifyWait 返回 pdTRUE 后消费 RX/TX 唤醒时延事件（notify_value 为通知值）。 */
 void bsp_uart1_consume_wake_events(uint32_t notify_value);
 void bsp_uart1_tx_byte(uint8_t b);                /* 轮询发送（外部短接自环调试用）*/
+#ifdef M2_TTS
+/* 验证构建专用：读取 USART1 RX 收到的新增字节（独立读指针，不改变分段记账）。
+ * 仅 M2_TTS 构建的 m2_tts 调用；默认构建不编译该函数。返回实际拷贝字节数。 */
+uint32_t bsp_uart1_read_rx(uint8_t *dst, uint32_t cap);
+#endif
 void bsp_keys_init(void);
 uint32_t bsp_keys_read_raw(void);
 void bsp_beep_init(void);

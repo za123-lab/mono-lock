@@ -429,6 +429,35 @@ void bsp_uart1_tx_byte(uint8_t b)
     USART1->DR = (uint16_t)b;
 }
 
+#ifdef M2_TTS
+/*
+ * 读取 USART1 RX 循环 DMA 已收到的新增字节（仅 M2_TTS 验证构建编译）。
+ * 用独立读指针 s_drain_pos，按 DMA 当前写位置（NDTR）计算可读区间，不改动 uart_rx_account
+ * 的分段记账。低速人工输入下不会落后超过一圈；若整圈被覆盖则以当前写位置为准。
+ * 默认构建不定义 M2_TTS，本段整体不编译，默认镜像与基线逐字节一致。
+ */
+static uint16_t s_drain_pos;
+
+uint32_t bsp_uart1_read_rx(uint8_t *dst, uint32_t cap)
+{
+    uint16_t wr;
+    uint32_t n = 0U;
+
+    if ((dst == NULL) || (cap == 0U))
+    {
+        return 0U;
+    }
+    wr = (uint16_t)(UART1_RX_BUF_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart1_rx));
+    while ((s_drain_pos != wr) && (n < cap))
+    {
+        dst[n] = s_rx_buf[s_drain_pos];
+        n++;
+        s_drain_pos = (uint16_t)((s_drain_pos + 1U) % UART1_RX_BUF_SIZE);
+    }
+    return n;
+}
+#endif
+
 /* RX IDLE 中断：由分段记账器计算自上次边界以来的新增字节并通知任务。 */
 void USART1_IRQHandler(void)
 {

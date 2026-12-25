@@ -68,6 +68,10 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 #include "m2_rgb.h"
 #endif
 
+#ifdef M2_TTS
+#include "m2_tts.h"
+#endif
+
 static void uart_task(void *arg)
 {
     uint32_t ulValue;
@@ -211,6 +215,11 @@ static void input_task(void *arg)
 #ifdef M2_RGB
         /* M2 RGB 验证构建（-ExtraDefines M2_RGB）：逐色循环并输出 "RGB ..." 行。 */
         m2_rgb_loop(loopn, (uint32_t)now);
+#endif
+
+#ifdef M2_TTS
+        /* M2 TTS 验证构建（-ExtraDefines M2_TTS）：读 USART1 输入经 USART6(PC6) 转发播报。 */
+        m2_tts_loop(loopn, (uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */
