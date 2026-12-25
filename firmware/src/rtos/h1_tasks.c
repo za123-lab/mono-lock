@@ -60,6 +60,10 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 #include "m2_keypad.h"
 #endif
 
+#ifdef M2_HALL
+#include "m2_hall.h"
+#endif
+
 static void uart_task(void *arg)
 {
     uint32_t ulValue;
@@ -193,6 +197,11 @@ static void input_task(void *arg)
 #ifdef M2_KEYPAD
         /* M2 键盘验证构建（-ExtraDefines M2_KEYPAD）：4x4 矩阵扫描并输出 "K ..." 行。 */
         m2_keypad_loop(loopn, (uint32_t)now);
+#endif
+
+#ifdef M2_HALL
+        /* M2 霍尔验证构建（-ExtraDefines M2_HALL）：轮询 DOUT 并输出 "H ..." 行。 */
+        m2_hall_loop(loopn, (uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */

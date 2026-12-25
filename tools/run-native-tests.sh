@@ -91,4 +91,14 @@ run_case test_keypad_report \
     "${ROOT}/firmware/src/app/keypad_report.c" \
     "${ROOT}/firmware/test/host/test_keypad_report.c"
 
+# M2 霍尔门磁 DOUT 状态机：首次去抖、毛刺/抖动、候选重启、丢样、uint32 回绕
+run_case test_hall_sensor \
+    "${ROOT}/firmware/src/app/hall_sensor.c" \
+    "${ROOT}/firmware/test/host/test_hall_sensor.c"
+
+# M2 霍尔验证报告行 "H ..." 格式化（十进制/最坏长度/截断/NULL）
+run_case test_hall_report \
+    "${ROOT}/firmware/src/app/hall_report.c" \
+    "${ROOT}/firmware/test/host/test_hall_report.c"
+
 echo "[native] all host tests passed"

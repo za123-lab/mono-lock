@@ -431,6 +431,10 @@
             <File><FileName>bsp_keypad.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_keypad.c</FilePath></File>
             <File><FileName>keypad_report.c</FileName><FileType>1</FileType><FilePath>..\src\app\keypad_report.c</FilePath></File>
             <File><FileName>m2_keypad.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_keypad.c</FilePath></File>
+            <File><FileName>hall_sensor.c</FileName><FileType>1</FileType><FilePath>..\src\app\hall_sensor.c</FilePath></File>
+            <File><FileName>bsp_hall.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_hall.c</FilePath></File>
+            <File><FileName>hall_report.c</FileName><FileType>1</FileType><FilePath>..\src\app\hall_report.c</FilePath></File>
+            <File><FileName>m2_hall.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_hall.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>
