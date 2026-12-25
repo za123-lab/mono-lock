@@ -2,6 +2,8 @@
 #define LOCK_INTEG_H
 
 #include <stdint.h>
+#include "lock_auth.h"
+#include "hall_sensor.h"
 
 /*
  * P0 离线电子锁整机集成编排（仅 -ExtraDefines LOCK_INTEG 构建；默认构建不引用、不配置外接引脚）。
@@ -23,5 +25,12 @@ extern volatile uint32_t g_integ_inited;   /* 1=外设已初始化 */
 extern volatile uint32_t g_integ_attempts; /* 认证尝试次数 */
 extern volatile uint32_t g_integ_ok;       /* 成功开锁次数 */
 extern volatile uint32_t g_integ_deny;     /* 拒绝次数（含锁定期） */
+
+/*
+ * 主机模拟器只读快照（仅 LOCK_INTEG 构建链接；板端不使用）。
+ * 把内部静态 s_auth / s_hall 拷出，供 SIM-1 输出 authState/failCount/door，
+ * 不改变任何裁决逻辑与状态。auth_out/hall_out 允许为 NULL。
+ */
+void lock_integ_debug_snapshot(lock_auth_t *auth_out, hall_sensor_t *hall_out);
 
 #endif /* LOCK_INTEG_H */

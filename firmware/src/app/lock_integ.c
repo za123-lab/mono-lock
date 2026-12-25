@@ -367,6 +367,12 @@ static void integ_init(uint32_t now)
     integ_tts((uint8_t)TTS_ID_WELCOME);
 }
 
+void lock_integ_debug_snapshot(lock_auth_t *auth_out, hall_sensor_t *hall_out)
+{
+    if (auth_out != NULL) { *auth_out = s_auth; }
+    if (hall_out != NULL) { *hall_out = s_hall; }
+}
+
 void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
 {
     if (loopn < INTEG_INIT_LOOP)

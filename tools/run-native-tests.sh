@@ -179,3 +179,6 @@ run_case test_rfid_report \
     "${ROOT}/firmware/test/host/test_rfid_report.c"
 
 echo "[native] all host tests passed"
+# P0 固件命令行模拟器 SIM-1：真实 lock_integ 编排 + BSP 替身，跑 S1~S5 回归。
+echo "[native] running SIM-1 lock simulator (S1~S5) ..."
+bash "${ROOT}/tools/run-lock-sim.sh" --test
