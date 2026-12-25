@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>门锁实验台 · 固件模拟</title>
+    <meta name="description" content="二周目联网电子锁 · 固件模拟器界面：按键、刷卡、指纹、门磁与时间推进，结果来自实际固件 C。" />
+    <link rel="stylesheet" href="./sim.css" />
+    <!-- 零依赖：只用系统字体，不引入外部字体/图片；锁体为本地内联 SVG。 -->
+  </head>
+  <body class="sim">
+    <header class="topbar">
+      <div class="topbar__left">
+        <span class="brand">门锁实验台</span>
+        <span class="topbar__sep">01 / 入户门</span>
+      </div>
+      <div class="topbar__right">
+        <span class="tag tag--sim" id="mode-tag" data-on="0">固件模拟</span>
+        <span class="conn"><span class="dot" id="conn-dot" data-on="0"></span><span id="conn-text">连接中…</span></span>
+        <a class="topbar__link" href="/index.html">管理台 ↗</a>
+      </div>
+    </header>
+
+    <main class="stage">
+      <!-- 左：状态 + 锁面 + 按键 + 输入 + 状态行 -->
+      <section class="left">
+        <div class="headline">
+          <h1 class="headline__state" id="state-word" data-state="idle">待机</h1>
+          <p class="headline__count mono" id="countdown">—</p>
+          <p class="headline__door" id="door-word">门态未知</p>
+        </div>
+
+        <div class="lockface" id="lockface" data-state="idle" data-door="unknown">
+          <svg class="lockfig" viewBox="0 0 300 380" role="img" aria-label="联网电子锁设备示意（模拟输出）">
+            <!-- 门框刻线 -->
+            <line class="lf-frame" x1="276" y1="20" x2="276" y2="360" />
+            <line class="lf-frame" x1="276" y1="20" x2="236" y2="20" />
+            <!-- 锁体 + 侧边厚度 -->
+            <rect class="lf-side" x="228" y="52" width="16" height="256" rx="6" />
+            <rect class="lf-body" x="46" y="40" width="184" height="300" rx="18" />
+            <line class="lf-accent" x1="64" y1="58" x2="140" y2="58" />
+            <!-- 指纹触点 -->
+            <circle class="lf-print" cx="138" cy="118" r="34" />
+            <circle class="lf-print" cx="138" cy="118" r="21" />
+            <circle class="lf-print" cx="138" cy="118" r="9" />
+            <!-- 4x4 键区 -->
+            <g class="lf-keys">
+              <rect class="lf-key" x="66" y="186" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="104" y="186" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="142" y="186" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="180" y="186" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="66" y="214" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="104" y="214" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="142" y="214" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="180" y="214" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="66" y="242" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="104" y="242" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="142" y="242" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="180" y="242" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="66" y="270" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="104" y="270" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="142" y="270" width="30" height="20" rx="3" />
+              <rect class="lf-key" x="180" y="270" width="30" height="20" rx="3" />
+            </g>
+            <!-- 锁舌：授权时收回 -->
+            <g class="lf-bolt" id="bolt">
+              <rect class="lf-bolt__bar" x="228" y="176" width="46" height="22" rx="3" />
+            </g>
+          </svg>
+          <span class="lockface__cap">模拟输出</span>
+          <span class="lockface__bolt mono" id="bolt-label">锁舌已伸出</span>
+          <div class="lockface__stop" id="stop-overlay" hidden>
+            <strong>模拟器已停止</strong>
+            <button class="btn btn--outline" id="restart-btn" type="button">重新启动</button>
+          </div>
+        </div>
+
+        <div class="keypad" id="keypad" role="group" aria-label="4×4 键盘">
+          <button class="key" type="button" data-key="1">1</button>
+          <button class="key" type="button" data-key="2">2</button>
+          <button class="key" type="button" data-key="3">3</button>
+          <button class="key" type="button" data-key="A">A<small>密码</small></button>
+          <button class="key" type="button" data-key="4">4</button>
+          <button class="key" type="button" data-key="5">5</button>
+          <button class="key" type="button" data-key="6">6</button>
+          <button class="key" type="button" data-key="B">B<small>指纹</small></button>
+          <button class="key" type="button" data-key="7">7</button>
+          <button class="key" type="button" data-key="8">8</button>
+          <button class="key" type="button" data-key="9">9</button>
+          <button class="key" type="button" data-key="C">C<small>刷卡</small></button>
+          <button class="key" type="button" data-key="*">*<small>退格</small></button>
+          <button class="key" type="button" data-key="0">0</button>
+          <button class="key" type="button" data-key="#">#<small>确认</small></button>
+          <button class="key" type="button" data-key="D">D<small>重播</small></button>
+        </div>
+
+        <div class="inputs">
+          <label class="field">
+            <span class="field__k">演示卡</span>
+            <select class="select" id="card-sel">
+              <option value="A">卡 A（已登记）</option>
+              <option value="B">卡 B（已登记）</option>
+              <option value="C">卡 C（已登记）</option>
+              <option value="D">卡 D（已登记）</option>
+              <option value="X">陌生卡</option>
+            </select>
+          </label>
+          <button class="btn" id="card-btn" type="button">贴卡</button>
+          <label class="field">
+            <span class="field__k">手指</span>
+            <select class="select" id="finger-sel">
+              <option value="match">已登记</option>
+              <option value="miss">未匹配</option>
+              <option value="none">无响应</option>
+            </select>
+          </label>
+          <button class="btn" id="finger-btn" type="button">按指纹</button>
+        </div>
+
+        <footer class="statusline">
+          <span>蜂鸣 <b id="beep-val">静止</b></span>
+          <span>指示灯 <b id="led-val">灭</b></span>
+          <span>本地记录待补传 <b id="backlog" class="mono">0</b><em>（未接入）</em></span>
+          <button class="btn-text" id="pause-btn" type="button">暂停计时</button>
+        </footer>
+      </section>
+
+      <!-- 右：环境 + 最近动作 + 调试 -->
+      <section class="right">
+        <div class="env">
+          <div class="row">
+            <span class="row__k">门磁</span>
+            <span class="row__v" id="env-door">未知</span>
+            <span class="row__acts">
+              <button class="btn btn--sm" type="button" data-door="far">开门</button>
+              <button class="btn btn--sm" type="button" data-door="near">关门</button>
+            </span>
+          </div>
+          <div class="row">
+            <span class="row__k">网络</span>
+            <span class="row__v">本机回环</span>
+            <span class="row__acts"><span class="mono muted">SIM-1</span></span>
+          </div>
+          <div class="row">
+            <span class="row__k">勿扰</span>
+            <span class="row__v muted">自动（未接入）</span>
+            <span class="row__acts"></span>
+          </div>
+          <div class="row">
+            <span class="row__k">时间</span>
+            <span class="row__v mono" id="env-time">--:--</span>
+            <span class="row__acts">
+              <button class="btn btn--sm" type="button" data-adv="5000">+5秒</button>
+              <button class="btn btn--sm" type="button" data-adv="30000">+30秒</button>
+              <button class="btn btn--sm" type="button" data-adv="60000">+60秒</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="recent">
+          <div class="recent__head">
+            <span>最近动作</span>
+            <button class="btn-text" id="debug-toggle" type="button" aria-expanded="false">展开调试</button>
+          </div>
+          <ol class="recent__list" id="recent-list" aria-live="polite"></ol>
+        </div>
+
+        <div class="debug" id="debug" hidden>
+          <dl class="debug__grid">
+            <div><dt>seq</dt><dd class="mono" id="d-seq">—</dd></div>
+            <div><dt>模拟计时</dt><dd class="mono" id="d-now">—</dd></div>
+            <div><dt>authCode</dt><dd class="mono" id="d-auth-code">—</dd></div>
+            <div><dt>连续失败</dt><dd class="mono" id="d-fail">—</dd></div>
+            <div><dt>尝试次数</dt><dd class="mono" id="d-attempts">—</dd></div>
+            <div><dt>拒绝次数</dt><dd class="mono" id="d-deny">—</dd></div>
+            <div><dt>截止(ms)</dt><dd class="mono" id="d-deadline">—</dd></div>
+            <div><dt>语音编号</dt><dd class="mono" id="d-voice">—</dd></div>
+          </dl>
+          <pre class="raw" id="raw-out" aria-label="SIM-1 原始 JSON"></pre>
+          <form class="raw-form" id="raw-form">
+            <input class="input mono" id="raw-input" placeholder="原始命令，如 status 或 key 1" autocomplete="off" />
+            <button class="btn btn--sm" type="submit">发送</button>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./sim.js"></script>
+  </body>
+</html>
