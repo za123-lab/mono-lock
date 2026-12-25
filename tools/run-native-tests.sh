@@ -110,4 +110,14 @@ run_case test_rgb_report \
     "${ROOT}/firmware/src/app/rgb_report.c" \
     "${ROOT}/firmware/test/host/test_rgb_report.c"
 
+# M2/VO1 TTS 固定提示目录与 GBK 载荷结构校验（首向量 B4 F3 BC D2 BA C3；空串/超长/残缺拒收）
+run_case test_tts_catalog \
+    "${ROOT}/firmware/src/app/tts_catalog.c" \
+    "${ROOT}/firmware/test/host/test_tts_catalog.c"
+
+# VO1 TTS 播报队列（满队/合并/过期/锁定优先/淘汰/覆盖/回绕/峰值）
+run_case test_tts_queue \
+    "${ROOT}/firmware/src/app/tts_queue.c" \
+    "${ROOT}/firmware/test/host/test_tts_queue.c"
+
 echo "[native] all host tests passed"
