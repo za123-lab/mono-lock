@@ -1,4 +1,4 @@
-#ifdef M2_FINGER
+#if defined(M2_FINGER) || defined(LOCK_INTEG)
 /*
  * FPM10A 指纹模块 USART2 BSP 实现。说明与引脚依据见 bsp_usart2.h。
  * 整个文件受 M2_FINGER 宏保护：默认构建为空翻译单元，不配置 PA2/PA3、不定义 huart2。

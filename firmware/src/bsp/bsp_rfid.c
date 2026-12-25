@@ -1,4 +1,4 @@
-#ifdef M2_RFID
+#if defined(M2_RFID) || defined(LOCK_INTEG)
 /*
  * RC522 读卡器 BSP 实现（仅 M2_RFID 验证构建）。引脚与时序边界见 bsp_rfid.h。
  * 整个文件受 M2_RFID 宏保护：默认构建为空翻译单元，不配置 PG6/PG7。

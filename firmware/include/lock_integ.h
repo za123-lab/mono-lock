@@ -1,0 +1,27 @@
+#ifndef LOCK_INTEG_H
+#define LOCK_INTEG_H
+
+#include <stdint.h>
+
+/*
+ * P0 离线电子锁整机集成编排（仅 -ExtraDefines LOCK_INTEG 构建；默认构建不引用、不配置外接引脚）。
+ *
+ * 作用：在 Input 任务每 10 ms 周期里，把三种认证方式接到同一个统一认证/开锁状态机上：
+ *   - 矩阵键盘 PIN：bsp_keypad_scan → keypad_matrix → key_input → lock_cred_pin_match；
+ *   - 指纹：fp_auth_poll（FPM10A 采集+搜索）→ 命中即合法；
+ *   - RFID：Bus 任务读卡（rc522）→ rfid_card 去抖 → lock_cred_card_match。
+ * 认证成功经 lock_auth 触发一次开锁：调用 rtos_app_notify_unlock() 让 Lock 任务点亮 LED1，
+ * 5 s 后由 Lock 任务自动回锁（docs/04 §4.1、docs/01 F4）。失败/锁定由本层驱动 RGB/蜂鸣/语音。
+ * 霍尔门态（hall_sensor）仅提示，不参与授权。所有串口报告行不含 PIN/完整卡号。
+ *
+ * 边界：外接引脚（键盘/指纹/RC522）在 docs/03 仍为草案，本镜像仅用于课程整机演示，默认构建不启用。
+ */
+void lock_integ_loop(uint32_t loopn, uint32_t now_ms);
+
+/* J-Link / 串口诊断可观测计数。 */
+extern volatile uint32_t g_integ_inited;   /* 1=外设已初始化 */
+extern volatile uint32_t g_integ_attempts; /* 认证尝试次数 */
+extern volatile uint32_t g_integ_ok;       /* 成功开锁次数 */
+extern volatile uint32_t g_integ_deny;     /* 拒绝次数（含锁定期） */
+
+#endif /* LOCK_INTEG_H */

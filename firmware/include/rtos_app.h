@@ -40,4 +40,8 @@ void board_led_set(int led_index, int on);
 /* ---- 创建静态任务/队列并启动调度器；正常情况下不返回 ---- */
 void rtos_app_start(void);
 
+/* 集成镜像（LOCK_INTEG）用：外部触发一次模拟开锁（推入输入队列并唤醒 Lock 任务）。
+ * 默认构建不定义该函数（仅被 lock_integ 调用）。返回 1=入队成功，0=队列满/未就绪。 */
+int rtos_app_notify_unlock(uint32_t src);
+
 #endif /* RTOS_APP_H */

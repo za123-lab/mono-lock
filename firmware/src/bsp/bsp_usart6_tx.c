@@ -1,4 +1,4 @@
-#ifdef M2_TTS
+#if defined(M2_TTS) || defined(LOCK_INTEG)
 /*
  * 中文 TTS 单向发送 BSP 实现：PC6 = USART6_TX，9600 8N1，仅 TX。
  * 引脚边界见 bsp_usart6_tx.h（docs/03 §2、docs/19 §D）。

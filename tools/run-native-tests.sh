@@ -36,6 +36,18 @@ run_case test_lock_wait \
     "${ROOT}/firmware/src/app/lock_wait.c" \
     "${ROOT}/firmware/test/host/test_lock_wait.c"
 
+# P0 集成认证：统一认证/开锁状态机（5s 回锁/2s 拒绝/连续 5 次 60s 锁定/重复不续期）
+run_case test_lock_auth \
+    -DLOCK_AUTH_HOST_TEST \
+    "${ROOT}/firmware/src/app/lock_auth.c" \
+    "${ROOT}/firmware/test/host/test_lock_auth.c"
+
+# P0 集成认证：本地凭据比对（默认 PIN / 已登记卡白名单 / 未登记或非 4 字节拒绝）
+run_case test_lock_cred \
+    -DLOCK_CRED_HOST_TEST \
+    "${ROOT}/firmware/src/app/lock_cred.c" \
+    "${ROOT}/firmware/test/host/test_lock_cred.c"
+
 # beep_timer：截止值为零/回绕/普通到期/重设/清除（含旧哨兵逻辑的对照）
 run_case test_beep_timer \
     "${ROOT}/firmware/src/app/beep_timer.c" \

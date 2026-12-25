@@ -1,4 +1,4 @@
-#ifdef M2_RFID
+#if defined(M2_RFID) || defined(LOCK_INTEG)
 /*
  * Bus 任务实现（仅 M2_RFID 验证构建）。设计与边界见 bus_spi.h。
  */

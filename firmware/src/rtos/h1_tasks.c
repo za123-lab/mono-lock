@@ -23,7 +23,7 @@ static StackType_t  s_uart_stack[512];
 
 /* Input 任务栈字数：M2_ESP 的 join→cwjap→escape 路径更深，单独增大以留足 25% 余量(S02)；
  * 数组长度与 xTaskCreateStatic 深度共用同一常量，避免两处漂移。 */
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
 #define H1_INPUT_STACK_WORDS 512u
 #else
 #define H1_INPUT_STACK_WORDS 384u
@@ -93,6 +93,10 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 #include "m2_esp.h"
 #endif
 
+#ifdef LOCK_INTEG
+#include "lock_integ.h"
+#endif
+
 static void uart_task(void *arg)
 {
     uint32_t ulValue;
@@ -129,15 +133,25 @@ static void input_task(void *arg)
 
     (void)arg;
     beep_timer_init(&beep);
+#ifdef LOCK_INTEG
+    /* 集成镜像：四键消抖与默认蜂鸣由 lock_integ 独占；此处仅消除未用变量/参数告警，默认构建此块不编译。 */
+    (void)raw_prev;
+    (void)stable_cnt;
+    (void)key_state;
+    (void)beep;
+#endif
 
     for (;;)
     {
+#ifndef LOCK_INTEG
         uint32_t raw;
         uint32_t k;
+#endif
 
         vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
         now = xTaskGetTickCount();
 
+#ifndef LOCK_INTEG
         /* 键盘消抖：连续 2 次（20ms）相同才确认为新状态。 */
         raw = bsp_keys_read_raw();
         if (raw == raw_prev)
@@ -175,6 +189,7 @@ static void input_task(void *arg)
             bsp_beep_set(0);
             beep_timer_clear(&beep);
         }
+#endif /* !LOCK_INTEG */
 
 #ifdef M1_SELFTEST
         /*
@@ -256,6 +271,11 @@ static void input_task(void *arg)
 #ifdef M2_ESP
         /* M2 ESP-01 验证构建（-ExtraDefines M2_ESP）：USART1 命令行经 USART3(DMA) 操作 ESP-01。 */
         m2_esp_loop(loopn, (uint32_t)now);
+#endif
+
+#ifdef LOCK_INTEG
+        /* P0 整机集成（-ExtraDefines LOCK_INTEG）：键盘 PIN / 指纹 / RFID + 声光 + 门态。 */
+        lock_integ_loop(loopn, (uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */

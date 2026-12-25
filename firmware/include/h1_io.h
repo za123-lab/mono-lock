@@ -6,6 +6,12 @@
 #error "M2_ESP conflicts with M2_RFID/M2_FINGER/M2_TTS: define only one M2 image"
 #endif
 
+/* P0 整机集成镜像与任何单件验证镜像互斥：LOCK_INTEG 已内置键盘/指纹/RFID/RGB/霍尔/TTS。 */
+#if defined(LOCK_INTEG) && (defined(M2_KEYPAD) || defined(M2_HALL) || defined(M2_RGB) || \
+    defined(M2_TTS) || defined(M2_FINGER) || defined(M2_RFID) || defined(M2_ESP))
+#error "LOCK_INTEG is the integrated image; do not combine with single-module M2_* macros"
+#endif
+
 #include <stdint.h>
 #include "FreeRTOS.h"
 #include "task.h"

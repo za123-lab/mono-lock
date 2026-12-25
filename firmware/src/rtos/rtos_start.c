@@ -18,7 +18,7 @@
 #include "lock_wait.h"
 #include "board_pins.h"
 
-#ifdef M2_RFID
+#if defined(M2_RFID) || defined(LOCK_INTEG)
 #include "bus_spi.h"
 #endif
 
@@ -105,8 +105,8 @@ void rtos_app_start( void )
     /* 创建 H1 任务（Uart/Input），须在启动调度器前。 */
     h1_start();
 
-#ifdef M2_RFID
-    /* RFID 验证构建：创建 SPI1 Bus 任务（唯一事务调度者）与队列。 */
+#if defined(M2_RFID) || defined(LOCK_INTEG)
+    /* RFID/集成构建：创建 SPI1 Bus 任务（唯一事务调度者）与队列。 */
     if( bus_spi_start() != 0 )
     {
         vAssertCalled( __FILE__, __LINE__ );
@@ -126,6 +126,33 @@ void rtos_app_start( void )
     {
     }
 }
+
+#ifdef LOCK_INTEG
+/* 集成镜像外部触发一次模拟开锁：推入输入队列并唤醒 Lock 任务（替代已关闭的合成事件源）。
+ * 认证成功时由 lock_integ 调用；Lock 任务据此点亮 LED1 并在 5 s 后自动回锁。返回 1=入队成功。 */
+int rtos_app_notify_unlock( uint32_t src )
+{
+    app_event_t evt;
+
+    evt.id = ++g_event_sent;
+    evt.kind = ( src == 0u ) ? 2u : src;
+    if( s_input_queue == NULL )
+    {
+        return 0;
+    }
+    if( xQueueSend( s_input_queue, &evt, 0 ) == pdPASS )
+    {
+        g_q_sent_ok++;
+        if( s_lock_handle != NULL )
+        {
+            ( void ) xTaskNotifyGive( s_lock_handle );
+        }
+        return 1;
+    }
+    g_q_sent_fail++;
+    return 0;
+}
+#endif /* LOCK_INTEG */
 
 static void lock_task( void * arg )
 {
@@ -214,7 +241,9 @@ static void health_task( void * arg )
 static void event_task( void * arg )
 {
     TickType_t last = xTaskGetTickCount();
+#ifndef LOCK_INTEG
     app_event_t evt;
+#endif
 
     ( void ) arg;
 
@@ -222,6 +251,8 @@ static void event_task( void * arg )
     {
         vTaskDelayUntil( &last, pdMS_TO_TICKS( EVENT_PERIOD_MS ) );
 
+#ifndef LOCK_INTEG
+        /* 集成镜像关闭合成事件源：开锁只由真实认证触发，避免周期性误开锁。 */
         evt.id = ++g_event_sent;
         evt.kind = 1U;
 
@@ -237,6 +268,7 @@ static void event_task( void * arg )
         {
             g_q_sent_fail++;
         }
+#endif
     }
 }
 
