@@ -101,4 +101,13 @@ run_case test_hall_report \
     "${ROOT}/firmware/src/app/hall_report.c" \
     "${ROOT}/firmware/test/host/test_hall_report.c"
 
+# M2 RGB 状态灯逻辑（状态→颜色/闪烁/ERROR）与报告行格式化
+run_case test_rgb_indicator \
+    "${ROOT}/firmware/src/app/rgb_indicator.c" \
+    "${ROOT}/firmware/test/host/test_rgb_indicator.c"
+
+run_case test_rgb_report \
+    "${ROOT}/firmware/src/app/rgb_report.c" \
+    "${ROOT}/firmware/test/host/test_rgb_report.c"
+
 echo "[native] all host tests passed"
