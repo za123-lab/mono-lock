@@ -70,11 +70,10 @@
 #define FPM10A_ACK_NOT_FOUND      0x09u /* 搜索不到 */
 #define FPM10A_ACK_MERGE_FAIL     0x0Au /* 特征合并失败 */
 
-/*
- * 单帧内容上限：取 1024 以容纳 ReadConList 的「ACK(1)+数量(2)+索引表(容量)」。
- * FPM10A 常见容量 163（内容 166），R307 等 1000 容量模块内容 1003，仍在 1024 内。
- * 容量更大的模块需先核实，不支持时解析器返回 FPM10A_FEED_BAD_LENGTH。
- */
+/* 保留通用收包上限；0x1F 每次只返回一页。 */
+#define FPM10A_INDEX_BYTES        32u
+#define FPM10A_INDEX_SLOTS        (8u * FPM10A_INDEX_BYTES)
+#define FPM10A_INDEX_ACK_LEN      (1u + FPM10A_INDEX_BYTES)
 #define FPM10A_MAX_CONTENT        1024u
 #define FPM10A_MAX_FRAME          (11u + FPM10A_MAX_CONTENT) /* 1035 */
 #define FPM10A_MAX_PARAM          16u
@@ -112,7 +111,7 @@ int fpm10a_cmd_load_char(uint8_t buffer_id, uint16_t page_id, uint8_t *out, size
 int fpm10a_cmd_delete(uint16_t page_id, uint16_t count, uint8_t *out, size_t cap);
 int fpm10a_cmd_empty(uint8_t *out, size_t cap);
 int fpm10a_cmd_read_sys_para(uint8_t *out, size_t cap);
-int fpm10a_cmd_read_con_list(uint8_t *out, size_t cap);
+int fpm10a_cmd_read_con_list(uint8_t index_page, uint8_t *out, size_t cap);
 int fpm10a_cmd_verify_pwd(uint32_t password, uint8_t *out, size_t cap);
 int fpm10a_cmd_cancel(uint8_t *out, size_t cap);
 
@@ -183,9 +182,17 @@ int fpm10a_parse_match(const uint8_t *content, uint16_t content_len,
 int fpm10a_parse_sys_para(const uint8_t *content, uint16_t content_len,
                           uint8_t *ack, fpm10a_sys_para_t *para);
 
-/* 解析 ReadConList 应答：ack=0 时 [00, count(2), table(table_len)]，count 不得大于 table_len。 */
-int fpm10a_parse_con_list(const uint8_t *content, uint16_t content_len, uint8_t *ack,
-                          uint16_t *count, const uint8_t **table, uint16_t *table_len);
+/* 每轮从零初始化。按页追加，covered 等于可信容量后才可使用 table。 */
+typedef struct
+{
+    uint16_t covered;
+    uint16_t count;
+    uint8_t table[FPM10A_PAGE_COUNT_MAX];
+} fpm10a_index_t;
+
+/* 仅处理成功 ACK。页号由在途请求提供，模块不回显。 */
+int fpm10a_index_append(fpm10a_index_t *index, uint16_t capacity, uint8_t index_page,
+                        const uint8_t *content, uint16_t content_len);
 
 /* 索引表辅助：table 每字节 1 表示该页已存模板，0 表示空页。 */
 uint16_t fpm10a_con_list_used(const uint8_t *table, uint16_t table_len);

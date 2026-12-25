@@ -92,6 +92,9 @@ typedef enum
 } fp_write_phase_t;
 
 static fpm10a_parser_t  s_parser;
+static fpm10a_index_t   s_index;         /* 仅在本轮收齐所有索引页后发布 */
+static uint8_t          s_index_page;
+static uint8_t          s_before[(FPM10A_PAGE_COUNT_MAX + 7u) / 8u];
 static fp_op_t          s_op;
 static fp_step_t        s_step;
 static uint16_t         s_page;          /* enroll/delete 目标页 */
@@ -402,6 +405,14 @@ static void fp_op_end(int ok)
 
 static void fp_enter_step(fp_step_t st, uint32_t now)
 {
+    if (fp_step_is_conlist(st) != 0)
+    {
+        /* 每次逻辑查表重新从零开始。续页不调用 fp_enter_step。 */
+        s_index_page = 0u;
+        s_index.covered = 0u;
+        s_index.count = 0u;
+        s_pre_valid = 0u;
+    }
     s_step = st;
     s_awaiting = 0u;
     s_pending = 1u;
@@ -431,7 +442,7 @@ static void fp_start_op(fp_op_t op, fp_step_t first, uint32_t now)
     g_m2_fp_cmds++;
     s_cancel = 0u;
     s_write_phase = FP_WRITE_NONE;
-    s_unresolved = 0u;
+    s_cap_valid = 0u;
     s_pre_valid = 0u;
     s_verify_reason = 0u;
     s_op_deadline = (op == FP_OP_ENROLL) ? (now + (uint32_t)M2_FP_ENROLL_TOTAL_MS) : 0u;
@@ -473,12 +484,21 @@ static void fp_fail_timeout(void)
 static void fp_fail_parse(void)
 {
     fp_line_t l;
+    const uint8_t *pc = fpm10a_parser_content(&s_parser);
+    uint16_t clen = fpm10a_parser_content_len(&s_parser);
 
     ln_reset(&l, s_line, sizeof(s_line));
     ln_str(&l, "FP ");
     ln_str(&l, fp_op_name(s_op));
     ln_str(&l, " FAIL parse stage=");
     ln_str(&l, fp_step_name(s_step));
+    ln_str(&l, " len=");
+    ln_u32(&l, (uint32_t)clen);
+    if ((pc != NULL) && (clen >= 1u))
+    {
+        ln_str(&l, " ack=");
+        ln_ack(&l, pc[0]);
+    }
     ln_str(&l, "\r\n");
     fp_term(s_line);
     fp_op_end(0);
@@ -533,7 +553,7 @@ static int fp_build_step(uint8_t *frame, size_t cap)
     case FP_STEP_ENROLL_VERIFY:
     case FP_STEP_DELETE_VERIFY:
     case FP_STEP_EMPTY_VERIFY:
-        n = fpm10a_cmd_read_con_list(frame, cap);
+        n = fpm10a_cmd_read_con_list(s_index_page, frame, cap);
         break;
     case FP_STEP_MATCH_GEN:
     case FP_STEP_ENROLL_GEN1:
@@ -707,9 +727,9 @@ static int fp_shape_ok(fp_step_t st, uint8_t ack, uint16_t len)
     default:
         if (fp_step_is_conlist(st) != 0)
         {
-            return (len >= 3u) ? 1 : 0;
+            return (len == FPM10A_INDEX_ACK_LEN) ? 1 : 0;
         }
-        return 1;
+        return (len == 1u) ? 1 : 0;
     }
 }
 
@@ -760,9 +780,72 @@ static void fp_fail_index(const char *op)
     ln_str(&l, op);
     ln_str(&l, " FAIL stage=");
     ln_str(&l, fp_step_name(s_step));
-    ln_str(&l, " index-unknown\r\n");
+    ln_str(&l, " index-unknown block=");
+    ln_u32(&l, s_index_page);
+    ln_str(&l, " covered=");
+    ln_u32(&l, s_index.covered);
+    ln_str(&l, " cap=");
+    ln_u32(&l, s_capacity);
+    ln_str(&l, "\r\n");
     fp_term(s_line);
     fp_op_end(0);
+}
+
+/* 仅在最后一页通过覆盖检查后允许上层消费。 */
+static int fp_index_ready(const uint8_t *content, uint16_t len, uint32_t now)
+{
+    if (content[0] != FPM10A_ACK_OK)
+    {
+        fp_fail_ack(content[0]);
+        return 0;
+    }
+    if ((s_cap_valid == 0u) ||
+        (fpm10a_index_append(&s_index, s_capacity, s_index_page, content, len) != FPM10A_OK))
+    {
+        fp_fail_index(fp_op_name(s_op));
+        return 0;
+    }
+    if (s_index.covered < s_capacity)
+    {
+        s_index_page++;
+        s_deadline = now + M2_FP_CMD_TIMEOUT_MS;
+        s_pending = 1u;
+        return 0;
+    }
+    if (fpm10a_validate_index(s_index.table, s_index.covered, s_index.count,
+                              s_capacity, NULL) != FPM10A_INDEX_OK)
+    {
+        fp_fail_index(fp_op_name(s_op));
+        return 0;
+    }
+    g_m2_fp_used = s_index.count;
+    return 1;
+}
+
+/* 写前的完整占用快照。单页操作不得改变其他槽位。 */
+static void fp_snapshot(void)
+{
+    uint16_t i;
+
+    memset(s_before, 0, sizeof(s_before));
+    for (i = 0u; i < s_capacity; i++)
+    {
+        s_before[i / 8u] |= (uint8_t)(s_index.table[i] << (i % 8u));
+    }
+}
+
+static int fp_other_slots_unchanged(void)
+{
+    uint16_t i;
+
+    for (i = 0u; i < s_capacity; i++)
+    {
+        if ((i != s_page) && (s_index.table[i] != ((s_before[i / 8u] >> (i % 8u)) & 1u)))
+        {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void fp_handle_sys(uint32_t now)
@@ -841,39 +924,18 @@ static void fp_handle_sys(uint32_t now)
 
 static void fp_handle_list(uint32_t now)
 {
-    uint8_t ack = 0u;
-    uint16_t count = 0u;
-    const uint8_t *table = NULL;
-    uint16_t table_len = 0u;
-    uint16_t occ = 0u;
     fp_line_t l;
-    const uint8_t *content = fpm10a_parser_content(&s_parser);
-    uint16_t len = fpm10a_parser_content_len(&s_parser);
+    uint16_t count = s_index.count;
 
-    if (fpm10a_parse_con_list(content, len, &ack, &count, &table, &table_len) != (int)FPM10A_OK)
-    {
-        fp_fail_parse();
-        return;
-    }
-    g_m2_fp_last_ack = (uint32_t)ack;
-    if (ack != (uint8_t)FPM10A_ACK_OK)
-    {
-        fp_fail_ack(ack);
-        return;
-    }
-    if (fpm10a_validate_index(table, table_len, count, s_capacity, &occ) != (int)FPM10A_INDEX_OK)
-    {
-        fp_fail_index("LIST");
-        return;
-    }
-    g_m2_fp_used = (uint32_t)count;
     ln_reset(&l, s_line, sizeof(s_line));
     ln_str(&l, "FP LIST OK count=");
     ln_u32(&l, (uint32_t)count);
     ln_str(&l, " used=");
-    ln_u32(&l, (uint32_t)occ);
+    ln_u32(&l, (uint32_t)count);
     ln_str(&l, " pages=");
-    fp_add_pages(&l, table, table_len);
+    fp_add_pages(&l, s_index.table, s_index.covered);
+    ln_str(&l, " cap=");
+    ln_u32(&l, s_capacity);
     ln_str(&l, "\r\n");
     fp_term(s_line);
     fp_op_end(1);
@@ -882,32 +944,10 @@ static void fp_handle_list(uint32_t now)
 
 static void fp_handle_preflight(uint32_t now)
 {
-    uint8_t ack = 0u;
-    uint16_t count = 0u;
-    const uint8_t *table = NULL;
-    uint16_t table_len = 0u;
-    uint16_t occ = 0u;
-    const uint8_t *content = fpm10a_parser_content(&s_parser);
-    uint16_t len = fpm10a_parser_content_len(&s_parser);
+    const uint8_t *table = s_index.table;
     fp_line_t l;
 
-    if (fpm10a_parse_con_list(content, len, &ack, &count, &table, &table_len) != (int)FPM10A_OK)
-    {
-        fp_fail_parse();
-        return;
-    }
-    g_m2_fp_last_ack = (uint32_t)ack;
-    if (ack != (uint8_t)FPM10A_ACK_OK)
-    {
-        fp_fail_ack(ack);
-        return;
-    }
-    if (fpm10a_validate_index(table, table_len, count, s_capacity, &occ) != (int)FPM10A_INDEX_OK)
-    {
-        fp_fail_index(fp_op_name(s_op));
-        return;
-    }
-
+    fp_snapshot();
     if (s_op == FP_OP_ENROLL)
     {
         if (s_page >= s_capacity) /* 目标越界 */
@@ -969,32 +1009,10 @@ static void fp_handle_preflight(uint32_t now)
 
 static void fp_handle_recheck(uint32_t now)
 {
-    uint8_t ack = 0u;
-    uint16_t count = 0u;
-    const uint8_t *table = NULL;
-    uint16_t table_len = 0u;
-    uint16_t occ = 0u;
-    const uint8_t *content = fpm10a_parser_content(&s_parser);
-    uint16_t len = fpm10a_parser_content_len(&s_parser);
     fp_line_t l;
 
-    if (fpm10a_parse_con_list(content, len, &ack, &count, &table, &table_len) != (int)FPM10A_OK)
-    {
-        fp_fail_parse();
-        return;
-    }
-    g_m2_fp_last_ack = (uint32_t)ack;
-    if (ack != (uint8_t)FPM10A_ACK_OK)
-    {
-        fp_fail_ack(ack);
-        return;
-    }
-    if (fpm10a_validate_index(table, table_len, count, s_capacity, &occ) != (int)FPM10A_INDEX_OK)
-    {
-        fp_fail_index("ENROLL");
-        return;
-    }
-    if ((s_page >= s_capacity) || (table[s_page] != 0u))
+    if ((s_page >= s_capacity) || (s_index.table[s_page] != 0u) ||
+        (fp_other_slots_unchanged() == 0))
     {
         ln_reset(&l, s_line, sizeof(s_line));
         ln_str(&l, "FP ENROLL FAIL page=");
@@ -1015,39 +1033,14 @@ static void fp_handle_recheck(uint32_t now)
 
 static void fp_handle_verify(uint32_t now)
 {
-    uint8_t ack = 0u;
-    uint16_t count = 0u;
-    const uint8_t *table = NULL;
-    uint16_t table_len = 0u;
-    uint16_t occ = 0u;
-    const uint8_t *content = fpm10a_parser_content(&s_parser);
-    uint16_t len = fpm10a_parser_content_len(&s_parser);
+    uint16_t count = s_index.count;
     fp_line_t l;
     int used;
     int timeout = (s_verify_reason != 0u);
 
-    if (fpm10a_parse_con_list(content, len, &ack, &count, &table, &table_len) != (int)FPM10A_OK)
-    {
-        fp_fail_parse();
-        return;
-    }
-    g_m2_fp_last_ack = (uint32_t)ack;
-    if (ack != (uint8_t)FPM10A_ACK_OK)
-    {
-        fp_fail_ack(ack);
-        return;
-    }
-    if (fpm10a_validate_index(table, table_len, count, s_capacity, &occ) != (int)FPM10A_INDEX_OK)
-    {
-        /* 核对索引不可信：写结果未知，隔离受影响页，禁止报成功。 */
-        fp_fail_index(fp_op_name(s_op));
-        return;
-    }
-    g_m2_fp_used = (uint32_t)count;
-
     if (s_step == FP_STEP_EMPTY_VERIFY)
     {
-        int empty = ((count == 0u) && (occ == 0u)) ? 1 : 0;
+        int empty = (count == 0u) ? 1 : 0;
         ln_reset(&l, s_line, sizeof(s_line));
         if (empty != 0)
         {
@@ -1057,6 +1050,7 @@ static void fp_handle_verify(uint32_t now)
             }
             else
             {
+                s_unresolved = 0u;
                 ln_str(&l, "FP EMPTY OK count=0\r\n");
             }
             fp_term(s_line);
@@ -1067,7 +1061,7 @@ static void fp_handle_verify(uint32_t now)
             ln_str(&l, timeout != 0 ? "FP EMPTY FAIL timeout count=" : "FP EMPTY FAIL count=");
             ln_u32(&l, (uint32_t)count);
             ln_str(&l, " used=");
-            ln_u32(&l, (uint32_t)occ);
+            ln_u32(&l, (uint32_t)count);
             ln_str(&l, "\r\n");
             fp_term(s_line);
             s_unresolved = 1u;
@@ -1076,7 +1070,12 @@ static void fp_handle_verify(uint32_t now)
         return;
     }
 
-    used = (int)table[s_page];
+    if ((s_page >= s_capacity) || (fp_other_slots_unchanged() == 0))
+    {
+        fp_fail_index(fp_op_name(s_op));
+        return;
+    }
+    used = (int)s_index.table[s_page];
 
     if (s_step == FP_STEP_ENROLL_VERIFY)
     {
@@ -1172,6 +1171,10 @@ static void fp_handle_response(uint32_t now)
     }
     s_awaiting = 0u;
     g_m2_fp_last_ack = (uint32_t)ack;
+    if ((fp_step_is_conlist(s_step) != 0) && (fp_index_ready(content, len, now) == 0))
+    {
+        return;
+    }
 
     switch (s_step)
     {
@@ -1644,6 +1647,10 @@ static void fp_handle_line(const uint8_t *line, uint16_t len, uint32_t now)
     {
         fp_start_op(FP_OP_LIST, FP_STEP_LIST_SYS, now);
     }
+    else if (s_unresolved != 0u)
+    {
+        fp_prompt("FP BAD unresolved write, inspect list before recovery\r\n");
+    }
     else if (fp_cmd_is(t, len, "match") != 0)
     {
         fp_start_op(FP_OP_MATCH, FP_STEP_MATCH_SYS, now);
@@ -1750,7 +1757,7 @@ void m2_finger_loop(uint32_t loopn, uint32_t now_ms)
         s_cmd_len = 0u;
         s_cmd_overflow = 0u;
         g_m2_fp_init_done = 1u;
-        fp_prompt("FP READY\r\n");
+        fp_prompt("FP READY build=m2-bitmap-r3\r\n");
     }
 
     fp_console(now_ms);

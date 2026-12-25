@@ -206,9 +206,13 @@ int fpm10a_cmd_read_sys_para(uint8_t *out, size_t cap)
     return fpm10a_build_command((uint8_t)FPM10A_CMD_READ_SYS_PARA, NULL, 0u, out, cap);
 }
 
-int fpm10a_cmd_read_con_list(uint8_t *out, size_t cap)
+int fpm10a_cmd_read_con_list(uint8_t index_page, uint8_t *out, size_t cap)
 {
-    return fpm10a_build_command((uint8_t)FPM10A_CMD_READ_CON_LIST, NULL, 0u, out, cap);
+    if ((uint32_t)index_page * FPM10A_INDEX_SLOTS >= FPM10A_PAGE_COUNT_MAX)
+    {
+        return (int)FPM10A_ERR_RANGE;
+    }
+    return fpm10a_build_command((uint8_t)FPM10A_CMD_READ_CON_LIST, &index_page, 1u, out, cap);
 }
 
 int fpm10a_cmd_verify_pwd(uint32_t password, uint8_t *out, size_t cap)
@@ -523,39 +527,37 @@ int fpm10a_parse_sys_para(const uint8_t *content, uint16_t content_len,
     return (int)FPM10A_OK;
 }
 
-int fpm10a_parse_con_list(const uint8_t *content, uint16_t content_len, uint8_t *ack,
-                          uint16_t *count, const uint8_t **table, uint16_t *table_len)
+int fpm10a_index_append(fpm10a_index_t *index, uint16_t capacity, uint8_t index_page,
+                        const uint8_t *content, uint16_t content_len)
 {
-    if ((content == NULL) || (ack == NULL) || (count == NULL) ||
-        (table == NULL) || (table_len == NULL))
+    uint32_t base = (uint32_t)index_page * FPM10A_INDEX_SLOTS;
+    uint16_t i;
+    uint8_t used;
+
+    if ((index == NULL) || (content == NULL))
     {
         return (int)FPM10A_ERR_ARG;
     }
-    *count = 0u;
-    *table = NULL;
-    *table_len = 0u;
-    if (content_len < 1u)
+    if ((capacity > FPM10A_PAGE_COUNT_MAX) || (base >= capacity) ||
+        (base != index->covered))
+    {
+        return (int)FPM10A_ERR_RANGE;
+    }
+    if (content_len < FPM10A_INDEX_ACK_LEN)
     {
         return (int)FPM10A_ERR_SHORT;
     }
-    *ack = content[0];
-    if (*ack != (uint8_t)FPM10A_ACK_OK)
+    if ((content_len != FPM10A_INDEX_ACK_LEN) || (content[0] != FPM10A_ACK_OK))
     {
-        return (int)FPM10A_OK;
-    }
-    if (content_len < 3u)
-    {
-        return (int)FPM10A_ERR_SHORT;
-    }
-    *count = fpm_rd16(&content[1]);
-    *table = &content[3];
-    *table_len = (uint16_t)(content_len - 3u);
-    if (*count > *table_len)
-    {
-        *count = 0u;
-        *table = NULL;
-        *table_len = 0u;
         return (int)FPM10A_ERR_FORMAT;
+    }
+    /* 低位优先。末页只取实际容量以内的位，不把填充位算成模板。 */
+    for (i = 0u; (i < FPM10A_INDEX_SLOTS) && (base + i < capacity); i++)
+    {
+        used = (uint8_t)((content[1u + i / 8u] >> (i % 8u)) & 1u);
+        index->table[base + i] = used;
+        index->count += used;
+        index->covered++;
     }
     return (int)FPM10A_OK;
 }

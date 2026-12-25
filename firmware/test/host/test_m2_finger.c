@@ -114,6 +114,7 @@ void bsp_usart2_init(void) {}
 /* ---------------- USART2 TX（捕获命令字） ---------------- */
 #define MAXTX 512
 static uint8_t tx_cmds[MAXTX];
+static uint8_t tx_pages[MAXTX];
 static int tx_n;
 static int g_send_fail;
 
@@ -127,6 +128,7 @@ int bsp_usart2_send(const uint8_t *p, uint32_t len)
     if (tx_n < MAXTX)
     {
         tx_cmds[tx_n] = p[9];
+        tx_pages[tx_n] = (len == 13u) ? p[10] : 0xFFu;
         tx_n++;
     }
     return 0;
@@ -345,10 +347,16 @@ static void sys_para(uint8_t *out, uint16_t capacity)
 static uint16_t con_list(uint8_t *out, const uint8_t *table, uint16_t cap, uint16_t count)
 {
     out[0] = (uint8_t)FPM10A_ACK_OK;
-    out[1] = (uint8_t)((count >> 8) & 0xFFu);
-    out[2] = (uint8_t)(count & 0xFFu);
-    memcpy(&out[3], table, cap);
-    return (uint16_t)(3u + cap);
+    uint16_t i;
+    uint16_t used = 0u;
+    memset(out + 1, 0, 32u);
+    for (i = 0u; i < cap; i++)
+    {
+        out[1u + i / 8u] |= (uint8_t)(table[i] << (i % 8u));
+        used += table[i];
+    }
+    CHECK(used == count);
+    return 33u;
 }
 static uint16_t search_ok(uint8_t *out, uint16_t page, uint16_t score)
 {
@@ -799,12 +807,12 @@ static void test_f04_search_range(void)
  * F05：容量/索引一致性。空库校验、矛盾索引不得报 OK。
  * ===================================================================== */
 
-/* 清库后 count=0 但表仍占用 → 不得 EMPTY OK。 */
+/* 清库后表仍占用 → 不得 EMPTY OK。 */
 static void test_f05_empty_inconsistent(void)
 {
     uint8_t sys[17];
     uint8_t t0[2] = { 0u, 0u };
-    uint8_t tv[2] = { 1u, 1u }; /* 矛盾：count 声称 0，但表仍占用 */
+    uint8_t tv[2] = { 1u, 1u }; /* 清库后仍占用 */
     uint8_t c[80];
     uint16_t n;
     uint8_t ok = (uint8_t)FPM10A_ACK_OK;
@@ -821,8 +829,8 @@ static void test_f05_empty_inconsistent(void)
     tick(10u); inject(c, n);              /* 1F 写前索引 */
     tick(10u); inject(&ok, 1u);           /* 0D Empty ACK */
     tick(10u);                             /* 1F 核对已发 */
-    /* 核对返回 count=0 但表 [1,1] 仍占用 */
-    { uint8_t cc[8]; cc[0]=(uint8_t)FPM10A_ACK_OK; cc[1]=0u; cc[2]=0u; cc[3]=tv[0]; cc[4]=tv[1]; inject(cc, 5u); }
+    n = con_list(c, tv, 2u, 2u);
+    inject(c, n);
     tick(10u);
 
     pump(10u, 50);
@@ -1001,8 +1009,142 @@ static void test_reply_retry_visible(void)
     CHECK(out_has("SYS OK"));
 }
 
+static void test_paged_index(void)
+{
+    uint8_t sys[17];
+    uint8_t first[33] = {0};
+    uint8_t last[33] = {0};
+    uint8_t occupied[33] = {0};
+    uint8_t bad = 1u;
+    int i;
+
+    g_case = "cap300-list";
+    sys_para(sys, 300u);
+    fp_reset();
+    add(0x0F, sys, 17u);
+    add(0x1F, first, 33u);
+    add(0x1F, last, 33u);
+    feed("list");
+    pump(10u, 30);
+    CHECK(out_has("FP LIST OK count=0 used=0"));
+    CHECK(tx_n == 3 && tx_pages[1] == 0u && tx_pages[2] == 1u);
+
+    first[1] = 1u;
+    first[32] = 0x80u;
+    last[1] = 1u;
+    last[6] = 0x18u;
+    fp_reset();
+    add(0x0F, sys, 17u);
+    add(0x1F, first, 33u);
+    add(0x1F, last, 33u);
+    feed("list");
+    pump(10u, 30);
+    CHECK(out_has("count=4 used=4 pages=0,255,256,299 cap=300"));
+
+    g_case = "cap300-blocked";
+    for (i = 0; i < 5; i++)
+    {
+        fp_reset();
+        add(0x0F, sys, 17u);
+        add(0x1F, first, 33u);
+        if (i == 0) add(0x1F, last, 33u);
+        if (i == 1) add(0x1F, last, 32u);
+        if (i == 2) add(0x1F, &bad, 1u);
+        if (i == 3) add(0x1F, last, 33u);
+        feed((i == 0) ? "enroll 299" : ((i == 3) ? "enroll 300" : "enroll 1"));
+        pump(10u, 200);
+        CHECK(op_done() && out_has("FP ENROLL FAIL"));
+        CHECK(count_cmd(0x01) == 0 && count_cmd(0x06) == 0);
+        CHECK(count_cmd(0x1F) == 2);
+    }
+
+    g_case = "cap300-enroll";
+    for (i = 0; i < 3; i++)
+    {
+        fp_reset();
+        memset(last, 0, sizeof(last));
+        occupied[6] = 8u; /* 256 + 43 */
+        add(0x0F, sys, 17u);
+        add(0x1F, first, 33u);
+        add(0x1F, last, 33u);
+        add_ack(0x01, 0u);
+        add_ack(0x02, 0u);
+        add_ack(0x01, FPM10A_ACK_NO_FINGER);
+        add_ack(0x01, 0u);
+        add_ack(0x02, 0u);
+        add_ack(0x05, 0u);
+        add(0x1F, first, 33u);
+        add(0x1F, (i == 1) ? occupied : last, 33u);
+        add_ack(0x06, 0u);
+        add(0x1F, (i == 2) ? last : first, 33u);
+        add(0x1F, occupied, 33u);
+        feed("enroll 299");
+        pump(10u, 400);
+        CHECK(op_done());
+        CHECK(count_cmd(0x06) == ((i == 1) ? 0 : 1));
+        CHECK(out_has("FP ENROLL OK page=299 count=3") == (i == 0));
+        CHECK(count_cmd(0x1F) == ((i == 1) ? 4 : 6));
+        if (i == 0)
+        {
+            CHECK(tx_pages[1] == 0 && tx_pages[2] == 1);
+            CHECK(tx_pages[9] == 0 && tx_pages[10] == 1);
+            CHECK(tx_pages[12] == 0 && tx_pages[13] == 1);
+        }
+    }
+
+    g_case = "cap300-delete";
+    for (i = 0; i < 2; i++)
+    {
+        int before;
+        fp_reset();
+        add(0x0F, sys, 17u);
+        add(0x1F, first, 33u);
+        add(0x1F, occupied, 33u);
+        add_ack(0x0C, 0u);
+        add(0x1F, first, 33u);
+        if (i == 0) add(0x1F, last, 33u);
+        feed("delete 299");
+        pump(10u, 200);
+        CHECK(op_done() && count_cmd(0x0C) == 1 && count_cmd(0x1F) == 4);
+        CHECK(out_has("FP DEL OK page=299 count=2") == (i == 0));
+        if (i == 1)
+        {
+            CHECK(out_has("FP DEL FAIL timeout"));
+            before = tx_n;
+            feed("enroll 299");
+            tick(10u);
+            CHECK(tx_n == before && out_has("unresolved write"));
+            feed("list");
+            tick(10u);
+            CHECK(tx_n == before + 1 && tx_cmds[before] == 0x0F);
+        }
+    }
+
+    g_case = "cap256";
+    fp_reset();
+    sys_para(sys, 256u);
+    add(0x0F, sys, 17u);
+    add(0x1F, first, 33u);
+    feed("list");
+    pump(10u, 30);
+    CHECK(count_cmd(0x1F) == 1 && tx_pages[1] == 0u);
+    CHECK(out_has("pages=0,255 cap=256"));
+
+    g_case = "cap1000";
+    fp_reset();
+    sys_para(sys, 1000u);
+    last[29] = 0x80u;
+    add(0x0F, sys, 17u);
+    for (i = 0; i < 4; i++) add(0x1F, last, 33u);
+    feed("list");
+    pump(10u, 30);
+    CHECK(out_has("pages=231,487,743,999"));
+    CHECK(tx_n == 5 && tx_pages[3] == 2u && tx_pages[4] == 3u);
+}
+
 int main(void)
 {
+    test_paged_index();
     test_f01c_enroll_ok();
     test_f01a_page_occupied();
     test_f01b_recheck_occupied();

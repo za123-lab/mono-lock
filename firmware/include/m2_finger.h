@@ -7,12 +7,12 @@
  * 命令（发送时以换行结束，自动忽略 \r）：
  *   help            打印命令列表
  *   info            读取系统参数（容量/安全等级/包大小/波特率设置），不发写命令
- *   list            读取指纹库索引表，列出已用 pageID 与数量
- *   match           两次采集链路：ReadSysPara → GenImg → Img2Tz(1) → Search(1,0,容量)
- *   enroll <page>   录入：GenImg+Img2Tz(1) → GenImg+Img2Tz(2) → RegModel → Store(page) → 索引复核
+ *   list            按容量分页读取 0x1F 位图，收齐后列出已用 pageID 与数量
+ *   match           单次采集链路：ReadSysPara → GenImg → Img2Tz(1) → Search(1,0,容量)
+ *   enroll <page>   预检 → 采集1 → 抬指 → 采集2 → 合并 → 复查 → Store(page) → 索引复核
  *   delete <page>   删除单页：Delete(page,1) → 索引复核
  *   empty           清空指纹库：Empty → 索引复核
- *   cancel          发送 Cancel 取消当前指令
+ *   cancel          写前撤销，写已发出则只读核对
  *
  * 说明：
  *   - 仅验证用，不接入认证；page 由用户显式给出，代码不自动选页、不覆盖未知槽位。

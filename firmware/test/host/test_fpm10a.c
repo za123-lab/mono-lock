@@ -208,12 +208,17 @@ static void test_command_vectors(void)
         CHECK(n == 12);
         CHECK(bytes_equal(buf, exp, sizeof(exp)));
     }
-    /* ReadConList: 01 00 03 1F, sum = 01+03+1F = 23 */
+    /* ReadConList(0x1F, index_page=1): 内容 1F 01, LEN=00 04, sum = 01+04+1F+01 = 25 */
     {
         static const uint8_t exp[] = { 0xEF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
-                                       0x00, 0x03, 0x1F, 0x00, 0x23 };
-        n = fpm10a_cmd_read_con_list(buf, sizeof(buf));
-        CHECK(n == 12);
+                                       0x00, 0x04, 0x1F, 0x01, 0x00, 0x25 };
+        n = fpm10a_cmd_read_con_list(0u, buf, sizeof(buf));
+        CHECK(n == 13 && buf[10] == 0u && buf[12] == 0x24u);
+        CHECK(fpm10a_cmd_read_con_list(3u, buf, sizeof(buf)) == 13);
+        CHECK(buf[10] == 3u && buf[12] == 0x27u);
+        CHECK(fpm10a_cmd_read_con_list(4u, buf, sizeof(buf)) == FPM10A_ERR_RANGE);
+        n = fpm10a_cmd_read_con_list(1u, buf, sizeof(buf));
+        CHECK(n == 13);
         CHECK(bytes_equal(buf, exp, sizeof(exp)));
     }
     /* VerifyPwd(0): 01 00 07 13 00 00 00 00, sum = 01+07+13 = 1B */
@@ -620,36 +625,14 @@ static void test_parse_sys_para(void)
 
 static void test_parse_con_list(void)
 {
-    /* ack 0 + count=3 + 表长 163，页 1/2/5 已用。 */
-    uint8_t content[3u + 163u];
-    static const uint8_t fail[] = { 0x02 };
-    const uint8_t *table;
-    uint16_t table_len;
-    uint16_t count;
-    uint8_t ack;
-    uint16_t i;
+    fpm10a_index_t index = {0};
+    uint8_t content[34] = {0};
+    const uint8_t *table = index.table;
+    uint16_t table_len = 163u;
 
-    for (i = 0u; i < (uint16_t)sizeof(content); i++)
-    {
-        content[i] = 0u;
-    }
-    content[0] = 0x00u;
-    content[1] = 0x00u;
-    content[2] = 0x03u;
-    content[3u + 1u] = 1u;
-    content[3u + 2u] = 1u;
-    content[3u + 5u] = 1u;
-
-    table = NULL;
-    table_len = 0u;
-    count = 0u;
-    ack = 0xFFu;
-    CHECK(fpm10a_parse_con_list(content, (uint16_t)sizeof(content), &ack, &count,
-                                &table, &table_len) == FPM10A_OK);
-    CHECK(ack == 0x00u);
-    CHECK(count == 3u);
-    CHECK(table == &content[3]);
-    CHECK(table_len == 163u);
+    content[1] = 0x26u; /* 页 1、2、5 */
+    CHECK(fpm10a_index_append(&index, 163u, 0u, content, 33u) == FPM10A_OK);
+    CHECK(index.count == 3u && index.covered == 163u);
     CHECK(fpm10a_con_list_used(table, table_len) == 3u);
     CHECK(fpm10a_con_list_page_used(table, table_len, 0u) == 0);
     CHECK(fpm10a_con_list_page_used(table, table_len, 1u) == 1);
@@ -663,40 +646,35 @@ static void test_parse_con_list(void)
     CHECK(fpm10a_con_list_next_page(table, table_len, 162u) == 0xFFFFu);
     CHECK(fpm10a_con_list_next_page(table, table_len, 0xFFFFu) == 0xFFFFu);
 
-    /* 失败确认码：输出归零。 */
-    table = content;
-    table_len = 7u;
-    count = 9u;
-    ack = 0xFFu;
-    CHECK(fpm10a_parse_con_list(fail, 1u, &ack, &count, &table, &table_len) == FPM10A_OK);
-    CHECK(ack == 0x02u);
-    CHECK(count == 0u);
-    CHECK(table == NULL);
-    CHECK(table_len == 0u);
-
-    /* 数量大于表长：格式错误。 */
-    content[1] = 0x01u;
-    content[2] = 0x00u; /* count=256 > 163 */
-    CHECK(fpm10a_parse_con_list(content, (uint16_t)sizeof(content), &ack, &count,
-                                &table, &table_len) == FPM10A_ERR_FORMAT);
-    CHECK(count == 0u);
-    CHECK(table == NULL);
-
-    /* 短包与空指针。 */
-    CHECK(fpm10a_parse_con_list(content, 2u, &ack, &count, &table, &table_len) ==
-          FPM10A_ERR_SHORT);
-    CHECK(fpm10a_parse_con_list(content, 0u, &ack, &count, &table, &table_len) ==
-          FPM10A_ERR_SHORT);
-    CHECK(fpm10a_parse_con_list(NULL, 5u, &ack, &count, &table, &table_len) ==
-          FPM10A_ERR_ARG);
-    CHECK(fpm10a_parse_con_list(content, 5u, NULL, &count, &table, &table_len) ==
-          FPM10A_ERR_ARG);
-    CHECK(fpm10a_parse_con_list(content, 5u, &ack, NULL, &table, &table_len) ==
-          FPM10A_ERR_ARG);
-    CHECK(fpm10a_parse_con_list(content, 5u, &ack, &count, NULL, &table_len) ==
-          FPM10A_ERR_ARG);
-    CHECK(fpm10a_parse_con_list(content, 5u, &ack, &count, &table, NULL) ==
-          FPM10A_ERR_ARG);
+    index.covered = 0u;
+    index.count = 0u;
+    CHECK(fpm10a_index_append(NULL, 300u, 0u, content, 33u) == FPM10A_ERR_ARG);
+    CHECK(fpm10a_index_append(&index, 300u, 0u, NULL, 33u) == FPM10A_ERR_ARG);
+    CHECK(fpm10a_index_append(&index, 0u, 0u, content, 33u) == FPM10A_ERR_RANGE);
+    CHECK(fpm10a_index_append(&index, 1001u, 0u, content, 33u) == FPM10A_ERR_RANGE);
+    CHECK(fpm10a_index_append(&index, 300u, 1u, content, 33u) == FPM10A_ERR_RANGE);
+    CHECK(fpm10a_index_append(&index, 300u, 0u, content, 32u) == FPM10A_ERR_SHORT);
+    CHECK(fpm10a_index_append(&index, 300u, 0u, content, 34u) == FPM10A_ERR_FORMAT);
+    content[0] = 1u;
+    CHECK(fpm10a_index_append(&index, 300u, 0u, content, 33u) == FPM10A_ERR_FORMAT);
+    CHECK(index.count == 0u && index.covered == 0u);
+    content[0] = 0u;
+    content[1] = 0x81u;
+    content[2] = 1u;
+    content[32] = 0x80u;
+    CHECK(fpm10a_index_append(&index, 300u, 0u, content, 33u) == FPM10A_OK);
+    CHECK(index.covered == 256u && index.count == 4u);
+    CHECK(table[0] && table[7] && table[8] && table[255]);
+    CHECK(!table[1] && !table[2] && !table[5]);
+    CHECK(fpm10a_index_append(&index, 300u, 0u, content, 33u) == FPM10A_ERR_RANGE);
+    content[1] = 1u;
+    content[2] = 0u;
+    content[6] = 0xF8u; /* 299 有效，300..303 及 511 忽略 */
+    CHECK(fpm10a_index_append(&index, 300u, 1u, content, 33u) == FPM10A_OK);
+    CHECK(index.covered == 300u && index.count == 6u);
+    CHECK(table[256] && table[299] && !table[298]);
+    CHECK(fpm10a_index_append(&index, 300u, 2u, content, 33u) == FPM10A_ERR_RANGE);
+    CHECK(fpm10a_validate_index(table, index.covered, index.count, 300u, NULL) == FPM10A_INDEX_OK);
 
     /* 辅助函数空指针安全。 */
     CHECK(fpm10a_con_list_used(NULL, 10u) == 0u);
