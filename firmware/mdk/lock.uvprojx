@@ -443,6 +443,9 @@
             <File><FileName>tts_queue.c</FileName><FileType>1</FileType><FilePath>..\src\app\tts_queue.c</FilePath></File>
             <File><FileName>bsp_usart6_tx.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_usart6_tx.c</FilePath></File>
             <File><FileName>m2_tts.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_tts.c</FilePath></File>
+            <File><FileName>fpm10a.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\fpm10a.c</FilePath></File>
+            <File><FileName>bsp_usart2.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_usart2.c</FilePath></File>
+            <File><FileName>m2_finger.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_finger.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>

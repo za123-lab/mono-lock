@@ -429,12 +429,12 @@ void bsp_uart1_tx_byte(uint8_t b)
     USART1->DR = (uint16_t)b;
 }
 
-#ifdef M2_TTS
+#if defined(M2_TTS) || defined(M2_FINGER)
 /*
- * 读取 USART1 RX 循环 DMA 已收到的新增字节（仅 M2_TTS 验证构建编译）。
+ * 读取 USART1 RX 循环 DMA 已收到的新增字节（仅 M2_TTS / M2_FINGER 验证构建编译）。
  * 用独立读指针 s_drain_pos，按 DMA 当前写位置（NDTR）计算可读区间，不改动 uart_rx_account
  * 的分段记账。低速人工输入下不会落后超过一圈；若整圈被覆盖则以当前写位置为准。
- * 默认构建不定义 M2_TTS，本段整体不编译，默认镜像与基线逐字节一致。
+ * 默认构建不定义这些宏，本段整体不编译，默认镜像与基线逐字节一致。
  */
 static uint16_t s_drain_pos;
 

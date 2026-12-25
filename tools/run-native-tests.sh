@@ -120,4 +120,9 @@ run_case test_tts_queue \
     "${ROOT}/firmware/src/app/tts_queue.c" \
     "${ROOT}/firmware/test/host/test_tts_queue.c"
 
+# M2/FW1 FPM10A 指纹协议核（组帧向量/流式收包/校验与长度错误/响应解析/索引表）
+run_case test_fpm10a \
+    "${ROOT}/firmware/src/drivers/fpm10a.c" \
+    "${ROOT}/firmware/test/host/test_fpm10a.c"
+
 echo "[native] all host tests passed"
