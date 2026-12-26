@@ -1,0 +1,242 @@
+/*
+ * net_board —— 板端 v6 协议会话引擎（HELLO/SYNC/STAT/AUTH/SETPW 及管理指令）。
+ *
+ * 依据：docs/04-通信协议.md（RFC 7464 记录、紧凑 JSON 子集、v6 字段顺序/错误码/WAIT 与终态）、
+ *       docs/38-网络接入接口契约-v040-N1N3.md（连接状态/会话/投递/回包）、
+ *       docs/07（管理口令加盐验证、失败锁定跨重连保留、断线清授权）。
+ *
+ * 边界：
+ *   - 纯 C、无 HAL/RTOS/mbedtls 依赖；不直接触碰锁控逻辑；
+ *   - 传输明文由上层（net_tls 解密后）喂入 net_board_feed()，输出经 ops.write()
+ *     （板端绑定 net_tls_write）发送；TLS 未建立前不得调用 net_board_connection_up()；
+ *   - 所有管理动作经 ops 回调投递（板端绑定 01 的 rtos_admin_submit / 会话守卫 /
+ *     lock_integ 管理 API），本模块不直接修改权限或凭据；
+ *   - AUTH 仅通过 ops.password_verify()（加盐哈希）校验，不保存口令明文；
+ *     连续失败 5 次锁定 300 秒（通过 ops.lockout_load/save 跨重连/重启保留）；
+ *   - 断线（net_board_connection_down）立即清空管理会话、取消异步操作、清空待决
+ *     请求与回放状态；重连必须重新 HELLO → SYNC → STAT，不重放任何写指令。
+ */
+#ifndef NET_BOARD_H
+#define NET_BOARD_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define NET_BOARD_MAX_RECORD      2048u /* 单条 v6 记录上限（含 0x1E 与 0x0A） */
+#define NET_BOARD_ARGS_MAX        288u  /* 入站 payload 原文/字符串缓冲上限 */
+#define NET_BOARD_WIRE_MAX        1536u /* 单条出站记录缓冲上限 */
+#define NET_BOARD_OUT_BUF_SIZE    4096u /* 出站环形缓冲 */
+#define NET_BOARD_CACHE_DEPTH     4u    /* 重复请求应答缓存深度 */
+#define NET_BOARD_REPLY_MAX       384u  /* 缓存单条应答 wire 上限 */
+
+#define NET_BOARD_SESSION_MS      300000u /* 管理会话空闲 300 s */
+#define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
+#define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
+#define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
+#define NET_BOARD_ADMIN_OP_MASK   0x7Eu   /* bit1..bit6：改密/解绑/录卡/删卡/录指纹/删指纹 */
+
+/* 管理操作号（与 lock_integ_admin_op_t 一致；本头不引入 lock_integ.h）。 */
+#define NET_BOARD_OP_PIN_SET      1u
+#define NET_BOARD_OP_CARD_ENROLL  3u
+#define NET_BOARD_OP_CARD_REVOKE  4u
+#define NET_BOARD_OP_FP_ENROLL    5u
+#define NET_BOARD_OP_FP_DELETE    6u
+
+/* 事件窗口事件（由 ops.sync_next/live_poll 提供，与 lock_event_t 字段对应）。 */
+#define NET_BOARD_EV_UNLOCK       0u
+#define NET_BOARD_EV_DENY         1u
+
+typedef struct
+{
+    uint64_t id;           /* 事件号（1..2^53-1） */
+    uint64_t occurred_ms;  /* 发生时间 UTC 毫秒，0=未知 */
+    uint8_t  time_trusted; /* 1=时间可信 */
+    uint8_t  kind;         /* NET_BOARD_EV_UNLOCK / DENY */
+    char     method;       /* 'P','R','F','U','T' */
+    uint32_t person_id;    /* 网关 userId，0=未绑定 */
+    uint16_t page;         /* F: 指纹页号 0..999 */
+    uint8_t  uid[10];      /* R: 原始 UID 字节 */
+    uint8_t  uid_len;      /* R: 4/7/10，其他 0 */
+} net_board_event_t;
+
+typedef struct
+{
+    uint32_t req_id;     /* 本模块分配的操作号（结果原样回填） */
+    uint8_t  op;         /* NET_BOARD_OP_* / lock_integ_admin_op_t */
+    uint32_t user_id;
+    uint32_t timeout_ms;
+    uint16_t page;
+    uint8_t  uid[10];
+    uint8_t  uid_len;
+    char     pin[7];     /* 6 位数字 + NUL（仅 PIN_SET） */
+} net_board_admin_req_t;
+
+typedef struct
+{
+    uint32_t req_id;
+    uint8_t  op;
+    int32_t  rc;         /* 0=成功；负值同 lock_integ 错误码 */
+    uint16_t page;
+    uint8_t  uid[10];    /* CARDADD 成功终态 UID（01 接口补充后填入；无则 uid_len=0） */
+    uint8_t  uid_len;
+} net_board_admin_result_t;
+
+typedef struct
+{
+    void *user;
+
+    /* 设备快照（STAT）：0=成功，写入 state(0..8)/cards(0..256)/fps(0..1000)。 */
+    int (*stat)(void *user, uint8_t *state, uint16_t *cards, uint16_t *fps);
+
+    /* 管理口令加盐哈希校验：1=匹配，0=不匹配，<0=错误。password 为 UTF-8 字节（NUL 结尾）。 */
+    int (*password_verify)(void *user, const char *password, size_t len);
+
+    /* AUTH 失败计数/锁定截止（Unix 秒）持久化（可为 NULL）。 */
+    int (*lockout_load)(void *user, uint8_t *fails, uint32_t *until_unix);
+    int (*lockout_save)(void *user, uint8_t fails, uint32_t until_unix);
+
+    /* 管理会话守卫（01 rtos_admin_session_open/close）；返回 0 成功。 */
+    int (*session_open)(void *user, uint32_t session_id, uint32_t op_mask);
+    void (*session_close)(void *user, uint32_t session_id);
+
+    /* 管理请求投递（01 rtos_admin_submit）：0=已入队，-2=忙，-1=参数错。 */
+    int (*admin_submit)(void *user, const net_board_admin_req_t *req);
+    /* 结果轮询（01 rtos_admin_take_result）：1=取到，0=无。 */
+    int (*admin_poll)(void *user, net_board_admin_result_t *res);
+    /* 断线取消进行中的异步管理操作（01 lock_integ_admin_cancel）。 */
+    void (*admin_cancel)(void *user);
+
+    /* 远程开锁共享入口（01 接线）：0=已受理，负值错误（-8 未授权/-23 忙/-1 参数）。 */
+    int (*remote_unlock)(void *user, uint32_t session_id);
+
+    /* 可选只读查询（NULL → 返回 BUSY 1）。 */
+    int (*pw_info)(void *user, uint32_t *user_id); /* 0=成功，*user_id=0 表示未绑定 */
+    int (*cards_count)(void *user, uint16_t *count);
+    int (*fpcnt)(void *user, uint16_t *count);
+
+    /* 事件窗口（01/05 接线）：sync_plan 返回 0 或 10(CONFLICT)；sync_next 返回 1=取到。 */
+    int (*sync_plan)(void *user, uint64_t after_id, uint32_t *count, int *conflict);
+    int (*sync_next)(void *user, uint64_t after_id, uint32_t *index_io, net_board_event_t *ev);
+    int (*live_poll)(void *user, uint64_t after_cursor, net_board_event_t *ev);
+    int (*event_reserve)(void *user, uint64_t *id);
+
+    /* 可信时间：HELLO/TIME 校时（0=成功）；UTC 毫秒（*trusted=1 可信，否则 0）。 */
+    int (*time_set)(void *user, uint32_t unix_sec);
+    uint64_t (*utc_ms)(void *user, uint8_t *trusted);
+
+    /* 输出：把已编码记录交给 TLS 发送；>0 已消耗字节数，0=忙（稍后重试），<0=失败。 */
+    int (*write)(void *user, const uint8_t *data, size_t len);
+
+    /* 可选诊断（不含口令/PIN/UID/密钥）。 */
+    void (*on_log)(void *user, const char *msg);
+} net_board_ops_t;
+
+typedef struct
+{
+    uint64_t seq;
+    char     op[12];
+    uint16_t payload_len;
+    char     payload[NET_BOARD_ARGS_MAX];
+    uint16_t wire_len;
+    char     wire[NET_BOARD_REPLY_MAX];
+} net_board_cache_entry_t;
+
+typedef struct
+{
+    char     device_id[49];
+    char     firmware[49];
+    net_board_ops_t ops;
+
+    /* 连接/握手状态 */
+    uint8_t  hello_sent;
+    uint8_t  hello_done;
+    uint8_t  synced;
+    uint8_t  stat_sent;
+    uint8_t  fatal;
+    uint32_t hello_started_ms;
+    uint64_t hello_seq;
+
+    /* 请求去重 */
+    uint64_t max_req_seq;
+    net_board_cache_entry_t cache[NET_BOARD_CACHE_DEPTH];
+    uint8_t  cache_next;
+
+    /* 管理会话与锁定 */
+    uint32_t admin_session;
+    uint32_t admin_at_ms;
+    uint32_t session_counter;
+    uint8_t  auth_fails;
+    uint32_t lock_until_ms;
+    uint32_t lock_until_unix;
+
+    /* 异步管理操作 */
+    uint8_t  pending_valid;
+    uint8_t  pending_reply_sent; /* 1=CARDADD/FPADD 已回 WAIT，仅等终态事件 */
+    uint8_t  pending_op;
+    uint32_t pending_seq;
+    uint32_t pending_req_id;
+    uint16_t pending_payload_len;
+    char     pending_payload[NET_BOARD_ARGS_MAX];
+    uint32_t pending_started_ms;
+    uint32_t next_req_id;
+
+    /* SYNC 回放与实时事件 */
+    uint8_t  replay_active;
+    uint64_t replay_after_id;
+    uint32_t replay_index;
+    uint32_t replay_remaining;
+    uint64_t event_cursor;
+
+    /* 入站记录拆分（0x1E ... 0x0A） */
+    char     line_buf[NET_BOARD_MAX_RECORD];
+    uint16_t line_len;
+    uint8_t  line_active;
+    uint8_t  line_discard;
+
+    /* 出站环形缓冲 */
+    uint8_t  out_buf[NET_BOARD_OUT_BUF_SIZE];
+    uint16_t out_head;
+    uint16_t out_tail;
+    uint16_t out_count;
+
+    /* 组帧临时缓冲（单实例，避免占用任务栈） */
+    char     tx_scratch[NET_BOARD_WIRE_MAX];
+
+    /* 统计（诊断/测试） */
+    uint32_t stat_frames_in;
+    uint32_t stat_frames_out;
+    uint32_t stat_invalid;
+    uint32_t stat_auth_ok;
+    uint32_t stat_auth_fail;
+    uint32_t stat_events_sent;
+    uint32_t stat_admin_ok;
+    uint32_t stat_admin_fail;
+    uint32_t stat_dropped;
+} net_board_t;
+
+/* 初始化（清空状态并保存 device_id/firmware 与 ops 副本）；0=成功。 */
+int net_board_init(net_board_t *nb, const char *device_id, const char *firmware,
+                   const net_board_ops_t *ops);
+
+/* TLS 已建立：清连接态、发送 HELLO 首帧并启动 8 s 首帧计时。0=成功。 */
+int net_board_connection_up(net_board_t *nb, uint32_t now_ms);
+
+/* 链路断开/重建前：清会话/待决/回放/缓存/出站缓冲，保留 AUTH 失败计数与锁定。 */
+void net_board_connection_down(net_board_t *nb);
+
+/* 喂入 TLS 解密后的明文字节（可含多条/半条记录）。 */
+void net_board_feed(net_board_t *nb, const uint8_t *data, size_t len, uint32_t now_ms);
+
+/* 周期推进：刷新出站、推进 SYNC 回放/实时事件、轮询管理结果、检查超时与会话。 */
+void net_board_loop(net_board_t *nb, uint32_t now_ms);
+
+/* 当前状态查询。 */
+int net_board_hello_done(const net_board_t *nb);
+int net_board_synced(const net_board_t *nb);
+int net_board_fatal(const net_board_t *nb);
+uint32_t net_board_admin_session(const net_board_t *nb);
+
+/* 本地维护：设置可信时间后同步清理锁定（可选；板端校时后调用）。 */
+void net_board_note_time(const net_board_t *nb);
+
+#endif /* NET_BOARD_H */
