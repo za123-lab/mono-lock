@@ -76,4 +76,16 @@ uint32_t sim_unlock_notify_count(void);
 /* 当前是否处于锁定（lock_auth 连续失败 5 次后 60 s 锁定）。 */
 int sim_auth_locked_out(void);
 
+/* ---- v0.3.x/L2 管理入口主机替身控制（仅 SIM；整机默认不绑定守卫）---- */
+/* 绑定/解绑替身会话守卫：session_id 必须等于给定值且操作位在 op_mask 内（bit op）。 */
+void sim_admin_bind_stub(uint32_t session_id);
+void sim_admin_bind_stub_mask(uint32_t session_id, uint32_t op_mask);
+void sim_admin_unbind(void);
+/* 模拟指纹模块模板占用表（跨 sim_reboot 保留；sim_reset 重置为仅演示页 0 占用）。 */
+void sim_fp_module_set_used(uint16_t page, int used);
+int  sim_fp_module_is_used(uint16_t page);
+/* 模拟管理模块终态：mode 0=成功 1=失败；delay 完成前耗时（0=下一次 poll 完成）。 */
+void sim_fp_admin_set_mode(int mode);
+void sim_fp_admin_set_delay(uint32_t ms);
+
 #endif /* SIM_CORE_H */

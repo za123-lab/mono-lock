@@ -1038,6 +1038,377 @@ static void scenario_s11_rfid_uid_record(void)
     chk("S11-E 本场景写事件零异常", g_integ_ev_err == 0u);
 }
 
+/* S12：v0.3.x/L2 管理入口（授权守卫、改密、登记卡、双采录指纹、指定删除、用户解绑区分）。 */
+static const uint8_t CARD_U[4] = { 0xA1u, 0xB2u, 0xC3u, 0xD4u };
+
+static void s12_wait_idle(uint32_t ms)
+{
+    sim_advance_ms(ms);
+    sim_flush_events();
+}
+
+static void scenario_s12_admin_management(void)
+{
+    const uint32_t SESS = 0x5A17u;
+    sim_snapshot_t s;
+    lock_integ_admin_status_t st;
+    uint32_t before;
+
+    fprintf(stderr, "== S12 L2 管理入口：授权守卫/改密/登记卡/双采录指纹/指定删除/用户解绑 ==\n");
+    sim_store_set_enabled(1);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+
+    /* 1. 未绑定守卫：全部管理入口拒绝（无按键/串口后门、无默认口令）。 */
+    chk("S12-1 未绑定守卫改密被拒", lock_integ_admin_pin_set(SESS, "012345", 0u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-1 未绑定守卫登记卡被拒", lock_integ_admin_card_enroll_begin(SESS, 0u, 1000u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-1 未绑定守卫录指纹被拒", lock_integ_admin_fp_enroll_begin(SESS, 0u, 1000u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-1 未绑定守卫删指纹被拒", lock_integ_admin_fp_delete_begin(SESS, 0u, 1000u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-1 未绑定守卫解绑用户被拒", lock_integ_admin_user_unbind(SESS, 1u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-1 未绑定守卫撤销卡被拒", lock_integ_admin_card_revoke(SESS, CARD_U, 4u) == (int)LOCK_ACCESS_ERR_AUTH);
+
+    /* 2. 绑定替身守卫：错误会话/缺少操作权限均拒绝；正确会话放行。 */
+    sim_admin_bind_stub_mask(SESS, 0x7Eu & ~(1u << LOCK_INTEG_ADMIN_OP_PIN_SET));
+    chk("S12-2 守卫拒绝无 PIN_SET 权限的改密",
+        lock_integ_admin_pin_set(SESS, "012345", 0u) == (int)LOCK_ACCESS_ERR_AUTH);
+    chk("S12-2 守卫允许已授权操作（建卡登记受理）",
+        lock_integ_admin_card_enroll_begin(SESS, 0u, 500u) == 0);
+    lock_integ_admin_cancel();
+    sim_advance_ms(20u);
+    sim_flush_events();
+    sim_admin_bind_stub(SESS);
+    chk("S12-2 错误会话改密被拒", lock_integ_admin_pin_set(SESS + 1u, "012345", 0u) == (int)LOCK_ACCESS_ERR_AUTH);
+
+    /* 3. 建测试人员 + 改密：前导零保留、旧码失效、新码生效、日志无明码、重启保持。 */
+    chk("S12-3 建测试人员 5001", lock_integ_user_add_with_id(5001u, "L2User") == 0);
+    before = 0u;
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    type_pin_hash("123456");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 改密前旧密码 123456 可开锁", s.unlock_notify == before + 1u);
+    s12_wait_idle(5200u);
+
+    chk("S12-3 授权改密为 012345（前导零）成功",
+        lock_integ_admin_pin_set(SESS, "012345", 5001u) == 0);
+    chk("S12-3 改密日志不含 PIN 明码",
+        (sim_uart_log_contains("012345") == 0) && (sim_uart_log_contains("123456") == 0));
+    chk("S12-3 改密结果行脱敏 MG op=1 rc=0", sim_uart_log_contains("MG op=1 rc=0") != 0);
+
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    type_pin_hash("123456");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 改密后旧密码失效", s.unlock_notify == before);
+    s12_wait_idle(2200u);
+
+    type_pin_hash("012345");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 改密后新密码 012345 生效且归属 5001",
+        (s.unlock_notify == before + 1u) && (lock_integ_last_person() == 5001u));
+    s12_wait_idle(5200u);
+
+    /* 写盘失败：新码不生效、旧码保持（内存回滚）。 */
+    sim_store_fail_writes(1);
+    chk("S12-3 改密写盘失败返回 ERR_STORE",
+        lock_integ_admin_pin_set(SESS, "999999", 5001u) == (int)LOCK_ACCESS_ERR_STORE);
+    sim_store_fail_writes(0);
+    type_pin_hash("999999");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 写盘失败的新码不可用", s.unlock_notify == before + 1u);
+    s12_wait_idle(2200u);
+    type_pin_hash("012345");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 写盘失败后旧码 012345 仍有效", s.unlock_notify == before + 2u);
+    s12_wait_idle(5200u);
+
+    sim_reboot();
+    sim_flush_events();
+    type_pin_hash("123456");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 重启后旧密码仍失效", s.unlock_notify == 0u);
+    s12_wait_idle(2200u);
+    type_pin_hash("012345");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-3 重启后新密码生效且归属保留",
+        (s.unlock_notify == 1u) && (lock_integ_last_person() == 5001u));
+    s12_wait_idle(5200u);
+
+    /* 4. 从读卡器登记一张卡：登记期间不触发开锁；成功后可认证；重复/取消/超时/写失败不报成功。 */
+    sim_admin_bind_stub(SESS);
+    chk("S12-4 登记卡受理", lock_integ_admin_card_enroll_begin(SESS, 5001u, 2000u) == 0);
+    lock_integ_admin_status(&st);
+    chk("S12-4 登记卡进入等待贴卡", (st.active == 1u) && (st.stage == 1u));
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    {
+        uint32_t attempts_before = s.attempts;
+        sim_card_present(CARD_U, 4u);
+        sim_advance_ms(120u);
+        sim_flush_events();
+        lock_integ_admin_status(&st);
+        sim_snapshot(&s);
+        chk("S12-4 贴卡登记成功且期间不开锁不记认证",
+            (st.active == 0u) && (st.last_rc == 0) && (s.unlock_notify == before) &&
+            (s.attempts == attempts_before));
+    }
+    sim_card_remove();
+    s12_wait_idle(300u);
+    sim_card_present(CARD_U, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-4 新登记卡可开锁且归属 5001",
+        (s.unlock_notify == before + 1u) && (lock_integ_last_person() == 5001u));
+    s12_wait_idle(5200u);
+    sim_card_remove();
+    s12_wait_idle(300u);
+
+    chk("S12-4 重复登记同一张卡受理", lock_integ_admin_card_enroll_begin(SESS, 5001u, 1000u) == 0);
+    sim_card_present(CARD_U, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    lock_integ_admin_status(&st);
+    chk("S12-4 重复卡返回 CONFLICT 不虚报成功", (st.active == 0u) && (st.last_rc == (int)LOCK_ACCESS_ERR_CONFLICT));
+    sim_card_remove();
+    s12_wait_idle(300u);
+
+    chk("S12-4 取消登记受理", lock_integ_admin_card_enroll_begin(SESS, 0u, 5000u) == 0);
+    s12_wait_idle(100u);
+    lock_integ_admin_cancel();
+    lock_integ_admin_status(&st);
+    chk("S12-4 取消登记返回 CANCELLED 且未新增卡",
+        (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_CANCELLED));
+    chk("S12-4 超时未贴卡返回 TIMEOUT",
+        (lock_integ_admin_card_enroll_begin(SESS, 0u, 200u) == 0));
+    s12_wait_idle(400u);
+    lock_integ_admin_status(&st);
+    chk("S12-4 登记超时终态 TIMEOUT", (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_TIMEOUT));
+
+    sim_store_fail_writes(1);
+    chk("S12-4 写失败登记受理", lock_integ_admin_card_enroll_begin(SESS, 0u, 1000u) == 0);
+    sim_card_present(CARD_UID7, 7u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    lock_integ_admin_status(&st);
+    chk("S12-4 登记写盘失败返回 ERR_STORE", (st.active == 0u) && (st.last_rc == (int)LOCK_ACCESS_ERR_STORE));
+    sim_store_fail_writes(0);
+    sim_card_remove();
+    s12_wait_idle(300u);
+    sim_card_present(CARD_UID7, 7u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-4 写盘失败的卡未生效（拒绝）", s.unlock_notify == before + 1u);
+    s12_wait_idle(2200u);
+    sim_card_remove();
+    s12_wait_idle(300u);
+
+    /* 5. 双采录一枚指纹：先选空闲页（跳过模块/02 已占用），成功后绑定；取消/超时/模块失败/写失败不报成功。 */
+    chk("S12-5 录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 5001u, 2000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 双采录入成功并选空闲页 1",
+        (st.active == 0u) && (st.last_rc == 0) && (st.last_page == 1u) &&
+        (sim_fp_module_is_used(1u) == 1));
+    sim_finger_page(FP_AUTH_OK, 1u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-5 新录指纹页 1 可开锁且归属 5001",
+        (s.unlock_notify == before + 2u) && (lock_integ_last_person() == 5001u));
+    s12_wait_idle(5200u);
+
+    sim_fp_module_set_used(2u, 1); /* 模拟模块内页 2 有模板（02 无记录），录入须跳过 */
+    chk("S12-5 再次录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 5001u, 2000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 跳过模块占用页 2 选页 3", (st.last_rc == 0) && (st.last_page == 3u) &&
+        (sim_fp_module_is_used(3u) == 1));
+    sim_finger_page(FP_AUTH_OK, 3u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-5 页 3 可开锁", s.unlock_notify == before + 3u);
+    s12_wait_idle(5200u);
+
+    sim_fp_admin_set_delay(5000u);
+    chk("S12-5 取消录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 0u, 5000u) == 0);
+    s12_wait_idle(100u);
+    lock_integ_admin_cancel();
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 取消录指纹返回 CANCELLED 且未占用页 4",
+        (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_CANCELLED) &&
+        (sim_fp_module_is_used(4u) == 0));
+    chk("S12-5 超时录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 0u, 200u) == 0);
+    s12_wait_idle(300u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 录指纹超时返回 TIMEOUT", (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_TIMEOUT));
+    sim_fp_admin_set_delay(0u);
+
+    sim_fp_admin_set_mode(1);
+    chk("S12-5 模块失败录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 0u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 模块失败返回 ERR_MODULE", (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_MODULE));
+    sim_fp_admin_set_mode(0);
+
+    sim_store_fail_writes(1);
+    chk("S12-5 写失败录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 0u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-5 录指纹写盘失败返回 ERR_STORE 且权限未生效",
+        (st.active == 0u) && (st.last_rc == (int)LOCK_ACCESS_ERR_STORE) && (st.last_page == 4u));
+    sim_store_fail_writes(0);
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    sim_finger_page(FP_AUTH_OK, 4u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-5 写失败后的孤立模板无权限（拒绝）", s.unlock_notify == before);
+    s12_wait_idle(2200u);
+
+    /* 6. 指定删除指纹模板：模块模板与 02 权限都删除，其他页保留；失败不报成功。 */
+    chk("S12-6 删除不存在的指纹页立即返回 NOTFOUND",
+        lock_integ_admin_fp_delete_begin(SESS, 99u, 1000u) == (int)LOCK_ACCESS_ERR_NOTFOUND);
+    chk("S12-6 指定删除页 1 受理", lock_integ_admin_fp_delete_begin(SESS, 1u, 2000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-6 删除页 1 成功：模块释放+02 移除",
+        (st.active == 0u) && (st.last_rc == 0) && (st.last_page == 1u) &&
+        (sim_fp_module_is_used(1u) == 0));
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    sim_finger_page(FP_AUTH_OK, 1u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-6 已删指纹页 1 拒绝", s.unlock_notify == before);
+    s12_wait_idle(2200u);
+    sim_finger_page(FP_AUTH_OK, 3u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-6 删除页 1 保留其他页 3 可用", s.unlock_notify == before + 1u);
+    s12_wait_idle(5200u);
+
+    sim_fp_admin_set_mode(1);
+    chk("S12-6 模块删除失败受理", lock_integ_admin_fp_delete_begin(SESS, 3u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-6 模块删除失败返回 ERR_MODULE 且不虚报成功",
+        (st.active == 0u) && (st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_MODULE) &&
+        (sim_fp_module_is_used(3u) == 1));
+    sim_fp_admin_set_mode(0);
+
+    sim_store_fail_writes(1);
+    chk("S12-6 删除写盘失败受理", lock_integ_admin_fp_delete_begin(SESS, 3u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-6 删除写盘失败返回 ERR_STORE（权限记录回滚保留）",
+        (st.active == 0u) && (st.last_rc == (int)LOCK_ACCESS_ERR_STORE));
+    sim_store_fail_writes(0);
+    chk("S12-6 写失败回滚后 02 页 3 记录仍在（删除入口受理再取消）",
+        lock_integ_admin_fp_delete_begin(SESS, 3u, 1000u) == 0);
+    lock_integ_admin_cancel();
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-6 回滚后取消删除返回 CANCELLED", st.last_rc == (int)LOCK_INTEG_ADMIN_ERR_CANCELLED);
+
+    /* 7. 用户解绑 ≠ 撤销卡权限 ≠ 删除指纹模板。 */
+    chk("S12-7 建对照人员 6001", lock_integ_user_add_with_id(6001u, "UnbindUser") == 0);
+    chk("S12-7 为 6001 登记卡受理", lock_integ_admin_card_enroll_begin(SESS, 6001u, 1000u) == 0);
+    sim_card_present(CARD_UID10, 10u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    lock_integ_admin_status(&st);
+    chk("S12-7 为 6001 登记 10 字节卡成功", (st.active == 0u) && (st.last_rc == 0));
+    sim_card_remove();
+    s12_wait_idle(300u);
+    chk("S12-7 为 6001 录指纹受理", lock_integ_admin_fp_enroll_begin(SESS, 6001u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-7 为 6001 录入指纹成功（页 1）", (st.last_rc == 0) && (st.last_page == 1u));
+
+    chk("S12-7 用户解绑 6001 成功", lock_integ_admin_user_unbind(SESS, 6001u) == 0);
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    sim_card_present(CARD_UID10, 10u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-7 解绑后卡本体保留仍可开锁但归属清空",
+        (s.unlock_notify == before + 1u) && (lock_integ_last_person() == 0u));
+    s12_wait_idle(5200u);
+    sim_card_remove();
+    s12_wait_idle(300u);
+    sim_finger_page(FP_AUTH_OK, 1u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-7 解绑后指纹本体保留仍可开锁但归属清空",
+        (s.unlock_notify == before + 2u) && (lock_integ_last_person() == 0u));
+    s12_wait_idle(5200u);
+
+    chk("S12-7 撤销卡权限成功", lock_integ_admin_card_revoke(SESS, CARD_UID10, 10u) == 0);
+    sim_card_present(CARD_UID10, 10u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-7 撤销卡权限后卡本体删除并拒绝", s.unlock_notify == before + 2u);
+    s12_wait_idle(2200u);
+    sim_card_remove();
+    s12_wait_idle(300u);
+
+    chk("S12-7 删除指纹模板页 1 受理", lock_integ_admin_fp_delete_begin(SESS, 1u, 1000u) == 0);
+    s12_wait_idle(50u);
+    lock_integ_admin_status(&st);
+    chk("S12-7 删除指纹模板成功且模块释放",
+        (st.last_rc == 0) && (st.last_page == 1u) && (sim_fp_module_is_used(1u) == 0));
+    sim_finger_page(FP_AUTH_OK, 1u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-7 删除指纹模板后拒绝", s.unlock_notify == before + 2u);
+    s12_wait_idle(2200u);
+
+    /* 8. 三种开锁方式仍同时可用（同一镜像/同一上电会话）。 */
+    sim_reboot();
+    sim_admin_bind_stub(SESS);
+    sim_flush_events();
+    type_pin_hash("012345");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-8 三种方式共存：改后密码可开锁", s.unlock_notify == 1u);
+    s12_wait_idle(5200u);
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-8 三种方式共存：刷卡可开锁", s.unlock_notify == 2u);
+    s12_wait_idle(5200u);
+    sim_card_remove();
+    s12_wait_idle(300u);
+    sim_finger_page(FP_AUTH_OK, 0u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S12-8 三种方式共存：指纹可开锁", s.unlock_notify == 3u);
+    s12_wait_idle(5200u);
+    chk("S12-8 全程写事件零异常", g_integ_ev_err == 0u);
+    sim_admin_unbind();
+}
+
 static int run_tests(void)
 {
     fprintf(stderr, "[sim] 链接真实固件：lock_integ.c / lock_auth.c / lock_access.c / lock_pin_policy.c /\n");
@@ -1056,8 +1427,9 @@ static int run_tests(void)
     scenario_s9_alert_dnd();
     scenario_s10_event_reconcile();
     scenario_s11_rfid_uid_record();
+    scenario_s12_admin_management();
 
-    fprintf(stderr, "\n[sim] S1~S11 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
+    fprintf(stderr, "\n[sim] S1~S12 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
 
