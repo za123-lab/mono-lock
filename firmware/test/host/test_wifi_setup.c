@@ -36,6 +36,11 @@ typedef struct
     int      done_count; int done_result;
     int      led_changes; int led_level;
     uint8_t  rng_val;
+    /* 负例注入开关 */
+    int      join_query_mismatch;  /* AT+CWJAP_CUR? 回不同 SSID（W02） */
+    int      fail_all_cleanup;     /* CLEANUP 阶段所有命令 ERROR（W06） */
+    int      expire_on_def;        /* 收到 AT+CWJAP_DEF= 即令窗口将到期（W03） */
+    int      fail_202_send;        /* configure 的 202 响应 SEND FAIL（W05） */
 } ctx_t;
 
 static int eeprom_w(void *c, uint8_t a, const uint8_t *d, uint16_t n)
@@ -111,6 +116,21 @@ static void ws_feed_str(wifi_setup_t *ws, const char *s, uint32_t now)
 
 static void fake_cmd(ctx_t *c, wifi_setup_t *ws, const char *cmd, uint32_t now)
 {
+    /* 负例注入（优先于正常应答） */
+    if (c->fail_all_cleanup && (wifi_setup_phase(ws) == WS_PHASE_CLEANUP))
+    {
+        ws_feed_str(ws, "ERROR\r\n", now);
+        return;
+    }
+    if (c->join_query_mismatch && (strcmp(cmd, "AT+CWJAP_CUR?") == 0))
+    {
+        ws_feed_str(ws, "+CWJAP_CUR:\"OtherAP-Diff\",\"pw\",1\r\nOK\r\n", now);
+        return;
+    }
+    if (c->expire_on_def && (strncmp(cmd, "AT+CWJAP_DEF=", 13) == 0))
+    {
+        ws->window_deadline_ms = now + 10u;
+    }
     if (strncmp(cmd, "AT+CIPSEND=", 11) == 0)
     {
         /* AT+CIPSEND=<link>,<len> */
@@ -195,7 +215,7 @@ static void fake_process(ctx_t *c, wifi_setup_t *ws, uint32_t now)
             size_t take = (avail < c->pay_remaining) ? avail : c->pay_remaining;
             c->rd += take;
             c->pay_remaining -= take;
-            if (c->pay_remaining == 0u) { c->mode = 0; ws_feed_str(ws, "SEND OK\r\n", now); }
+            if (c->pay_remaining == 0u) { c->mode = 0; ws_feed_str(ws, (c->fail_202_send && ws->pending_action == 1u) ? "SEND FAIL\r\n" : "SEND OK\r\n", now); }
             continue;
         }
         {
@@ -627,6 +647,173 @@ static void test_ap_build_fail(void)
     CHECK(c.done_result == WIFI_SETUP_RESULT_AP_FAILED);
 }
 
+/* ===== 独立复验整改负例（W01~W07 强断言） ===== */
+
+/* W01：KEY3 极性辅助（空闲/按下对照）。 */
+static void test_w01_key3_polarity(void)
+{
+    CHECK(wifi_setup_key3_pressed(0u) == 0);
+    CHECK(wifi_setup_key3_pressed(0x07u) == 0);
+    CHECK(wifi_setup_key3_pressed(0x08u) == 1);
+    CHECK(wifi_setup_key3_pressed(0xFFFFFFFFu) == 1);
+}
+
+static void fill_token(char *token)
+{
+    int i;
+    for (i = 0; i < 32; i++) { token[i] = ((i % 2) == 0) ? 'a' : 'b'; }
+    token[32] = '\0';
+}
+
+static void drive_to_ready(ctx_t *c, wifi_setup_t *ws, uint32_t *now)
+{
+    trigger_key(c, ws, now);
+    run_loop(c, ws, now, 400, 10u);
+}
+
+/* W02：回查 SSID 严格字段校验，不一致不得固化。 */
+static void test_w02_ssid_strict(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[768]; char token[40];
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.join_query_mismatch = 1;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    build_configure(req, sizeof(req), token, "replace", "192.168.1.100", "4001", "MyHomeAP", "password123");
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 900, 10u);
+    CHECK(has_tx(&c, "AT+CWJAP_DEF=") == 0);       /* 未固化 */
+    {
+        wifi_setup_cfg_rec_t rec;
+        CHECK(wifi_setup_store_load(&g_ws.store, &rec) == WIFI_SETUP_STORE_ERR_EMPTY);
+    }
+    CHECK((wifi_setup_phase(&g_ws) == WS_PHASE_AP_BUILD) || (wifi_setup_phase(&g_ws) == WS_PHASE_READY));
+}
+
+/* W03：进入固化后窗口到期仍须有界收尾（不误报超时，写 EEPROM）。 */
+static void test_w03_bounded_commit(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[768]; char token[40]; wifi_setup_cfg_rec_t rec;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.expire_on_def = 1;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    build_configure(req, sizeof(req), token, "replace", "192.168.1.100", "4001", "MyHomeAP", "password123");
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 1200, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_NEW_SAVED);   /* 非 TIMEOUT */
+    CHECK(has_tx(&c, "AT+CWJAP_DEF=") == 1);
+    memset(&rec, 0, sizeof(rec));
+    CHECK(wifi_setup_store_load(&g_ws.store, &rec) == WIFI_SETUP_STORE_OK);
+    CHECK(rec.port == 4001u && rec.network_configured == 1u);
+}
+
+/* W04：分区未确认时不得发布未保存的新网关。 */
+static void test_w04_no_publish_unconfirmed(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[768]; char token[40];
+    char host[24]; uint16_t port = 0u; uint8_t ncfg = 0u;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 0, &cfg);   /* confirmed=0 */
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    build_configure(req, sizeof(req), token, "replace", "192.168.1.100", "4001", "MyHomeAP", "password123");
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 1200, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_EEPROM_FAILED);
+    CHECK(wifi_setup_get_gateway(&g_ws, host, sizeof(host), &port, &ncfg) == 0);   /* 不发布 */
+}
+
+/* W05：202 发送失败不得提交（不写 DEF/EEPROM），回就绪可重试。 */
+static void test_w05_send_fail_no_commit(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[768]; char token[40];
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.fail_202_send = 1;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    build_configure(req, sizeof(req), token, "replace", "192.168.1.100", "4001", "MyHomeAP", "password123");
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 400, 10u);
+    CHECK(has_tx(&c, "AT+CWJAP_DEF=") == 0);    /* 未固化 */
+    CHECK(has_tx(&c, "AT+CWMODE_CUR=1") == 0);  /* 未切 STA 试连 */
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);   /* 回就绪，可重试 */
+    {
+        wifi_setup_cfg_rec_t rec;
+        CHECK(wifi_setup_store_load(&g_ws.store, &rec) == WIFI_SETUP_STORE_ERR_EMPTY);
+    }
+}
+
+/* W06：收尾/复位未确认不得报为完成。 */
+static void test_w06_cleanup_fail_not_complete(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[256]; char token[40];
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.fail_all_cleanup = 1;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    snprintf(req, sizeof(req),
+             "POST /cancel HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+             "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n\r\ntoken=%s",
+             (unsigned)(6u + 32u), token);
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 500, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_CLEANUP_FAILED);   /* 不是 CANCELLED */
+    CHECK(c.done_result != WIFI_SETUP_RESULT_CANCELLED);
+    CHECK(c.owner_last == WIFI_SETUP_OWNER_STA);                /* 仍交还 USART3 */
+}
+
+/* W07：取消/完成后可再次长按重入配网。 */
+static void test_w07_reenter_after_done(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[256]; char token[40]; int i;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    snprintf(req, sizeof(req),
+             "POST /cancel HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+             "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n\r\ntoken=%s",
+             (unsigned)(6u + 32u), token);
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 400, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_CANCELLED);
+    /* 再次长按 6 秒应重入配网 */
+    for (i = 0; i < 600; i++)
+    {
+        wifi_setup_key_sample(&g_ws, 1, now);
+        run_loop(&c, &g_ws, &now, 1, 10u);
+    }
+    CHECK(wifi_setup_phase(&g_ws) != WS_PHASE_DONE);
+    CHECK(c.owner_last == WIFI_SETUP_OWNER_SETUP);
+}
+
 int main(void)
 {
     test_key_unit();
@@ -638,6 +825,13 @@ int main(void)
     test_cancel();
     test_keep_gateway();
     test_ap_build_fail();
+    test_w01_key3_polarity();
+    test_w02_ssid_strict();
+    test_w03_bounded_commit();
+    test_w04_no_publish_unconfirmed();
+    test_w05_send_fail_no_commit();
+    test_w06_cleanup_fail_not_complete();
+    test_w07_reenter_after_done();
 
     if (g_failed != 0u)
     {

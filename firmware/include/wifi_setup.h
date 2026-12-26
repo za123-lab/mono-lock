@@ -43,7 +43,8 @@ typedef enum
     WIFI_SETUP_RESULT_CANCELLED = 4,
     WIFI_SETUP_RESULT_TIMEOUT = 5,
     WIFI_SETUP_RESULT_AP_FAILED = 6,
-    WIFI_SETUP_RESULT_TRIAL_FAILED = 7     /* 试连失败（窗口未过会重开热点，一般非终态） */
+    WIFI_SETUP_RESULT_TRIAL_FAILED = 7,    /* 试连失败（窗口未过会重开热点，一般非终态） */
+    WIFI_SETUP_RESULT_CLEANUP_FAILED = 8   /* 收尾/复位未被确认（ESP 无响应），不得报为正常完成 */
 } wifi_setup_result_t;
 
 /* ---- KEY3 长按判定（独立采样消抖 + 长按锁存）---- */
@@ -62,6 +63,13 @@ typedef struct
 void wifi_setup_key_init(wifi_setup_key_t *k, uint32_t hold_ms, uint32_t debounce_ms);
 /* 每个采样周期（建议 10 ms）调用，pressed=1 表示键按下（低有效已取反）。满 hold 触发一次返回 1。 */
 int  wifi_setup_key_update(wifi_setup_key_t *k, int pressed, uint32_t now_ms);
+
+/*
+ * KEY3 极性辅助：bsp_keys_read_raw() 已把“按下(低电平)”转换为对应位为 1，
+ * 故 KEY3(bit3) 按下的判据是 (raw & 0x08u) != 0u。01 应以本函数结果作为 pressed 传入
+ * wifi_setup_key_sample()，避免写成 ==0 的极性错误。
+ */
+int  wifi_setup_key3_pressed(uint32_t raw_keys);
 
 /* ---- D1 指示节奏 ---- */
 typedef enum
@@ -176,6 +184,8 @@ typedef struct
     uint8_t  http_ready;
     size_t   resp_chunk;
     uint8_t  resp_closing;
+    uint8_t  committing;      /* 已进入固化(DEF)阶段：窗口中途到期也须有界收尾 */
+    uint8_t  cleanup_fail;    /* 收尾/复位任一命令未确认 */
 } wifi_setup_t;
 
 /* 初始化并校验注入（ap 凭据/RNG 缺失或非法返回非 0，拒绝启动）。 */

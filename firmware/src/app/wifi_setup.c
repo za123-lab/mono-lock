@@ -126,6 +126,12 @@ int wifi_setup_d1_fault_done(uint32_t elapsed_ms)
     return (elapsed_ms >= 3500u) ? 1 : 0;
 }
 
+/* KEY3 极性：bsp_keys_read_raw() 按下(低电平)对应置位，故 bi3 按下为 !=0。 */
+int wifi_setup_key3_pressed(uint32_t raw_keys)
+{
+    return ((raw_keys & 0x08u) != 0u) ? 1 : 0;
+}
+
 /* ===== 步骤序列 ===== */
 typedef enum
 {
@@ -138,69 +144,83 @@ typedef enum
     SK_RST
 } ws_sk_t;
 
+/* 回查严格字段校验种类（解析具体字段精确比较，禁止子串误判）。 */
+typedef enum
+{
+    V_NONE = 0,
+    V_CWSAP_WPA2,      /* +CWSAP_CUR:"ssid","pwd",<ch>,<ecn> 且 ch 1..13、ecn==3 */
+    V_CIPAP_APIP,      /* +CIPAP_CUR:...ip:"192.168.4.1"... */
+    V_CWDHCP_AP,       /* +CWDHCP_CUR:1 */
+    V_CWJAP_CUR_SSID,  /* +CWJAP_CUR:"<ssid>" 精确等于待连 SSID */
+    V_CWJAP_DEF_SSID   /* +CWJAP:"<ssid>"（默认）精确等于待连 SSID */
+} ws_verify_t;
+
 typedef struct
 {
     ws_sk_t     kind;
     const char *lit;
-    const char *verify;
-    uint8_t     verify_ssid;
+    ws_verify_t verify;
 } ws_step_t;
 
 static const ws_step_t s_ap_steps[] =
 {
-    {SK_LIT, "AT", NULL, 0},
-    {SK_LIT, "ATE0", NULL, 0},
-    {SK_LIT, "AT+CIPMUX=0", NULL, 0},
-    {SK_LIT, "AT+CIPSERVER=0", NULL, 0},
-    {SK_LIT, "AT+CIPCLOSE", NULL, 0},
-    {SK_LIT, "AT+CWMODE_CUR=2", NULL, 0},
-    {SK_CWSAP, NULL, NULL, 0},
-    {SK_QUERY, "AT+CWSAP_CUR?", ",3", 0},   /* 核对 WPA2(ecn=3) */
-    {SK_LIT, "AT+CIPAP_CUR=\"192.168.4.1\",\"192.168.4.1\",\"255.255.255.0\"", NULL, 0},
-    {SK_LIT, "AT+CWDHCP_CUR=0,1", NULL, 0},
-    {SK_QUERY, "AT+CIPAP_CUR?", "192.168.4.1", 0},
-    {SK_QUERY, "AT+CWDHCP_CUR?", "1", 0},
-    {SK_LIT, "AT+CIPMODE=0", NULL, 0},
-    {SK_LIT, "AT+CIPDINFO=0", NULL, 0},
-    {SK_LIT, "AT+CIPMUX=1", NULL, 0},
-    {SK_LIT, "AT+CIPSERVER=1,80", NULL, 0}
+    {SK_LIT, "AT", V_NONE},
+    {SK_LIT, "ATE0", V_NONE},
+    {SK_LIT, "AT+CIPMUX=0", V_NONE},
+    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT, "AT+CIPCLOSE", V_NONE},
+    {SK_LIT, "AT+CWMODE_CUR=2", V_NONE},
+    {SK_CWSAP, NULL, V_NONE},
+    {SK_QUERY, "AT+CWSAP_CUR?", V_CWSAP_WPA2},
+    {SK_LIT, "AT+CIPAP_CUR=\"192.168.4.1\",\"192.168.4.1\",\"255.255.255.0\"", V_NONE},
+    {SK_LIT, "AT+CWDHCP_CUR=0,1", V_NONE},
+    {SK_QUERY, "AT+CIPAP_CUR?", V_CIPAP_APIP},
+    {SK_QUERY, "AT+CWDHCP_CUR?", V_CWDHCP_AP},
+    {SK_LIT, "AT+CIPMODE=0", V_NONE},
+    {SK_LIT, "AT+CIPDINFO=0", V_NONE},
+    {SK_LIT, "AT+CIPMUX=1", V_NONE},
+    {SK_LIT, "AT+CIPSERVER=1,80", V_NONE}
 };
 
 static const ws_step_t s_trial_replace[] =
 {
-    {SK_LIT, "AT+CIPSERVER=0", NULL, 0},
-    {SK_LIT, "AT+CIPMUX=0", NULL, 0},
-    {SK_LIT, "AT+CWMODE_CUR=1", NULL, 0},
-    {SK_LIT, "AT+CWDHCP_CUR=1,1", NULL, 0},
-    {SK_CWJAP_CUR, NULL, NULL, 0},
-    {SK_QUERY, "AT+CWJAP_CUR?", NULL, 1},
-    {SK_CIFSR_STA, "AT+CIFSR", NULL, 0}
+    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT, "AT+CIPMUX=0", V_NONE},
+    {SK_LIT, "AT+CWMODE_CUR=1", V_NONE},
+    {SK_LIT, "AT+CWDHCP_CUR=1,1", V_NONE},
+    {SK_CWJAP_CUR, NULL, V_NONE},
+    {SK_QUERY, "AT+CWJAP_CUR?", V_CWJAP_CUR_SSID},
+    {SK_CIFSR_STA, "AT+CIFSR", V_NONE}
 };
 
 static const ws_step_t s_trial_keep[] =
 {
-    {SK_LIT, "AT+CIPSERVER=0", NULL, 0},
-    {SK_LIT, "AT+CIPMUX=0", NULL, 0},
-    {SK_LIT, "AT+CWMODE_CUR=1", NULL, 0},
-    {SK_RST, "AT+RST", NULL, 0},
-    {SK_CIFSR_STA, "AT+CIFSR", NULL, 0}
+    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT, "AT+CIPMUX=0", V_NONE},
+    {SK_LIT, "AT+CWMODE_CUR=1", V_NONE},
+    {SK_RST, "AT+RST", V_NONE},
+    {SK_CIFSR_STA, "AT+CIFSR", V_NONE}
 };
 
 static const ws_step_t s_commit_replace[] =
 {
-    {SK_LIT, "AT+CWMODE_DEF=1", NULL, 0},
-    {SK_CWJAP_DEF, NULL, NULL, 0},
-    {SK_LIT, "AT+CWAUTOCONN=1", NULL, 0},
-    {SK_QUERY, "AT+CWJAP?", NULL, 1}
+    {SK_LIT, "AT+CWMODE_DEF=1", V_NONE},
+    {SK_CWJAP_DEF, NULL, V_NONE},
+    {SK_LIT, "AT+CWAUTOCONN=1", V_NONE},
+    {SK_QUERY, "AT+CWJAP?", V_CWJAP_DEF_SSID},
+    {SK_CIFSR_STA, "AT+CIFSR", V_NONE}   /* 固化后复核实际连接 IP 非零 */
 };
 
+/* 收尾：逐条尽力而为，最后 AT+RST 复位并 AT 复核模块是否响应。 */
 static const ws_step_t s_cleanup[] =
 {
-    {SK_LIT, "AT+CIPCLOSE", NULL, 0},
-    {SK_LIT, "AT+CIPSERVER=0", NULL, 0},
-    {SK_LIT, "AT+CIPMUX=0", NULL, 0},
-    {SK_LIT, "AT+CWMODE_CUR=1", NULL, 0},
-    {SK_LIT, "AT+CWAUTOCONN=1", NULL, 0}
+    {SK_LIT, "AT+CIPCLOSE", V_NONE},
+    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT, "AT+CIPMUX=0", V_NONE},
+    {SK_LIT, "AT+CWMODE_CUR=1", V_NONE},
+    {SK_LIT, "AT+CWAUTOCONN=1", V_NONE},
+    {SK_RST, "AT+RST", V_NONE},
+    {SK_LIT, "AT", V_NONE}
 };
 
 /* ===== 内部回调 ===== */
@@ -361,6 +381,8 @@ static void enter_cleanup(wifi_setup_t *ws, uint32_t now_ms)
 {
     reset_steps(ws);
     ws->resp_active = 0u;
+    ws->cleanup_fail = 0u;
+    ws->committing = 0u;
     wifi_setup_at_abort(&ws->at);
     wifi_setup_at_reset_parser(&ws->at);
     ws->phase = WS_PHASE_CLEANUP;
@@ -419,6 +441,8 @@ static int start_provisioning(wifi_setup_t *ws, uint32_t now_ms)
     ws->last_result[0] = '\0';
     ws->seq_retry = 0u;
     ws->result = WIFI_SETUP_RESULT_NONE;
+    ws->committing = 0u;
+    ws->cleanup_fail = 0u;
     load_old_config(ws);
     reset_steps(ws);
     wifi_setup_at_abort(&ws->at);
@@ -441,6 +465,8 @@ static int restart_ap(wifi_setup_t *ws, uint32_t now_ms)
     strncpy(ws->last_result, "上次试连失败，请检查后重试", sizeof(ws->last_result) - 1u);
     ws->last_result[sizeof(ws->last_result) - 1u] = '\0';
     ws->seq_retry = 0u;
+    ws->committing = 0u;
+    ws->cleanup_fail = 0u;
     reset_steps(ws);
     wifi_setup_at_abort(&ws->at);
     wifi_setup_at_reset_parser(&ws->at);
@@ -474,6 +500,169 @@ static int issue_step(wifi_setup_t *ws, const ws_step_t *s, uint32_t now_ms)
     return (rc == WSA_OK) ? 0 : -1;
 }
 
+/* ---- 回查严格字段校验（禁止子串误判） ---- */
+
+/* 在 text 中找以 prefix 开头的一行，返回该行指针；无则 NULL。 */
+static const char *find_line_prefix(const char *text, const char *prefix)
+{
+    size_t plen = strlen(prefix);
+    const char *p = text;
+
+    while ((p != NULL) && (*p != '\0'))
+    {
+        const char *e = strchr(p, '\n');
+        size_t len = (e != NULL) ? (size_t)(e - p) : strlen(p);
+        if ((len >= plen) && (strncmp(p, prefix, plen) == 0))
+        {
+            return p;
+        }
+        if (e == NULL)
+        {
+            break;
+        }
+        p = e + 1;
+    }
+    return NULL;
+}
+
+/* 要求 line 以 prefix 开头，且其后第一个引号串提取到 out。返回 1 成功。 */
+static int quoted_after(const char *line, const char *prefix, char *out, size_t cap)
+{
+    size_t plen = strlen(prefix);
+    const char *p;
+    size_t i = 0u;
+
+    if (strncmp(line, prefix, plen) != 0)
+    {
+        return 0;
+    }
+    p = line + plen;
+    while ((*p != '\0') && (*p != '"')) { p++; }
+    if (*p != '"') { return 0; }
+    p++;
+    while ((*p != '\0') && (*p != '"') && ((i + 1u) < cap))
+    {
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return (*p == '"') ? 1 : 0;
+}
+
+static int verify_cwjap_ssid(wifi_setup_t *ws, const char *prefix)
+{
+    char ssid[48];
+    const char *line = find_line_prefix(ws->query_text, prefix);
+
+    if (line == NULL)
+    {
+        return 0;
+    }
+    if (quoted_after(line, prefix, ssid, sizeof(ssid)) == 0)
+    {
+        return 0;
+    }
+    return (strcmp(ssid, ws->pending_ssid) == 0) ? 1 : 0;
+}
+
+static int verify_cwsap_wpa2(wifi_setup_t *ws)
+{
+    static const char pfx[] = "+CWSAP_CUR:";
+    const char *line = find_line_prefix(ws->query_text, pfx);
+    const char *p;
+    int ch = 0;
+    int ecn = 0;
+
+    if (line == NULL)
+    {
+        return 0;
+    }
+    p = line + (sizeof(pfx) - 1u);
+    /* 跳过 ssid 引号串 */
+    if (*p != '"') { return 0; }
+    p++;
+    while ((*p != '\0') && (*p != '"')) { p++; }
+    if (*p != '"') { return 0; }
+    p++;
+    if (*p != ',') { return 0; }
+    p++;
+    /* 跳过 pwd 引号串 */
+    if (*p != '"') { return 0; }
+    p++;
+    while ((*p != '\0') && (*p != '"')) { p++; }
+    if (*p != '"') { return 0; }
+    p++;
+    if (*p != ',') { return 0; }
+    p++;
+    /* 通道 */
+    while ((*p >= '0') && (*p <= '9')) { ch = (ch * 10) + (*p - '0'); p++; }
+    if (*p != ',') { return 0; }
+    p++;
+    /* 加密方式 */
+    while ((*p >= '0') && (*p <= '9')) { ecn = (ecn * 10) + (*p - '0'); p++; }
+    return ((ch >= 1) && (ch <= 13) && (ecn == 3)) ? 1 : 0;
+}
+
+static int verify_cipap_apip(wifi_setup_t *ws)
+{
+    static const char pfx[] = "+CIPAP_CUR:";
+    const char *line = find_line_prefix(ws->query_text, pfx);
+    const char *p;
+    char buf[24];
+    size_t n = 0u;
+
+    if (line == NULL)
+    {
+        return 0;
+    }
+    p = strstr(line, "ip:");
+    if (p == NULL) { return 0; }
+    p += 3;
+    if (*p == '"') { p++; }
+    while ((*p != '\0') && (*p != '"') && (*p != ',') && (*p != '\n') && ((n + 1u) < sizeof(buf)))
+    {
+        buf[n++] = *p++;
+    }
+    buf[n] = '\0';
+    return (strcmp(buf, "192.168.4.1") == 0) ? 1 : 0;
+}
+
+static int verify_cwdhcp_ap(wifi_setup_t *ws)
+{
+    static const char pfx[] = "+CWDHCP_CUR:";
+    const char *line = find_line_prefix(ws->query_text, pfx);
+    const char *p;
+    int v = 0;
+
+    if (line == NULL)
+    {
+        return 0;
+    }
+    p = line + (sizeof(pfx) - 1u);
+    while (*p == ' ') { p++; }
+    if ((*p < '0') || (*p > '9')) { return 0; }
+    while ((*p >= '0') && (*p <= '9')) { v = (v * 10) + (*p - '0'); p++; }
+    return (v == 1) ? 1 : 0;
+}
+
+static int verify_step(wifi_setup_t *ws, ws_verify_t v)
+{
+    switch (v)
+    {
+    case V_CWSAP_WPA2:
+        return verify_cwsap_wpa2(ws);
+    case V_CIPAP_APIP:
+        return verify_cipap_apip(ws);
+    case V_CWDHCP_AP:
+        return verify_cwdhcp_ap(ws);
+    case V_CWJAP_CUR_SSID:
+        return verify_cwjap_ssid(ws, "+CWJAP_CUR:");
+    case V_CWJAP_DEF_SSID:
+        return verify_cwjap_ssid(ws, "+CWJAP:");
+    default:
+        return 1;
+    }
+}
+
 /* 返回 0=RUNNING,1=DONE,2=FAIL */
 static int advance_sequence(wifi_setup_t *ws, const ws_step_t *steps, int count, uint32_t now_ms)
 {
@@ -492,12 +681,7 @@ static int advance_sequence(wifi_setup_t *ws, const ws_step_t *steps, int count,
             return 2;
         }
         s = &steps[ws->step_idx];
-        if ((s->verify != NULL) && (strstr(ws->query_text, s->verify) == NULL))
-        {
-
-            return 2;
-        }
-        if ((s->verify_ssid != 0u) && (strstr(ws->query_text, ws->pending_ssid) == NULL))
+        if (verify_step(ws, s->verify) == 0)
         {
             return 2;
         }
@@ -684,6 +868,38 @@ static void finalize_after_response(wifi_setup_t *ws, uint32_t now_ms)
     }
 }
 
+/*
+ * 响应发送失败：绝不执行 pending_action（不切 STA、不写 DEF、不写 EEPROM）。
+ * 关闭当前连接，回到就绪；202 未送达时允许同一 token 在同一窗口内安全重试。
+ * 若窗口已过则按超时收尾。
+ */
+static void abort_response(wifi_setup_t *ws, uint32_t now_ms)
+{
+    wifi_setup_at_abort(&ws->at);
+    wifi_setup_at_reset_parser(&ws->at);
+    ws->resp_active = 0u;
+    ws->resp_closing = 0u;
+    ws->waiting = 0u;
+    ws->at_done = 0u;
+    ws->at_ok = 0u;
+    ws->resp_chunk = 0u;
+    ws->pending_action = 0u;
+    ws->token_used = 0u;      /* 202 未送达：允许同一 token 重试 */
+    ws->busy_client = 0u;
+    ws->have_client = 0u;
+    wifi_setup_http_reset(&ws->http);
+    if ((int32_t)(now_ms - ws->window_deadline_ms) < 0)
+    {
+        ws->phase = WS_PHASE_READY;
+        set_d1(ws, WIFI_SETUP_D1_FAST, now_ms);
+    }
+    else
+    {
+        ws->result = WIFI_SETUP_RESULT_TIMEOUT;
+        enter_cleanup(ws, now_ms);
+    }
+}
+
 static void drive_sender(wifi_setup_t *ws, uint32_t now_ms)
 {
     if (ws->resp_active == 0u)
@@ -708,8 +924,7 @@ static void drive_sender(wifi_setup_t *ws, uint32_t now_ms)
         }
         if (ws->at_ok == 0u)
         {
-            ws->resp_active = 0u;   /* 发送失败：放弃本次响应 */
-            finalize_after_response(ws, now_ms);
+            abort_response(ws, now_ms);   /* 202 发送失败：不执行提交，回就绪可重试 */
             return;
         }
         ws->resp_off += ws->resp_chunk;
@@ -745,24 +960,78 @@ static void drive_sender(wifi_setup_t *ws, uint32_t now_ms)
                                (const uint8_t *)&ws->resp_buf[ws->resp_off], chunk,
                                now_ms, WS_SEND_TIMEOUT_MS) != WSA_OK)
         {
-            ws->resp_active = 0u;
-            finalize_after_response(ws, now_ms);
+            abort_response(ws, now_ms);   /* 首块发送失败：不执行提交，回就绪可重试 */
             return;
         }
         ws->waiting = 1u;
     }
 }
 
+/*
+ * 收尾驱动：逐条尽力而为（单条失败不中止），最后 AT+RST 复位并 AT 复核。
+ * 任一命令未确认（ERROR/超时/IO 失败）即置 cleanup_fail，供上层不谎报“正常完成”。
+ * 返回 1=收尾序列结束。
+ */
+static int drive_cleanup(wifi_setup_t *ws, uint32_t now_ms)
+{
+    const ws_step_t *steps = s_cleanup;
+    int count = (int)(sizeof(s_cleanup) / sizeof(s_cleanup[0]));
+
+    if (ws->waiting != 0u)
+    {
+        if (ws->at_done == 0u)
+        {
+            return 0;
+        }
+        ws->waiting = 0u;
+        ws->at_done = 0u;
+        if (ws->at_ok == 0u)
+        {
+            ws->cleanup_fail = 1u;
+        }
+        else if (steps[ws->step_idx].kind == SK_RST)
+        {
+            ws->hold_active = 1u;
+            ws->hold_until_ms = now_ms + WS_RST_WAIT_MS;
+        }
+        ws->step_idx++;
+        if (ws->step_idx >= count)
+        {
+            return 1;
+        }
+    }
+    if (ws->hold_active != 0u)
+    {
+        if ((int32_t)(now_ms - ws->hold_until_ms) < 0)
+        {
+            return 0;
+        }
+        ws->hold_active = 0u;
+    }
+    ws->query_text[0] = '\0';
+    if (issue_step(ws, &steps[ws->step_idx], now_ms) != 0)
+    {
+        ws->cleanup_fail = 1u;
+        ws->step_idx++;
+        return (ws->step_idx >= count) ? 1 : 0;
+    }
+    ws->waiting = 1u;
+    return 0;
+}
+
 /* ===== 试连 / 固化 / 收尾 ===== */
-static void fill_out_gateway(wifi_setup_t *ws)
+/* 把 4 字节 IPv4 格式化为点分十进制写入 out_gateway_host。 */
+static void format_ipv4_host(wifi_setup_t *ws, const uint8_t ip[4])
 {
     size_t pos = 0u;
     uint8_t i;
+
     for (i = 0u; i < 4u; i++)
     {
-        uint8_t v = ws->pending_ip[i];
+        uint8_t v = ip[i];
         char tmp[3];
         size_t n = 0u;
+        size_t k;
         if (v == 0u) { tmp[n++] = '0'; }
         else
         {
@@ -771,30 +1040,54 @@ static void fill_out_gateway(wifi_setup_t *ws)
             while (v > 0u) { rev[r++] = (char)('0' + (v % 10u)); v = (uint8_t)(v / 10u); }
             while (r > 0u) { tmp[n++] = rev[--r]; }
         }
-        while ((n > 0u) && ((pos + 1u) < sizeof(ws->out_gateway_host)))
+        for (k = 0u; k < n; k++)
         {
-            ws->out_gateway_host[pos++] = tmp[0];
-            /* 逐个搬移 */
-            {
-                size_t k;
-                for (k = 0u; k + 1u < n; k++) { tmp[k] = tmp[k + 1u]; }
-                n--;
-            }
+            if ((pos + 1u) < sizeof(ws->out_gateway_host)) { ws->out_gateway_host[pos++] = tmp[k]; }
         }
-        if (i < 3u) { if ((pos + 1u) < sizeof(ws->out_gateway_host)) { ws->out_gateway_host[pos++] = '.'; } }
+        if ((i < 3u) && ((pos + 1u) < sizeof(ws->out_gateway_host)))
+        {
+            ws->out_gateway_host[pos++] = '.';
+        }
     }
     ws->out_gateway_host[pos] = '\0';
-    ws->out_gateway_port = ws->pending_port;
+}
+
+static void publish_gateway(wifi_setup_t *ws, const uint8_t ip[4], uint16_t port)
+{
+    format_ipv4_host(ws, ip);
+    ws->out_gateway_port = port;
     ws->out_network_configured = 1u;
     ws->out_have_gateway = 1u;
 }
 
-static void do_save_and_finish(wifi_setup_t *ws, uint32_t now_ms)
+/* 仅发布库里仍有效的记录；无有效记录则标记无可用网关（未确认分区不得发布未保存的新网关）。 */
+static void publish_from_store(wifi_setup_t *ws)
+{
+    wifi_setup_cfg_rec_t rec;
+
+    if (wifi_setup_store_load(&ws->store, &rec) == WIFI_SETUP_STORE_OK)
+    {
+        publish_gateway(ws, rec.ipv4, rec.port);
+    }
+    else
+    {
+        ws->out_have_gateway = 0u;
+        ws->out_gateway_host[0] = '\0';
+        ws->out_gateway_port = 0u;
+        ws->out_network_configured = 0u;
+    }
+}
+
+/*
+ * bypass_window!=0：已进入固化点(DEF 已开始/完成)，须“有界收尾”，不再因窗口中途到期而放弃网关写入。
+ * bypass_window==0：本次为固化前（keep 试连完成后）的保存，仍须复查窗口，过期则丢弃。
+ */
+static void do_save_and_finish(wifi_setup_t *ws, uint32_t now_ms, int bypass_window)
 {
     uint32_t seq = 0u;
     int rc;
 
-    if ((int32_t)(now_ms - ws->window_deadline_ms) >= 0)
+    if ((bypass_window == 0) && ((int32_t)(now_ms - ws->window_deadline_ms) >= 0))
     {
         ws->result = WIFI_SETUP_RESULT_TIMEOUT;
         enter_cleanup(ws, now_ms);
@@ -805,13 +1098,14 @@ static void do_save_and_finish(wifi_setup_t *ws, uint32_t now_ms)
     {
         ws->result = (ws->pending_mode_keep != 0u) ? WIFI_SETUP_RESULT_GATEWAY_SAVED
                                                    : WIFI_SETUP_RESULT_NEW_SAVED;
+        publish_gateway(ws, ws->pending_ip, ws->pending_port);   /* 仅已保存有效记录才发布 */
     }
     else
     {
-        /* ESP 已写入而网关未保存：单独报告，保留旧有效槽。 */
+        /* ESP 已写入而网关未保存：单独报告，保留旧有效槽；只发布库内仍有效的旧记录。 */
         ws->result = WIFI_SETUP_RESULT_EEPROM_FAILED;
+        publish_from_store(ws);
     }
-    fill_out_gateway(ws);
     enter_cleanup(ws, now_ms);
 }
 
@@ -842,6 +1136,8 @@ static void ws_finish(wifi_setup_t *ws, uint32_t now_ms)
         ws->cfg.led_set(ws->cfg.user, 0);
     }
     ws->phase = WS_PHASE_DONE;
+    /* 重新武装 KEY3 检测器：结束后允许再次长按重入配网（等价“松开后再按”）。 */
+    wifi_setup_key_init(&ws->key, WIFI_SETUP_HOLD_MS, WIFI_SETUP_KEY_DEBOUNCE_MS);
     if (ws->cfg.on_owner != NULL)
     {
         ws->cfg.on_owner(ws->cfg.user, WIFI_SETUP_OWNER_STA);
@@ -930,9 +1226,9 @@ void wifi_setup_key_sample(wifi_setup_t *ws, int pressed, uint32_t now_ms)
     {
         return;
     }
-    if (ws->phase == WS_PHASE_IDLE)
+    if ((ws->phase == WS_PHASE_IDLE) || (ws->phase == WS_PHASE_DONE))
     {
-        (void)start_provisioning(ws, now_ms);
+        (void)start_provisioning(ws, now_ms);   /* DONE 也可再次长按重入配网 */
     }
     else if (ws->phase == WS_PHASE_READY)
     {
@@ -977,10 +1273,10 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
 
     wifi_setup_at_tick(&ws->at, now_ms);
 
-    /* 窗口到期（AP 建链/就绪/试连/固化阶段） */
+    /* 窗口到期（AP 建链/就绪/试连阶段；固化点已开始则豁免，保证有界收尾） */
     if (((ws->phase == WS_PHASE_AP_BUILD) || (ws->phase == WS_PHASE_READY) ||
          (ws->phase == WS_PHASE_SENDING) || (ws->phase == WS_PHASE_TRIAL) ||
-         (ws->phase == WS_PHASE_COMMIT)) &&
+         ((ws->phase == WS_PHASE_COMMIT) && (ws->committing == 0u))) &&
         ((int32_t)(now_ms - ws->window_deadline_ms) >= 0))
     {
         ws->result = WIFI_SETUP_RESULT_TIMEOUT;
@@ -1050,12 +1346,18 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
             {
                 if (ws->pending_mode_keep != 0u)
                 {
-                    do_save_and_finish(ws, now_ms);   /* keep：仅写网关 */
+                    do_save_and_finish(ws, now_ms, 0);   /* keep：固化前复查窗口，仅写网关 */
+                }
+                else if ((int32_t)(now_ms - ws->window_deadline_ms) >= 0)
+                {
+                    ws->result = WIFI_SETUP_RESULT_TIMEOUT;   /* 固化前窗口已过：丢弃，不写 DEF/EEPROM */
+                    enter_cleanup(ws, now_ms);
                 }
                 else
                 {
                     reset_steps(ws);
                     ws->phase = WS_PHASE_COMMIT;
+                    ws->committing = 1u;   /* 之后窗口中途到期也有界收尾 */
                 }
             }
             else if (r == 2)
@@ -1070,7 +1372,7 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
                              (int)(sizeof(s_commit_replace) / sizeof(s_commit_replace[0])), now_ms);
         if (r == 1)
         {
-            do_save_and_finish(ws, now_ms);
+            do_save_and_finish(ws, now_ms, 1);   /* 已固化：有界收尾，按已保存结果收尾 */
         }
         else if (r == 2)
         {
@@ -1086,11 +1388,14 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
         break;
 
     case WS_PHASE_CLEANUP:
-        r = advance_sequence(ws, s_cleanup,
-                             (int)(sizeof(s_cleanup) / sizeof(s_cleanup[0])), now_ms);
-        if ((r == 1) || (r == 2))
+        r = drive_cleanup(ws, now_ms);
+        if (r == 1)
         {
-            ws_finish(ws, now_ms);   /* 收尾尽力而为，失败也交还 */
+            if (ws->cleanup_fail != 0u)
+            {
+                ws->result = WIFI_SETUP_RESULT_CLEANUP_FAILED;   /* 收尾/复位未确认：不得报为完成 */
+            }
+            ws_finish(ws, now_ms);
         }
         break;
 
