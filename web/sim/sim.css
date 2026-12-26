@@ -133,11 +133,12 @@ button {
 /* ── 主体两栏 ─────────────────────────────────────── */
 .stage {
   display: grid;
-  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
-  gap: var(--s7);
+  grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+  gap: var(--s6);
   max-width: 1264px;
   margin: var(--s5) auto 0;
-  padding: 0 var(--s6) var(--s6);
+  padding: 0 var(--s6) var(--s4);
+  align-items: start;
 }
 .left,
 .right {
@@ -150,11 +151,11 @@ button {
   grid-template-columns: auto 1fr;
   align-items: baseline;
   column-gap: var(--s4);
-  padding-bottom: var(--s4);
+  padding-bottom: var(--s3);
   border-bottom: 1px solid var(--sim-rule);
 }
 .headline__state {
-  font-size: clamp(2.4rem, 4.4vw, 3.4rem);
+  font-size: clamp(2.2rem, 3.4vw, 3.2rem);
   font-weight: 600;
   line-height: 1.05;
   letter-spacing: 0.01em;
@@ -175,19 +176,28 @@ button {
 }
 .headline__door {
   grid-column: 1 / -1;
-  margin-top: 6px;
+  margin-top: 4px;
   font-size: 15px;
   color: var(--sim-ink-2);
+}
+
+/* 锁体与键盘并排，锁体按可用高度缩放，桌面首屏无需滚动 */
+.lockrow {
+  display: grid;
+  grid-template-columns: minmax(190px, 264px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s5);
+  margin-top: var(--s3);
 }
 
 /* 锁面 */
 .lockface {
   position: relative;
-  margin: var(--s5) 0 var(--s4);
+  margin: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: var(--s5) var(--s4) var(--s3);
+  padding: 0;
 }
 .lockfig {
   width: min(300px, 100%);
@@ -236,7 +246,7 @@ button {
   transform: translateX(8px);
 }
 .lockface__cap {
-  margin-top: var(--s3);
+  margin-top: var(--s2);
   font-size: 12px;
   letter-spacing: 0.18em;
   color: var(--sim-muted);
@@ -261,15 +271,28 @@ button {
   display: none;
 }
 
+/* GEC-M4 · 本地设备示意 */
+.m4-hardware{display:block;height:auto;max-width:100%}
+.m4-hardware.m4-sim{width:min(100%,clamp(190px,36vh,264px))}
+.m4-hardware .m4-jamb,.m4-hardware .m4-bolt{transition:transform 180ms ease-out}
+.m4-hardware .m4-ring,.m4-hardware .m4-light{transition:stroke 130ms,fill 130ms}
+.lockface[data-door="open"] .m4-jamb{transform:translateX(22px)}
+.lockface[data-state="unlocked"] .m4-bolt{transform:translateX(-49px)}
+.lockface[data-state="unlocked"] .m4-hardware{--m4-light:#54dfa0}
+.lockface:is([data-state="denied"],[data-state="lockout"]) .m4-hardware{--m4-light:#ff5b4c}
+.m4-hardware .m4-ring{stroke:var(--m4-light,#ff883f)}
+.m4-hardware .m4-light{fill:var(--m4-light,#ff883f)}
+@media(prefers-reduced-motion:reduce){.m4-hardware *{transition:none!important}}
 /* 按键 */
 .keypad {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--s2);
-  max-width: 420px;
+  width: 100%;
+  max-width: none;
 }
 .key {
-  min-height: 48px;
+  min-height: clamp(46px, 6.4vh, 56px);
   background: var(--sim-paper-2);
   border: 1px solid var(--sim-rule-strong);
   border-radius: var(--radius);
@@ -307,24 +330,24 @@ button {
   outline-offset: 2px;
 }
 
-/* 输入区 */
+/* 凭据输入：桌面移到右栏，与门磁/时间共用行式布局 */
 .inputs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--s3);
+  display: block;
   margin-top: var(--s4);
-  padding-top: var(--s4);
-  border-top: 1px solid var(--sim-rule);
 }
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.input-row {
+  grid-template-columns: 4.5em minmax(0, 1fr) auto;
 }
-.field__k {
-  font-size: 12px;
-  color: var(--sim-muted);
+.input-row .select {
+  width: 100%;
+  min-width: 0;
+}
+.input-row .btn {
+  min-width: 72px;
+}
+.select,
+.input {
+  min-width: 0;
 }
 .select,
 .input {
@@ -383,9 +406,9 @@ button.btn[data-key].is-active {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s5);
-  margin-top: var(--s5);
-  padding-top: var(--s3);
+  gap: var(--s4);
+  margin-top: var(--s4);
+  padding-top: var(--s2);
   border-top: 1px solid var(--sim-rule);
   font-size: 13px;
   color: var(--sim-muted);
@@ -515,17 +538,69 @@ button.btn[data-key].is-active {
 }
 
 /* ── 响应式 ───────────────────────────────────────── */
-@media (max-width: 1100px) {
+/* 半屏（640～1023）：保留左锁右控两栏，日志仍在右栏；压缩留白与锁图 */
+@media (max-width: 1023px) {
   .stage {
-    grid-template-columns: 1fr;
-    gap: var(--s5);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--s4);
+    max-width: none;
+    margin-top: var(--s4);
     padding: 0 var(--s4) var(--s5);
   }
-  .lockfig {
-    width: min(260px, 60%);
+  .headline {
+    column-gap: var(--s3);
+    padding-bottom: var(--s2);
+  }
+  .headline__state {
+    font-size: 2rem;
+  }
+  .lockrow {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: var(--s3);
+    margin-top: var(--s2);
+  }
+  .lockface .m4-hardware.m4-sim {
+    width: min(100%, 144px);
+  }
+  .keypad {
+    gap: 6px;
+  }
+  .key {
+    min-height: 46px;
+    font-size: 18px;
+  }
+  .key small {
+    font-size: 9px;
+  }
+  .env .row {
+    grid-template-columns: 3.6em minmax(0, 1fr);
+    row-gap: var(--s2);
+  }
+  .env .row__acts {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .input-row {
+    grid-template-columns: 3.6em minmax(0, 1fr) auto;
+  }
+  .recent {
+    margin-top: var(--s4);
+  }
+  .recent__list {
+    max-height: 170px;
+  }
+  .statusline {
+    gap: var(--s3);
+    margin-top: var(--s3);
+    padding-top: var(--s2);
+    font-size: 12px;
   }
 }
-@media (max-width: 640px) {
+
+/* 手机（<640）：单列，键盘保持 4 列实键与触控热区 */
+@media (max-width: 639px) {
   .topbar {
     height: 52px;
     padding: 0 var(--s4);
@@ -534,28 +609,27 @@ button.btn[data-key].is-active {
     display: none;
   }
   .stage {
-    margin-top: var(--s4);
+    grid-template-columns: 1fr;
+    gap: var(--s4);
+    margin-top: var(--s3);
     padding: 0 16px var(--s5);
   }
-  .headline__state {
-    font-size: 2rem;
-  }
-  .keypad {
-    max-width: none;
-  }
-  .key {
-    min-height: 46px;
+  .lockface .m4-hardware.m4-sim {
+    width: min(100%, 150px);
   }
   .row {
-    grid-template-columns: 3.6em 1fr;
+    grid-template-columns: 3.6em minmax(0, 1fr);
     row-gap: var(--s2);
   }
   .row__acts {
     grid-column: 1 / -1;
     justify-content: flex-start;
   }
-  .inputs .btn {
-    flex: 1;
+  .input-row {
+    grid-template-columns: 3.6em minmax(0, 1fr) auto;
+  }
+  .recent__list {
+    max-height: none;
   }
 }
 

@@ -47,7 +47,15 @@ const DOOR_WORD = { unknown: "门态未知", closed: "门已关", open: "门已�
 const LED_WORD = { off: "灭", red: "红", green: "绿", blue: "蓝", yellow: "黄", cyan: "青", magenta: "紫", white: "白" };
 const METHOD_WORD = { P: "密码", R: "刷卡", F: "指纹", T: "临时密码", U: "远程" };
 
-const state = { alive: false, paused: false, present: false, last: null, logs: [], readyLogged: false };
+const state = {
+  alive: false,
+  paused: false,
+  present: false,
+  instance: null,
+  last: null,
+  logs: [],
+  readyLogged: false,
+};
 
 /* ── 工具 ─────────────────────────────────────────── */
 function pad2(n) {
@@ -103,10 +111,8 @@ function connect() {
   });
   ws.addEventListener("close", () => {
     setAlive(false);
-    if (closedByUser) {
-      setConn(false, "已断开");
-      return;
-    }
+    setConn(false, "已断开");
+    if (closedByUser) return;
     scheduleReconnect();
   });
   ws.addEventListener("error", () => {
@@ -131,7 +137,15 @@ function onMessage(m) {
   switch (m.type) {
     case "hello":
       if (m.simError) setConn(false, m.simError);
-      setAlive(Boolean(m.simAlive));
+      applyServerState({
+        alive: Boolean(m.simAlive),
+        paused: Boolean(m.paused),
+        cardPresent: Boolean(m.cardPresent),
+        instance: m.instance,
+      });
+      break;
+    case "state":
+      applyServerState(m);
       break;
     case "sim":
       setAlive(true);
@@ -147,6 +161,47 @@ function onMessage(m) {
     default:
       break;
   }
+}
+
+/* 暂停、贴卡与实例代次只认桥广播，所有窗口保持一致。 */
+function applyServerState(m) {
+  if (m.instance !== undefined && m.instance !== state.instance) {
+    resetInstance();
+    state.instance = m.instance;
+  }
+  if (typeof m.paused === "boolean") state.paused = m.paused;
+  if (typeof m.cardPresent === "boolean") state.present = m.cardPresent;
+  if (typeof m.alive === "boolean") setAlive(m.alive);
+  els.pauseBtn.textContent = state.paused ? "继续计时" : "暂停计时";
+  els.pauseBtn.setAttribute("aria-pressed", String(state.paused));
+  els.cardBtn.textContent = state.present ? "移开" : "贴卡";
+  els.cardBtn.setAttribute("aria-pressed", String(state.present));
+}
+
+/* 新 C 实例：丢弃上一实例的快照、日志与持卡显示，等待新快照重建。 */
+function resetInstance() {
+  state.last = null;
+  state.paused = false;
+  state.present = false;
+  state.logs = [];
+  state.readyLogged = false;
+  els.recentList.innerHTML = "";
+  els.rawOut.textContent = "";
+  els.stateWord.dataset.state = "idle";
+  els.stateWord.textContent = STATE_WORD.IDLE;
+  els.countdown.textContent = "—";
+  els.doorWord.textContent = DOOR_WORD.unknown;
+  els.envDoor.textContent = "未知";
+  els.lockface.dataset.state = "idle";
+  els.lockface.dataset.door = "unknown";
+  els.boltLabel.textContent = "锁舌已伸出";
+  els.envTime.textContent = "--:--";
+  els.beepVal.textContent = "静止";
+  els.ledVal.textContent = "灭";
+  for (const el of [els.dSeq, els.dNow, els.dAuthCode, els.dFail, els.dAttempts, els.dDeny, els.dDeadline, els.dVoice]) {
+    el.textContent = "—";
+  }
+  for (const b of document.querySelectorAll("[data-door]")) b.classList.remove("is-active");
 }
 
 function send(line) {
@@ -172,10 +227,13 @@ function setAlive(alive) {
   els.modeTag.dataset.on = alive ? "1" : "0";
   els.stopOverlay.hidden = alive;
   const disable = !alive;
-  for (const el of document.querySelectorAll("[data-key], [data-door], [data-adv], #card-btn, #finger-btn")) {
+  for (const el of document.querySelectorAll(
+    "[data-key], [data-door], [data-adv], #card-btn, #finger-btn, #card-sel, #finger-sel, #pause-btn, #raw-input, #raw-form button[type=submit]"
+  )) {
     el.disabled = disable;
   }
-  if (alive && !state.readyLogged) {
+  if (!alive) return;
+  if (!state.readyLogged) {
     state.readyLogged = true;
     pushLog(fmtClock(state.last?.nowMs ?? 0), "模拟器就绪（SIM-1）", "");
   }
@@ -187,8 +245,8 @@ function applySnapshot(d) {
   state.last = d;
   if (d.event && d.event !== "snapshot") appendEvent(d);
   renderDebug(d);
-  if (state.paused) return;
 
+  // 暂停只停止桥的自动推进；C 返回的快照与手动步进结果始终渲染。
   const auth = String(d.authState || "IDLE");
   const st = auth.toLowerCase();
   els.stateWord.dataset.state = st;
@@ -205,6 +263,10 @@ function applySnapshot(d) {
   els.envTime.textContent = `运行 ${fmtClock(d.nowMs)}`;
   els.beepVal.textContent = d.beep === "on" ? "鸣响" : "静止";
   els.ledVal.textContent = LED_WORD[d.rgb] || "灭";
+  for (const b of document.querySelectorAll("[data-door]")) {
+    const on = (d.door === "open" && b.dataset.door === "far") || (d.door === "closed" && b.dataset.door === "near");
+    b.classList.toggle("is-active", on);
+  }
 }
 
 function countdownText(d, auth) {
@@ -280,9 +342,13 @@ els.keypad.addEventListener("click", (e) => {
   send(`key ${btn.dataset.key}`);
 });
 
+/* 按钮/链接保持原生 Enter、Space 激活；仅无交互元素聚焦时启用键盘快捷输入。 */
+const INTERACTIVE_SEL = "button, a[href], input, select, textarea, summary, [contenteditable='true'], [role='button'], [role='link']";
 document.addEventListener("keydown", (e) => {
-  const tag = document.activeElement?.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && active.matches?.(INTERACTIVE_SEL)) return;
+  if (!state.alive) return;
   let token = null;
   if (/^[0-9]$/.test(e.key)) token = e.key;
   else if (e.key === "Enter") token = "#";
@@ -296,42 +362,41 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// 鼠标点按后释放按钮焦点，便于继续用实体键盘输入；Tab 聚焦后的键盘激活不受影响。
+document.addEventListener("click", (e) => {
+  if (e.detail > 0) {
+    const btn = e.target.closest?.("button");
+    if (btn) btn.blur();
+  }
+});
+
 els.cardBtn.addEventListener("click", () => {
-  if (!state.present) {
+  if (state.present) {
+    send("card remove");
+  } else {
     const v = els.cardSel.value;
-    if (send(v === "X" ? "card present 11223344" : `card present ${v}`)) {
-      state.present = true;
-      els.cardBtn.textContent = "移开";
-    }
-  } else if (send("card remove")) {
-    state.present = false;
-    els.cardBtn.textContent = "贴卡";
+    send(v === "X" ? "card present 11223344" : `card present ${v}`);
   }
 });
 
 els.fingerBtn.addEventListener("click", () => send(`finger ${els.fingerSel.value}`));
 
 document.querySelectorAll("[data-door]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    if (!send(`door ${btn.dataset.door}`)) return;
-    document.querySelectorAll("[data-door]").forEach((b) => b.classList.toggle("is-active", b === btn));
-  });
+  btn.addEventListener("click", () => send(`door ${btn.dataset.door}`));
 });
 
 document.querySelectorAll("[data-adv]").forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (!state.alive) return;
     const ms = Number(btn.dataset.adv);
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "skip", ms }));
   });
 });
 
 els.pauseBtn.addEventListener("click", () => {
-  state.paused = !state.paused;
-  els.pauseBtn.textContent = state.paused ? "继续计时" : "暂停计时";
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "pause", paused: state.paused }));
+    ws.send(JSON.stringify({ type: "pause", paused: !state.paused }));
   }
-  if (!state.paused && state.last) applySnapshot({ ...state.last, event: "snapshot" });
 });
 
 els.debugToggle.addEventListener("click", () => {
