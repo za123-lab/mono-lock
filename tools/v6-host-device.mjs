@@ -209,6 +209,7 @@ export class HostV6Device {
     this.splitter = new LineSplitter();
     this.reqSeq = 1;
     this.helloDone = false;
+    this.synced = false; // 首次 SYNC 应答并回放完成前不得主动发送事件
     this.closed = false;
     this.cursor = 0;
     this.maxReqSeq = 0;
@@ -309,13 +310,16 @@ export class HostV6Device {
       const afterId = Number(args[0]);
       const snap = await this.fixture.events(afterId);
       if (snap.code !== 0) return finish({ ok: false, code: snap.code });
-      const resp = finish({ ok: true, args: [String(snap.events.length)] });
+      // 应答条数必须等于本次实际发送条数：SYNC(0) 重放必须重发全部保留事件，
+      // 不能因 cursor 已推进而少发（否则网关会一直等缺失的回放事件直至超时）。
+      const events = snap.events;
+      const resp = finish({ ok: true, args: [String(events.length)] });
       if (afterId > this.cursor) this.cursor = afterId;
-      for (const ev of snap.events) {
-        if (ev.id <= this.cursor) continue;
+      for (const ev of events) {
         this._write(encodeWindowEvent(ev));
-        this.cursor = ev.id;
+        if (ev.id > this.cursor) this.cursor = ev.id;
       }
+      this.synced = true;
       return resp;
     }
 
@@ -423,13 +427,15 @@ export class HostV6Device {
     // 推进真实 C 时钟（每次 20 ms 模拟步进，让管理状态机/超时/回锁前进）。
     await this.fixture.advance(20);
 
-    // 同步真实事件窗口新事件。
-    const snap = await this.fixture.events(this.cursor);
-    if (snap.code === 0) {
-      for (const ev of snap.events) {
-        if (ev.id <= this.cursor) continue;
-        this._write(encodeWindowEvent(ev));
-        this.cursor = ev.id;
+    // 同步真实事件窗口新事件：首次 SYNC 前不主动发送，避免网关尚未请求补传就收到事件。
+    if (this.synced) {
+      const snap = await this.fixture.events(this.cursor);
+      if (snap.code === 0) {
+        for (const ev of snap.events) {
+          if (ev.id <= this.cursor) continue;
+          this._write(encodeWindowEvent(ev));
+          this.cursor = ev.id;
+        }
       }
     }
 
