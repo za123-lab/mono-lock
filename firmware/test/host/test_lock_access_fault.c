@@ -51,15 +51,19 @@ static int med_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out_len)
     return 0;
 }
 
-static int med_write(void *ctx, const uint8_t *buf, uint32_t len)
+static int med_write(void *ctx, const uint8_t *head, uint32_t head_len,
+                     const uint8_t *body, uint32_t body_len)
 {
     mem_medium_t *m = (mem_medium_t *)ctx;
+    uint32_t total = head_len + body_len;
 
-    if ((m == NULL) || (buf == NULL)) { return -1; }
+    if ((m == NULL) || ((head == NULL) && (head_len != 0u)) ||
+        ((body == NULL) && (body_len != 0u))) { return -1; }
     if (m->fail_write != 0) { return -1; }
-    if (len > (uint32_t)sizeof(m->med)) { return -1; }
-    memcpy(m->med, buf, len);
-    m->len = len;
+    if (total > (uint32_t)sizeof(m->med)) { return -1; }
+    if (head_len != 0u) { memcpy(m->med, head, head_len); }
+    if (body_len != 0u) { memcpy(m->med + head_len, body, body_len); }
+    m->len = total;
     m->present = 1;
     return 0;
 }
