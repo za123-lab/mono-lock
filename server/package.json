@@ -12,7 +12,7 @@
     "start": "node index.js",
     "mock": "node index.js --mock",
     "test": "node --test",
-    "check": "node --check index.js && node --check src/frame.js && node --check src/config.js && node --check src/log.js && node --check src/store.js && node --check src/device.js && node --check src/protocol.js && node --check src/ws.js && node --check src/http.js && node --check src/mock.js && node --check src/sim-bridge.js"
+    "check": "node --check index.js && node --check src/frame.js && node --check src/config.js && node --check src/log.js && node --check src/store.js && node --check src/device.js && node --check src/protocol.js && node --check src/ws.js && node --check src/http.js && node --check src/mock.js && node --check src/sim-bridge.js && node --check src/alert.js"
   },
   "dependencies": {
     "ws": "^8.18.0"

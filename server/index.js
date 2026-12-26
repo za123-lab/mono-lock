@@ -11,6 +11,7 @@ import { initLog, log } from "./src/log.js";
 import { Store } from "./src/store.js";
 import { DeviceLink } from "./src/device.js";
 import { Protocol } from "./src/protocol.js";
+import { AlertManager } from "./src/alert.js";
 import { BrowserHub } from "./src/ws.js";
 import { createHttpServer } from "./src/http.js";
 
@@ -32,6 +33,9 @@ async function main() {
   const broadcast = (msg) => hub?.broadcast(msg);
 
   const protocol = new Protocol(store, device, broadcast);
+  // 告警业务层：独立订阅设备事件（与 protocol 同源），复用 STATE=8 派生锁定告警/恢复。
+  const alerts = new AlertManager(store, { broadcast, deviceId: cfg.deviceId });
+  device.on("event", (frame) => alerts.handleEvent(frame));
   hub = new BrowserHub(cfg, { device, protocol, store });
 
   // 设备重连握手并完成 SYNC 回放后，由 DeviceLink 发 STAT 校准；先挂监听再起设备端口。

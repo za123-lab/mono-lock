@@ -263,22 +263,16 @@ int lock_event_window_sync_plan(lock_event_window_t *w, lock_sequence_t after_id
     }
 
     /*
-     * afterId=0 是 docs/04 §3 明确的重拉入口：从最早保留事件开始，即使窗口
-     * 已淘汰旧事件也返回剩余快照。非零游标落在淘汰水位之前则无法恢复该段
-     * 记录，必须 CONFLICT 并留下缺口区间，禁止静默跳到最新。
+     * 缺口判定（P1-3 整改）：不能只看淘汰水位，还要看「已分配但正文已不可回放」的事件。
+     * 可回放下界 replay_min：窗口非空=最旧保留事件号（保留区间 [replay_min..last_id] 连续）；
+     * 窗口为空=last_id+1（重启后 RAM 窗口已清空，无任何可回放正文）。
+     * 已丢失事件号上界 lost_hi = replay_min-1（>= 已淘汰水位）。
+     * afterId 落在 [0, lost_hi) 且 < last_id 时，(afterId, lost_hi] 内存在已产生但不可回放的事件
+     * -> CONFLICT，缺口 [afterId+1 .. lost_hi]，禁止静默报告同步成功。
+     * afterId==last_id（已同步到最新）或 afterId>=lost_hi（其后全部可回放）不报缺口。
+     * afterId=0 为 docs/04 §3 重拉入口，不报缺口。
      */
-    if ((after_id != 0u) && (w->evicted_through != 0u) &&
-        (after_id < w->evicted_through))
-    {
-        conflict = 1;
-        gap_from = after_id + 1u;
-        gap_to = w->evicted_through;
-        w->conflict_count++;
-        w->last_gap_after = after_id;
-        w->last_gap_from = gap_from;
-        w->last_gap_to = gap_to;
-    }
-    else if (after_id == 0u)
+    if (after_id == 0u)
     {
         pending = w->count;
         if (w->count > 0u)
@@ -288,13 +282,29 @@ int lock_event_window_sync_plan(lock_event_window_t *w, lock_sequence_t after_id
     }
     else
     {
-        for (i = 0u; i < w->count; i++)
+        uint64_t replay_min = (w->count > 0u) ? w->entries[w->first].id : (w->last_id + 1u);
+        uint64_t lost_hi = (replay_min > 0u) ? (replay_min - 1u) : 0u;
+
+        if ((after_id < lost_hi) && (after_id < w->last_id))
         {
-            const lock_event_t *ev = &w->entries[lock_event_index(w, i)];
-            if (ev->id > after_id)
+            conflict = 1;
+            gap_from = after_id + 1u;
+            gap_to = lost_hi;
+            w->conflict_count++;
+            w->last_gap_after = after_id;
+            w->last_gap_from = gap_from;
+            w->last_gap_to = gap_to;
+        }
+        else
+        {
+            for (i = 0u; i < w->count; i++)
             {
-                if (pending == 0u) { first_pending = ev->id; }
-                pending++;
+                const lock_event_t *ev = &w->entries[lock_event_index(w, i)];
+                if (ev->id > after_id)
+                {
+                    if (pending == 0u) { first_pending = ev->id; }
+                    pending++;
+                }
             }
         }
     }
