@@ -517,9 +517,9 @@ test("R9-R11 连续五次失败进入锁定；锁定期正确密码不记 UNLOCK
   });
 
 /* ================================================================== */
-/* R12 通知入队失败不产生 UNLOCK（05 对账通过；01 成功计数/状态为已知缺陷）*/
+/* R12 通知入队失败不产生 UNLOCK（通知失败保持待机、成功计数为零）*/
 /* ================================================================== */
-test("R12 通知入队失败不产生 UNLOCK 事件（附 01 成功计数/状态缺陷证据）",
+test("R12 通知入队失败不产生 UNLOCK 事件，成功计数与状态同步回滚",
   { skip: fixtureReady ? false : "sim_event_source not built; run tools/run-sim-event-replay.sh" },
   async () => {
     const c = new SimEventProcess();
@@ -540,10 +540,9 @@ test("R12 通知入队失败不产生 UNLOCK 事件（附 01 成功计数/状态
       assert.equal(counts.ok, 0, "通知入队失败不记 UNLOCK 事件");
       assert.equal(counts.deny, 1, "记一条 DENY");
       assert.equal(counts.notify, 0, "无真实开锁通知");
-      // 01 已知缺陷：g_integ_ok 仍自增、auth 状态置 UNLOCKED（05 只记录证据，不修 lock_integ.c）
-      const knownDefect = counts.integOk === 1 && counts.state === 1;
-      assert.equal(knownDefect, true,
-        "复现 01 缺陷：notify 失败时 integOk=1/state=UNLOCKED（事件窗口已正确记 DENY）");
+      // 01 已修（023b108）：通知失败回滚认证状态、成功计数不虚增；本测试从待机开始，应回待机。
+      assert.equal(counts.integOk, 0, "通知失败时成功计数为零");
+      assert.equal(counts.state, 0, "本测试从待机开始，通知失败后应回到待机（IDLE）");
 
       await waitFor(() => gw.events.length === 1, "gateway receives 1 deny");
       assert.equal(gw.events[0].cmd, "DENY", "TCP 层只发送 DENY");
@@ -553,7 +552,7 @@ test("R12 通知入队失败不产生 UNLOCK 事件（附 01 成功计数/状态
         场景: "R12 通知入队失败",
         notify: counts.notify, ok: counts.ok, deny: counts.deny, events: counts.events,
         recv: gw.events.length, dedup: deduper.size, replayNew: 0,
-        预期: "成功事件数0==通知数0；仅1条DENY（01缺陷:integOk=1,state=UNLOCKED）",
+        预期: "成功事件数0==通知数0；仅1条DENY（integOk=0,state=IDLE）",
         实际: `ok=${counts.ok},notify=${counts.notify},integOk=${counts.integOk},state=${counts.state}`,
       });
     } finally {
@@ -625,15 +624,82 @@ test("R13-R16 断网产生多条事件；重连补传全部；重复补传不重
       assert.equal(replayNew, 0, "重复补传不新增记录");
       assert.equal(deduper.size, 3);
 
-      // R16 去重按设备+事件号：任何事件号都独立保留，不因 occurredMs 相同被合并。
-      // 统计本批中 occurredMs 相同的组，确认即便存在也全部独立保留。
-      const byMs = new Map();
-      for (const e of gw3.events) {
-        const k = String(e.ts);
-        byMs.set(k, (byMs.get(k) || 0) + 1);
+      // R15 真实持久化对账：Protocol.handleEvent → Store.flush → 重新加载 Store。
+      // 首轮写入 3 条；同批事件重复回放重载后仍 3 条、事件号一致、新增广播 0。
+      // 使用系统临时目录，用后清理，不落仓库。
+      const fsp = await import("node:fs/promises");
+      const os = await import("node:os");
+      const { Store } = await import("../src/store.js");
+      const { Protocol } = await import("../src/protocol.js");
+      const storeDir = await fsp.mkdtemp(path.join(os.tmpdir(), "qa-store-"));
+      try {
+        const mkDevice = () => ({
+          cfg: { deviceId: DEVICE_ID },
+          stat: { state: 0, cards: null, fps: null, at: 0 },
+          state() { return {}; },
+        });
+        let firstCount = null;
+        let replayCount = null;
+        let replayBroadcast = null;
+        for (const [idx, replay] of [gw2, gw3].entries()) {
+          const store = await new Store(storeDir, { maxRecords: 2000 }).init();
+          const sent = [];
+          const protocol = new Protocol(store, mkDevice(), (msg) => sent.push(msg));
+          const before = store.records.length;
+          for (const e of replay.events) {
+            protocol.handleEvent({ name: e.cmd, args: e.args, ts: e.ts, seq: e.id });
+          }
+          await store.flush();
+          const reloaded = await new Store(storeDir, { maxRecords: 2000 }).init();
+          const ids = reloaded.records.map((r) => r.eventId);
+          assert.deepEqual(ids, [1, 2, 3], "落盘重载后事件号一致");
+          if (idx === 0) firstCount = reloaded.records.length;
+          else { replayCount = reloaded.records.length; replayBroadcast = sent.length; }
+          assert.equal(before, idx === 0 ? 0 : 3, "重载 Store 后已有事件数");
+        }
+        assert.equal(firstCount, 3, "首轮真实入库 3 条");
+        assert.equal(replayCount, 3, "重复回放重载后仍 3 条（事件号一致）");
+        assert.equal(replayBroadcast, 0, "重复回放新增广播 0");
+      } finally {
+        await fsp.rm(storeDir, { recursive: true, force: true }).catch(() => {});
       }
-      for (const [, n] of byMs) assert.ok(n >= 1);
-      assert.equal(deduper.size, gw3.events.length, "去重后条数==接收条数（无因同时间误合并）");
+
+      // R16 去重按设备+事件号：同毫秒不同事件号均保留（不按时间合并）。
+      // 真实整机源无 RTC（timeTrusted=false），网关 ts 恒为 0，不能作为“同毫秒”证据，
+      // 故此处不使用网关 ts。改为：(a) 真实源事件号唯一且去重全保留；
+      // (b) 用两条 occurredMs 相同的受控合法事件，经 normalizeWindowEvent 校验后交
+      //     DeviceEventDeduper 与 Store.addRecord，验证均作为独立记录保留（窗口/去重级证据，
+      //     等价 C-B2 的同毫秒不同事件号语义，不以 ts=0 冒充同毫秒）。
+      assert.equal(new Set(gw3.events.map((e) => e.id)).size, gw3.events.length, "真实源事件号唯一");
+      assert.equal(deduper.size, gw3.events.length, "真实源去重后全部保留");
+      assert.ok(gw3.events.every((e) => e.ts === 0), "真实源无 RTC：网关 ts 恒 0（不据此声称同毫秒）");
+      const SAME_MS = 1798761600000;
+      const evA = normalizeWindowEvent(
+        { id: 900001, occurredMs: SAME_MS, kind: "UNLOCK", method: "P", personId: 42, result: "ok", timeTrusted: true });
+      const evB = normalizeWindowEvent(
+        { id: 900002, occurredMs: SAME_MS, kind: "DENY", method: "P", personId: 0, result: "deny", timeTrusted: true });
+      assert.equal(evA.occurredMs, SAME_MS);
+      assert.equal(evB.occurredMs, SAME_MS, "两条事件发生毫秒相同");
+      assert.notEqual(evA.id, evB.id, "事件号不同");
+      const sameMsDeduper = new DeviceEventDeduper();
+      assert.equal(sameMsDeduper.accept(DEVICE_ID, evA.id), true);
+      assert.equal(sameMsDeduper.accept(DEVICE_ID, evB.id), true);
+      assert.equal(sameMsDeduper.size, 2, "同毫秒不同事件号均作为独立事件保留");
+      assert.equal(sameMsDeduper.accept(DEVICE_ID, evA.id), false, "重复回放同号仍去重");
+      assert.equal(sameMsDeduper.accept(DEVICE_ID, evB.id), false);
+      assert.equal(sameMsDeduper.size, 2, "重复回放后仍 2 条");
+      const r16Dir = await fsp.mkdtemp(path.join(os.tmpdir(), "qa-store16-"));
+      try {
+        const r16store = await new Store(r16Dir, { maxRecords: 2000 }).init();
+        const base = { ts: SAME_MS, deviceId: DEVICE_ID, method: "P" };
+        assert.equal(r16store.addRecord({ ...base, eventId: evA.id, kind: "UNLOCK", result: "ok" }), true);
+        assert.equal(r16store.addRecord({ ...base, eventId: evB.id, kind: "DENY", result: "deny" }), true);
+        assert.equal(r16store.records.length, 2, "同毫秒不同事件号在 Store 中均入库");
+        assert.equal(r16store.addRecord({ ...base, eventId: evA.id, kind: "UNLOCK", result: "ok" }), false, "同号重复不再入库");
+        assert.equal(r16store.records.length, 2);
+      } finally {
+        await fsp.rm(r16Dir, { recursive: true, force: true }).catch(() => {});
+      }
 
       recordRow({
         场景: "R13-R16 断网/重连补传/重复去重",
