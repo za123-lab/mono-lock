@@ -35,6 +35,10 @@ function fixturePath() {
   return path.join(ROOT, "firmware", "build", "native", name);
 }
 
+/* 无本地 C fixture（例如 GitHub CI 未编译该可执行）时跳过依赖子进程的用例，避免误报失败；
+ * 本地执行 tools/run-lock_event_window_c.sh 生成 fixture 后会全量运行。 */
+const fixtureReady = fs.existsSync(fixturePath());
+
 /** 在同一 C 模拟器进程实例上提供 syncSnapshot/stat/subscribe 的 Node 侧桥。 */
 class CWindowProcess {
   constructor(exe = fixturePath()) {
@@ -213,7 +217,7 @@ async function connectDevice(port, source) {
   return { socket, dev, logs };
 }
 
-test("C-B1 真实 C 输出经 TCP 补传：人员/UID 4-7-10 字节/指纹页 0/时间可信全部保真", async () => {
+test("C-B1 真实 C 输出经 TCP 补传：人员/UID 4-7-10 字节/指纹页 0/时间可信全部保真", { skip: fixtureReady ? false : "C fixture not built; run tools/run-lock_event_window_c.sh" }, async () => {
   const c = new CWindowProcess();
   let gw = await startGateway(0);
   let dev;
@@ -313,7 +317,7 @@ test("C-B1 真实 C 输出经 TCP 补传：人员/UID 4-7-10 字节/指纹页 0/
   }
 });
 
-test("C-B2 真实 C 同毫秒不同编号均保留；重复回放同一批按设备+事件号去重", async () => {
+test("C-B2 真实 C 同毫秒不同编号均保留；重复回放同一批按设备+事件号去重", { skip: fixtureReady ? false : "C fixture not built; run tools/run-lock_event_window_c.sh" }, async () => {
   const c = new CWindowProcess();
   const gw1 = await startGateway(0);
   const gw2 = await startGateway(0);
@@ -358,7 +362,7 @@ test("C-B2 真实 C 同毫秒不同编号均保留；重复回放同一批按设
   }
 });
 
-test("C-B3 真实 C 窗口淘汰后 CONFLICT 记录缺口，ready 撤销；afterId=0 重拉保留 64 条", async () => {
+test("C-B3 真实 C 窗口淘汰后 CONFLICT 记录缺口，ready 撤销；afterId=0 重拉保留 64 条", { skip: fixtureReady ? false : "C fixture not built; run tools/run-lock_event_window_c.sh" }, async () => {
   const c = new CWindowProcess();
   let gw1;
   let gw2;
