@@ -55,6 +55,7 @@ volatile uint32_t g_integ_attempts;
 volatile uint32_t g_integ_ok;
 volatile uint32_t g_integ_deny;
 volatile uint32_t g_integ_ev_err;
+volatile uint32_t g_integ_ev_persist_err;
 
 static keypad_matrix_t  s_mat;
 static keypad_events_t  s_mev;
@@ -307,6 +308,30 @@ static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
     {
         g_integ_ev_err++;
         integ_report_event_write_err(mch);
+        return ev_id;
+    }
+
+    /* 事件号高水位经 02 持久层保存（与接收端 event_cursor 语义不同，不可混用）。
+     * 仅 store_ready 时落盘；分区未确认（partition_confirmed=0）不注入 store → 不写 Flash，
+     * 此时事件号持久化待验证。落盘失败不回滚窗口/事件，仅回滚 RAM 高水位并计数，
+     * 旧快照保留旧高水位。 */
+    if (lock_integ_store_ready() != 0)
+    {
+        lock_event_window_state_t st;
+        uint64_t old_last;
+        uint64_t old_ev;
+
+        lock_event_window_export_state(&s_evwin, &st);
+        lock_access_event_high_water_get(&s_access, &old_last, &old_ev);
+        if (lock_access_event_high_water_set(&s_access, st.last_id, st.evicted_through) != LOCK_ACCESS_OK)
+        {
+            g_integ_ev_persist_err++;
+        }
+        else if (lock_access_flush(&s_access) != LOCK_ACCESS_OK)
+        {
+            (void)lock_access_event_high_water_set(&s_access, old_last, old_ev);
+            g_integ_ev_persist_err++;
+        }
     }
     return ev_id;
 }
@@ -642,6 +667,30 @@ int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_
     rc = lock_integ_card_remove_uid(uid, uid_len); /* 删除卡本体（撤销权限）+ 落盘/回滚 */
     integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_CARD_REVOKE, rc);
     return rc;
+}
+
+int lock_integ_admin_remote_unlock(uint32_t session_id)
+{
+    uint32_t before_ok;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    /* 仅待机且无异步管理操作时受理；开锁窗口/拒绝/锁定或录入进行中均拒绝（BUSY）。 */
+    if ((s_mgmt_active != 0u) || (lock_auth_state(&s_auth) != LOCK_AUTH_STATE_IDLE))
+    {
+        return (int)LOCK_INTEG_ADMIN_ERR_BUSY;
+    }
+    before_ok = g_integ_ok;
+    integ_attempt(LOCK_AUTH_METHOD_PIN, 'U', LOCK_EVENT_METHOD_REMOTE, 1,
+                  s_last_now, 0u, 0u, NULL, 0u);
+    /* 真实开锁裁决成功并已通知 Lock 任务才算受理成功；否则返回 BUSY，不伪造成功。 */
+    if (g_integ_ok == before_ok)
+    {
+        return (int)LOCK_INTEG_ADMIN_ERR_BUSY;
+    }
+    return 0;
 }
 
 int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms)
@@ -1286,6 +1335,24 @@ static void integ_init(uint32_t now)
     /* 02 人员/卡/指纹/PIN/临时策略：NULL store=纯内存演示；读失败/格式错误=空+失败关闭。 */
     acc_rc = lock_access_init(&s_access, s_access_store);
     s_access_ok = (acc_rc == LOCK_ACCESS_OK) ? 1u : 0u;
+    g_integ_ev_persist_err = 0u;
+
+    /* 装载后恢复设备事件号高水位（05 restore_state）：旧事件号不复用。
+     * 高水位来自 02 持久快照（旧快照无 EL 行时默认 0）；非法值由 restore 拒绝并保持空窗口。 */
+    {
+        lock_event_window_state_t evst;
+        memset(&evst, 0, sizeof(evst));
+        if (s_access_ok != 0u)
+        {
+            lock_access_event_high_water_get(&s_access, &evst.last_id, &evst.evicted_through);
+        }
+        if (lock_event_window_restore_state(&s_evwin, &evst) != LOCK_EVENT_OK)
+        {
+            evst.last_id = 0u;
+            evst.evicted_through = 0u;
+            (void)lock_event_window_restore_state(&s_evwin, &evst);
+        }
+    }
 
     lock_pin_policy_init(&s_pin, 0);
     lock_pin_bridge_init(&s_bridge, &s_pin, &s_access);

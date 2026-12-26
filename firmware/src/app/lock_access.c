@@ -12,7 +12,8 @@
  * 快照文本格式（LA1 版本，逐行 LF）：
  *   LA1                         版本行（必须为第一个非空行）
  *   NU <next_user_id>           本地分配高水位
- *   EC <event_cursor>           事件游标
+ *   EC <event_cursor>           事件游标（接收端已提交游标）
+ *   EL <last_id> <evicted_through> 设备事件号高水位（05 export/restore；旧快照缺省 0）
  *   PS <8hex salt> / PD <16hex> 普通 PIN 盐与摘要
  *   PSET <0|1> / PB <user>      是否设置 PIN / PIN 归属
  *   PK <0|1>                    防窥开关
@@ -435,6 +436,10 @@ lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
     n = snprintf(tmp, sizeof(tmp), "EC %llu\n", (unsigned long long)acc->event_cursor);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
+    n = snprintf(tmp, sizeof(tmp), "EL %llu %llu\n",
+                 (unsigned long long)acc->event_last_id,
+                 (unsigned long long)acc->event_evicted_through);
+    if (n > 0) { p = ap_str(buf, cap, p, tmp); }
     hex_to_str(acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN, hex);
     n = snprintf(tmp, sizeof(tmp), "PS %s\n", hex);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
@@ -542,6 +547,18 @@ static int parse_line(lock_access_t *acc, const char *line)
 
     if (strncmp(line, "NU ", 3u) == 0) { q = line + 3; acc->next_user_id = parse_u32_field(&q); return 0; }
     if (strncmp(line, "EC ", 3u) == 0) { q = line + 3; acc->event_cursor = parse_u64_field(&q); return 0; }
+    if (strncmp(line, "EL ", 3u) == 0)
+    {
+        uint64_t last_id;
+        uint64_t evicted;
+        q = line + 3;
+        last_id = parse_u64_field(&q);
+        evicted = parse_u64_field(&q);
+        if ((last_id > 9007199254740991ULL) || (evicted > last_id)) { return -1; }
+        acc->event_last_id = last_id;
+        acc->event_evicted_through = evicted;
+        return 0;
+    }
     if (strncmp(line, "PS ", 3u) == 0)
     {
         parse_hex_bytes(line + 3, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
@@ -1401,6 +1418,26 @@ void lock_access_policy_set_peek(lock_access_t *acc, int enabled)
 /* ------------------------------------------------------------------ */
 /* 事件游标                                                            */
 /* ------------------------------------------------------------------ */
+
+lock_access_rc_t lock_access_event_high_water_set(lock_access_t *acc, uint64_t last_id,
+                                                  uint64_t evicted_through)
+{
+    if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
+    if ((last_id > 9007199254740991ULL) || (evicted_through > last_id))
+    {
+        return LOCK_ACCESS_ERR_ARG;
+    }
+    acc->event_last_id = last_id;
+    acc->event_evicted_through = evicted_through;
+    return LOCK_ACCESS_OK;
+}
+
+void lock_access_event_high_water_get(const lock_access_t *acc, uint64_t *last_id,
+                                      uint64_t *evicted_through)
+{
+    if (last_id != NULL) { *last_id = (acc != NULL) ? acc->event_last_id : 0u; }
+    if (evicted_through != NULL) { *evicted_through = (acc != NULL) ? acc->event_evicted_through : 0u; }
+}
 
 lock_access_rc_t lock_access_event_cursor_set(lock_access_t *acc, uint64_t cursor)
 {

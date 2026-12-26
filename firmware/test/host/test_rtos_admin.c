@@ -37,6 +37,9 @@ static uint8_t g_async_active;
 static uint8_t g_async_op;
 static int g_async_last_rc;
 static uint16_t g_async_last_page;
+static int g_cancel_calls;
+static int g_cancel_effect = 1;
+static int g_remote_busy;
 
 static void reset_fakes(void)
 {
@@ -59,6 +62,9 @@ static void reset_fakes(void)
     g_async_op = 0u;
     g_async_last_rc = 0;
     g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    g_cancel_calls = 0;
+    g_cancel_effect = 1;
+    g_remote_busy = 0;
     g_stub_notify_count = 0u;
 }
 
@@ -218,6 +224,30 @@ int lock_integ_admin_fp_delete_begin(uint32_t session_id, uint16_t page, uint32_
     return fake_begin(session_id, LOCK_INTEG_ADMIN_OP_FP_DELETE, page);
 }
 
+int lock_integ_admin_remote_unlock(uint32_t session_id)
+{
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    if ((g_remote_busy != 0) || (g_async_active != 0u))
+    {
+        return LOCK_INTEG_ADMIN_ERR_BUSY;
+    }
+    record_exec(LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK);
+    return 0;
+}
+
+void lock_integ_admin_cancel(void)
+{
+    g_cancel_calls++;
+    if ((g_async_active != 0u) && (g_cancel_effect != 0))
+    {
+        g_async_active = 0u;
+        g_async_last_rc = LOCK_INTEG_ADMIN_ERR_CANCELLED;
+    }
+}
+
 /* ---------------- 测试框架 ---------------- */
 static int g_checks;
 static int g_failures;
@@ -361,46 +391,50 @@ static void test_async_terminal_only(void)
     CHECK(rtos_admin_start() == 0);
     CHECK(rtos_admin_session_open(0x1001u, 0x7Eu) == 0);
 
-    /* 录卡：受理（0）不产生完成结果；active=1 期间持续无结果。 */
+    /* 录卡：_begin 受理(0) 先发 ACCEPTED(WAIT)；active=1 期间无 FINAL 结果。 */
     make_req(&req, 31u, 0x1001u, LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
     req.user_id = 9u;
     req.timeout_ms = 5000u;
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(0u);
     CHECK(g_async_active == 1u && g_exec_count == 1u);
-    CHECK(rtos_admin_take_result(&res) == 0);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 31u && res.op == LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    CHECK(res.kind == RTOS_ADMIN_RES_ACCEPTED && res.rc == 0);
     rtos_admin_input_poll(10u);
     CHECK(rtos_admin_take_result(&res) == 0);
 
-    /* 终态成功才回报 0。 */
+    /* 终态成功才回报 FINAL rc=0（受理不等于完成）。 */
     g_async_active = 0u;
     g_async_last_rc = 0;
     g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
     rtos_admin_input_poll(20u);
     CHECK(rtos_admin_take_result(&res) == 1);
     CHECK(res.req_id == 31u && res.op == LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
-    CHECK(res.rc == 0 && res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0);
+    CHECK(res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
 
-    /* 录指纹终态超时：必须回报 -21，不能报成功。 */
+    /* 录指纹终态超时：必须回报 FINAL -21，不能报成功。 */
     make_req(&req, 32u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
     req.user_id = 9u;
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(30u);
-    CHECK(rtos_admin_take_result(&res) == 0);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 32u && res.kind == RTOS_ADMIN_RES_ACCEPTED);
     g_async_active = 0u;
     g_async_last_rc = LOCK_INTEG_ADMIN_ERR_TIMEOUT;
     rtos_admin_input_poll(40u);
     CHECK(rtos_admin_take_result(&res) == 1);
     CHECK(res.req_id == 32u && res.op == LOCK_INTEG_ADMIN_OP_FP_ENROLL);
-    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_TIMEOUT);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == LOCK_INTEG_ADMIN_ERR_TIMEOUT);
     CHECK(res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
 
-    /* 删指纹终态成功：回填目标页号。 */
+    /* 删指纹终态成功：回填目标页号；先有 ACCEPTED 再有 FINAL。 */
     make_req(&req, 33u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_DELETE);
     req.page = 42u;
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(50u);
-    CHECK(rtos_admin_take_result(&res) == 0);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.kind == RTOS_ADMIN_RES_ACCEPTED);
     CHECK(g_last_page == 42u);
     g_async_active = 0u;
     g_async_last_rc = 0;
@@ -408,16 +442,17 @@ static void test_async_terminal_only(void)
     rtos_admin_input_poll(60u);
     CHECK(rtos_admin_take_result(&res) == 1);
     CHECK(res.req_id == 33u && res.op == LOCK_INTEG_ADMIN_OP_FP_DELETE);
-    CHECK(res.rc == 0 && res.page == 42u);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0 && res.page == 42u);
 
-    /* begin 立即拒绝：立刻产生失败结果，不进入 pending。 */
+    /* begin 立即拒绝：立刻产生 FINAL 失败结果，不进入 pending、不发 ACCEPTED。 */
     g_begin_rc = LOCK_INTEG_ADMIN_ERR_MODULE;
     make_req(&req, 34u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
     req.user_id = 4u;
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(70u);
     CHECK(rtos_admin_take_result(&res) == 1);
-    CHECK(res.req_id == 34u && res.rc == LOCK_INTEG_ADMIN_ERR_MODULE);
+    CHECK(res.req_id == 34u && res.kind == RTOS_ADMIN_RES_FINAL);
+    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_MODULE);
     CHECK(g_async_active == 0u);
 }
 
@@ -484,8 +519,119 @@ static void test_serial_and_queue(void)
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
     make_req(&req, 48u, 0x2002u, 0u);
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
-    make_req(&req, 49u, 0x2002u, 7u);
+    make_req(&req, 49u, 0x2002u, 8u);
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+}
+
+/* 第 41 轮修复：会话关闭时只置取消标志，由 Input 上下文调 lock_integ_admin_cancel()，
+ * 随后既有终态分支回报 CANCELLED(-20)，不报成功。 */
+static void test_session_close_cancels_in_input(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    CHECK(rtos_admin_auth_open(0x3003u) == 0);
+    CHECK(g_bind_calls == 1 && g_guard_fn != NULL);
+    CHECK(g_guard_fn(g_guard_ctx, 0x3003u, 7u) == 1); /* 完整会话含 op7 远程开锁 */
+
+    make_req(&req, 61u, 0x3003u, LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    req.user_id = 8u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.kind == RTOS_ADMIN_RES_ACCEPTED && res.rc == 0);
+    CHECK(g_async_active == 1u && g_cancel_calls == 0);
+
+    /* 模拟 Net 任务会话断开：绝不在此处直接调用 lock_integ_admin_cancel。 */
+    rtos_admin_session_close(0x3003u);
+    CHECK(g_guard_fn == NULL);
+    CHECK(g_cancel_calls == 0);
+    CHECK(g_async_active == 1u); /* 取消尚未执行：旧录入未被 Net 任务直接触碰 */
+
+    /* Input 任务下一次轮询：取消 → active=0 → 终态 FINAL rc=-20。 */
+    rtos_admin_input_poll(10u);
+    CHECK(g_cancel_calls == 1);
+    CHECK(g_async_active == 0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 61u && res.kind == RTOS_ADMIN_RES_FINAL);
+    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_CANCELLED);
+
+    /* 指纹类取消需等模块下一拍返回 CANCELLED（active 仍为 1）：不发 FINAL、不报成功。 */
+    CHECK(rtos_admin_auth_open(0x3004u) == 0);
+    make_req(&req, 62u, 0x3004u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.kind == RTOS_ADMIN_RES_ACCEPTED);
+    g_cancel_effect = 0; /* 模拟 fp_auth_admin_cancel 仅置位，下一拍才结束 */
+    rtos_admin_session_close(0u);
+    CHECK(g_cancel_calls == 1);
+    rtos_admin_input_poll(30u);
+    CHECK(g_cancel_calls == 2);
+    CHECK(rtos_admin_take_result(&res) == 0);
+    g_async_active = 0u;
+    g_async_last_rc = LOCK_INTEG_ADMIN_ERR_CANCELLED;
+    rtos_admin_input_poll(40u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 62u && res.kind == RTOS_ADMIN_RES_FINAL);
+    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_CANCELLED);
+    g_cancel_effect = 1;
+}
+
+/* op7 管理员授权远程开锁：守卫校验 + 仅待机/空闲受理（由真实 lock_integ 返回 -23），不伪造成功。 */
+static void test_remote_unlock_op7(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    make_req(&req, 71u, 0u, LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK);
+    req.session_id = 0x4004u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == LOCK_ACCESS_ERR_AUTH);
+
+    CHECK(rtos_admin_auth_open(0x4004u) == 0);
+    g_remote_busy = 1;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(10u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.op == LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK);
+    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_BUSY);
+    CHECK(g_exec_count == 0u); /* 非待机未执行 */
+
+    g_remote_busy = 0;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && g_exec_count == 1u);
+    CHECK(g_exec_ops[0] == LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK);
+}
+
+/* docs/38 §4.2 真实 C 返回码 → 协议码映射。 */
+static void test_rc_to_code(void)
+{
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, 0) == 0);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_AUTH) == 8);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_INTEG_ADMIN_ERR_BUSY) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_ARG) == 7);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_ACCESS_ERR_FULL) == 3);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_ENROLL, LOCK_ACCESS_ERR_FULL) == 5);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_REVOKE, LOCK_ACCESS_ERR_NOTFOUND) == 4);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_DELETE, LOCK_ACCESS_ERR_NOTFOUND) == 5);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_NOTFOUND) == 13);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_ACCESS_ERR_NOTFOUND) == 13);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_CONFLICT) == 10);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_STORE) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_STATE) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_INTEG_ADMIN_ERR_CANCELLED) == 2);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_ENROLL, LOCK_INTEG_ADMIN_ERR_TIMEOUT) == 5);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_DELETE, LOCK_INTEG_ADMIN_ERR_MODULE) == 5);
+    /* 未列出的错误不得映射为成功。 */
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, -99) != 0);
 }
 
 int main(void)
@@ -494,6 +640,9 @@ int main(void)
     test_store_errors();
     test_async_terminal_only();
     test_serial_and_queue();
+    test_session_close_cancels_in_input();
+    test_remote_unlock_op7();
+    test_rc_to_code();
     printf("test_rtos_admin: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;

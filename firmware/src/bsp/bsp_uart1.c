@@ -458,7 +458,7 @@ uint32_t bsp_uart1_read_rx(uint8_t *dst, uint32_t cap)
 }
 #endif
 
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
 #include "bsp_usart3.h"
 #endif
 
@@ -497,7 +497,7 @@ void HAL_UART_RxHalfCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_rx_half(huart);
@@ -517,7 +517,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_rx_cplt(huart);
@@ -537,7 +537,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
     BaseType_t woken;
 
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_tx_cplt(huart);
@@ -565,7 +565,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 /* 非阻塞 TX 中止完成（DMA 中断上下文，或 HAL 无法中止时由任务同步调用）。 */
 void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *huart)
 {
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_abort_tx(huart);
@@ -590,7 +590,7 @@ void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *huart)
 /* RX 中止完成（DMA 中断上下文）：仅置标志，真正的 HAL_UART_Receive_DMA 在任务里做。 */
 void HAL_UART_AbortReceiveCpltCallback(UART_HandleTypeDef *huart)
 {
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_abort_rx(huart);
@@ -620,7 +620,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     uint32_t rx_err;
     uint32_t tx_dma_err;
 
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
     if ((huart != NULL) && (huart->Instance == USART3))
     {
         bsp_usart3_on_error(huart);

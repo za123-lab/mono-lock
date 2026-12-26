@@ -27,6 +27,7 @@ extern volatile uint32_t g_integ_attempts; /* 认证尝试次数 */
 extern volatile uint32_t g_integ_ok;       /* 成功开锁次数 */
 extern volatile uint32_t g_integ_deny;     /* 拒绝次数（含锁定期） */
 extern volatile uint32_t g_integ_ev_err;   /* 05 事件窗口写入失败累计次数（每次写失败另出 EVW 串口行） */
+extern volatile uint32_t g_integ_ev_persist_err; /* 事件号高水位落盘失败累计次数（分区未确认时不落盘、不计） */
 
 /*
  * 主机模拟器只读快照（仅 LOCK_INTEG 构建链接；板端不使用）。
@@ -122,7 +123,8 @@ typedef enum
     LOCK_INTEG_ADMIN_OP_CARD_ENROLL = 3,  /* 从读卡器登记一张卡 */
     LOCK_INTEG_ADMIN_OP_CARD_REVOKE = 4,  /* 撤销一张卡的权限（删除卡本体） */
     LOCK_INTEG_ADMIN_OP_FP_ENROLL = 5,    /* 双采录入一枚指纹模板并登记权限 */
-    LOCK_INTEG_ADMIN_OP_FP_DELETE = 6     /* 删除指定页指纹模板并撤销权限 */
+    LOCK_INTEG_ADMIN_OP_FP_DELETE = 6,    /* 删除指定页指纹模板并撤销权限 */
+    LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK = 7 /* 管理员授权远程开锁（仅待机且无异步操作；事件 U） */
 } lock_integ_admin_op_t;
 
 /* 授权守卫：返回 1=该会话已认证且允许执行 op；0=拒绝。ctx 由绑定方提供。 */
@@ -153,6 +155,10 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out);
 int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id);
 int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id);
 int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_t uid_len);
+/* 管理员授权远程开锁：守卫校验 op=7；仅待机且无异步管理操作时受理，经 integ_attempt 走
+ * 真实开锁裁决并记事件 method=U；返回 0=已触发开锁（真实动作看 UNLOCK 事件/负载），
+ * 否则负值（-8 未授权 / -23 非待机或忙），不伪造成功。 */
+int lock_integ_admin_remote_unlock(uint32_t session_id);
 
 /* 异步管理操作：返回 0 已受理（终态查 status.last_rc）；负值为立即拒绝原因。
  * 操作在 Input 任务上下文由 lock_integ_loop 推进；timeout_ms=0 取默认 30000。 */

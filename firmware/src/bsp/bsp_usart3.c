@@ -1,4 +1,4 @@
-#ifdef M2_ESP
+#if defined(M2_ESP) || defined(LOCK_INTEG)
 /*
  * ESP-01 / ESP8266 USART3 DMA BSP 实现。说明与引脚/资源依据见 bsp_usart3.h。
  * 整个文件受 M2_ESP 宏保护：默认构建为空翻译单元，不配置 PB10/PB11，不定义 huart3。
@@ -565,4 +565,4 @@ void bsp_usart3_on_error(UART_HandleTypeDef *huart)
     s_rx_restart_pending = 1u;
 }
 
-#endif /* M2_ESP */
+#endif /* M2_ESP || LOCK_INTEG */

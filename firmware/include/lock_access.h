@@ -49,7 +49,15 @@
 #define LOCK_ACCESS_PIN_DIGEST_LEN 8u
 #define LOCK_ACCESS_TEMP_REF_LEN 17u     /* ref = 't' + 16 位小写十六进制（docs/04 §3） */
 #define LOCK_ACCESS_VERIFIER_BYTES 32u   /* 对齐 03 lock_pin_verifier_t.bytes */
+#ifndef LOCK_ACCESS_SNAPSHOT_MAX
+#if defined(LOCK_ACCESS_INTEG) && !defined(LOCK_ACCESS_HOST_TEST)
+/* 板端：W25Q 隔离区数据区 4096 B（帧载荷上限 4080 B），与持久层容量对齐；
+ * 原 64 KiB 主机缓冲在 F407ZE 上挤占网络/TLS 预算，板端裁剪为 4 KiB（需 02 复核）。 */
+#define LOCK_ACCESS_SNAPSHOT_MAX 4096u
+#else
 #define LOCK_ACCESS_SNAPSHOT_MAX 65536u  /* 序列化文本缓冲上限（主机侧） */
+#endif
+#endif
 
 /* ---- 返回码（数值与 lock_iface_status_t 对齐）---- */
 typedef enum
@@ -132,7 +140,9 @@ typedef struct
 struct lock_access
 {
     uint32_t next_user_id;           /* 本地分配高水位（网关场景改用 user_add_with_id） */
-    uint64_t event_cursor;           /* 事件游标：与 05 lock_sequence_t(uint64) 对齐，禁止截断 */
+    uint64_t event_cursor;           /* 接收端已提交游标：与 05 lock_sequence_t(uint64) 对齐，禁止截断 */
+    uint64_t event_last_id;          /* 设备事件分配高水位（05 export；与 event_cursor 语义不同） */
+    uint64_t event_evicted_through;  /* 设备已淘汰最大事件号（0=无淘汰） */
     uint32_t pin_bound_user;         /* 普通 PIN 归属，0=未绑定（PWINFO） */
     uint8_t  pin_salt[LOCK_ACCESS_PIN_SALT_LEN];
     uint8_t  pin_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
@@ -289,6 +299,14 @@ void lock_access_policy_set_peek(lock_access_t *acc, int enabled);
 /* ---- 事件游标（与 05 lock_sequence_t uint64 对齐）---- */
 lock_access_rc_t lock_access_event_cursor_set(lock_access_t *acc, uint64_t cursor);
 uint64_t lock_access_event_cursor(const lock_access_t *acc);
+
+/* ---- 设备事件号高水位（05 lock_event_window export/restore 专用，与接收端游标独立） ----
+ * 序列化格式新增一行 `EL <last_id> <evicted_through>`；旧快照无此行默认 0（向后兼容）。
+ * 校验：last_id <= 2^53-1 且 evicted_through <= last_id，否则返回 ERR_ARG 且不修改。 */
+lock_access_rc_t lock_access_event_high_water_set(lock_access_t *acc, uint64_t last_id,
+                                                  uint64_t evicted_through);
+void lock_access_event_high_water_get(const lock_access_t *acc, uint64_t *last_id,
+                                      uint64_t *evicted_through);
 
 /* ---- 工具：PIN 加盐摘要（演示级轻量摘要，非生产密码学）---- */
 void lock_access_pin_digest(const uint8_t salt[LOCK_ACCESS_PIN_SALT_LEN],

@@ -694,6 +694,47 @@ static void test_event_cursor_wide(void)
     CHECK(lock_access_event_cursor(&g_acc) == big);
 }
 
+/* 设备事件号高水位（EL 行）：保存/重启恢复、旧快照缺省 0、非法值拒绝、不覆盖接收端游标。 */
+static void test_event_high_water(void)
+{
+    lock_access_store_t be;
+    lock_access_t d;
+    uint64_t last = 0u;
+    uint64_t ev = 0u;
+
+    printf("== 01 集成-事件号高水位 EL 序列化 ==\n");
+    memset(&g_mem, 0, sizeof(g_mem));
+    mem_bind(&g_mem, &be);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    CHECK(lock_access_event_high_water_set(&g_acc, 42u, 17u) == LOCK_ACCESS_OK);
+    CHECK(lock_access_event_cursor_set(&g_acc, 9u) == LOCK_ACCESS_OK); /* 接收端游标独立 */
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
+    CHECK(strstr(g_mem.data, "EL 42 17") != NULL);
+    CHECK(strstr(g_mem.data, "EC 9") != NULL);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK); /* 重启 */
+    lock_access_event_high_water_get(&g_acc, &last, &ev);
+    CHECK(last == 42u && ev == 17u);
+    CHECK(lock_access_event_cursor(&g_acc) == 9u);
+
+    /* 非法：evicted > last / 超过 2^53-1 / NULL：拒绝且不修改。 */
+    CHECK(lock_access_event_high_water_set(&g_acc, 5u, 6u) == LOCK_ACCESS_ERR_ARG);
+    CHECK(lock_access_event_high_water_set(&g_acc, 9007199254740992ULL, 0u) == LOCK_ACCESS_ERR_ARG);
+    CHECK(lock_access_event_high_water_set(NULL, 1u, 0u) == LOCK_ACCESS_ERR_ARG);
+    lock_access_event_high_water_get(&g_acc, &last, &ev);
+    CHECK(last == 42u && ev == 17u);
+
+    /* 旧快照无 EL 行：默认 0（向后兼容）。 */
+    CHECK(lock_access_deserialize(&d, "LA1\nNU 100\n", 11u) == LOCK_ACCESS_OK);
+    lock_access_event_high_water_get(&d, &last, &ev);
+    CHECK(last == 0u && ev == 0u);
+
+    /* 非法 EL 行拒绝。 */
+    {
+        const char *bad = "LA1\nNU 100\nEL 5 9\n";
+        CHECK(lock_access_deserialize(&d, bad, (uint32_t)strlen(bad)) == LOCK_ACCESS_ERR_FORMAT);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 static int run_all(const char *dir)
 {
@@ -713,6 +754,7 @@ static int run_all(const char *dir)
     test_consume_strict();
     test_snapshot_validate_align();
     test_event_cursor_wide();
+    test_event_high_water();
     printf("test_lock_access: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;

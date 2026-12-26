@@ -1,13 +1,10 @@
 /*
  * RT1 最小 FreeRTOS 系统 + H1 接入点。
  *
- * RT1 收尾（docs/05「RT1 修复后独立复验」下一次复验顺序）：
- *   - 等待边界：用 lock_wait 以“同一次 tick”判断到期与剩余，过期立即撤销；等待受 200ms
- *     健康上限约束；每条消息处理前重查期限。消除无符号下溢导致的超长等待。
- *   - 独立出队计数 g_q_recv，可核对成功/满/消费/在途。
- *
- * 任务：Lock(7) / Health(6) / Event(4) + H1 的 Uart/Input（h1_start）。
- * 输出：LED0=锁定空闲常亮，LED1=模拟开锁输出（5s 撤销，期内重复不续期）。
+ * RT1 收尾：同一次 tick 判断并撤销到期输出，受 200ms 上限与处理前重查约束，消除无符号下溢；
+ * 独立出队计数 g_q_recv 可核对在途。任务：Lock(7)/Health(6)/Event(4) + H1 Uart/Input。
+ * 输出（默认）：LED0=锁定空闲常亮，LED1=模拟开锁输出（5s 撤销，期内重复不续期）；
+ * 集成构建按 docs/03：D1/PF9 留给配网指示灯、D2/PF10 熄灭，锁态由外接 RGB 指示。
  */
 #include "FreeRTOS.h"
 #include "task.h"
@@ -76,8 +73,11 @@ static void output_revoke_at( uint32_t now )
     if( ( s_out_active != 0 ) && ( lock_wait_expired( now, s_out_deadline ) != 0 ) )
     {
         s_out_active = 0;
+#ifndef LOCK_INTEG
+        /* 集成版 D1/PF9 预留给 07 配网指示灯、D2/PF10 熄灭备用；锁态由外接 RGB 指示。 */
         board_led_set( 1, 0 ); /* LED1 灭 */
         board_led_set( 0, 1 ); /* LED0 亮：锁定空闲 */
+#endif
         g_out_revoked++;
     }
 }
@@ -163,8 +163,10 @@ static void lock_task( void * arg )
 
     ( void ) arg;
 
+#ifndef LOCK_INTEG
     board_led_set( 0, 1 );
     board_led_set( 1, 0 );
+#endif
 
     for( ;; )
     {
@@ -201,8 +203,10 @@ static void lock_task( void * arg )
             {
                 s_out_active = 1;
                 s_out_deadline = ( uint32_t ) xTaskGetTickCount() + pdMS_TO_TICKS( OUTPUT_HOLD_MS );
+#ifndef LOCK_INTEG
                 board_led_set( 0, 0 );
                 board_led_set( 1, 1 );
+#endif
                 g_out_accepted++;
                 g_out_applied++;
                 g_lock_cycle++;

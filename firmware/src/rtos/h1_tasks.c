@@ -107,6 +107,7 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 #ifdef LOCK_INTEG
 #include "lock_integ.h"
 #include "rtos_admin.h"
+#include "net_link.h"
 #endif
 
 static void uart_task(void *arg)
@@ -293,8 +294,17 @@ static void input_task(void *arg)
         {
             (void)rtos_store_board_boot();
         }
+        /* 01 独占 ESP-01 桥接层启动（loopn==10，约 100ms）：初始化 USART3 + 本地受控配置；
+         * 默认空配置返回 -1 不联网（实板联调需本地 net_link.local.h，见 docs/39 §3.3）。 */
+        if (loopn == 10u)
+        {
+            (void)net_link_boot();
+        }
         /* P0 整机集成（-ExtraDefines LOCK_INTEG）：键盘 PIN / 指纹 / RFID + 声光 + 门态。 */
         lock_integ_loop(loopn, (uint32_t)now);
+        /* ESP-01 桥接泵：bsp_usart3_read -> net_esp_sta_feed -> net_esp_sta_loop（每 10ms）。
+         * 放在 rtos_admin_input_poll 之前：断连置位的取消标志当拍即由 Input 任务消费。 */
+        net_link_loop((uint32_t)now);
         /* 网络管理请求在 Input 上下文串行执行；异步终态在此回报（受理≠完成）。 */
         rtos_admin_input_poll((uint32_t)now);
 #endif

@@ -455,6 +455,8 @@
             <File><FileName>esp_at.c</FileName><FileType>1</FileType><FilePath>..\src\drivers\esp_at.c</FilePath></File>
             <File><FileName>bsp_usart3.c</FileName><FileType>1</FileType><FilePath>..\src\bsp\bsp_usart3.c</FilePath></File>
             <File><FileName>m2_esp.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_esp.c</FilePath></File>
+            <File><FileName>net_esp_sta.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_esp_sta.c</FilePath></File>
+            <File><FileName>net_link.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_link.c</FilePath></File>
             <File><FileName>lock_auth.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_auth.c</FilePath></File>
             <File><FileName>lock_cred.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_cred.c</FilePath></File>
             <File><FileName>lock_demo_config.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_demo_config.c</FilePath></File>
