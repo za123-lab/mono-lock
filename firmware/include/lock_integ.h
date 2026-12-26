@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "lock_auth.h"
 #include "hall_sensor.h"
+#include "lock_pin_policy.h"
 
 /*
  * P0 离线电子锁整机集成编排（仅 -ExtraDefines LOCK_INTEG 构建；默认构建不引用、不配置外接引脚）。
@@ -46,5 +47,46 @@ uint32_t lock_integ_event_count(void);
 /* 注入 02 lock_access 存储后端（SIM/未来板端持久化）；须在 lock_integ_loop 初始化前调用。 */
 struct lock_access_store;
 void lock_integ_set_access_store(const struct lock_access_store *store);
+
+/*
+ * ---- 01 业务接入整改（2026-12-26，R2 契约）----
+ *
+ * 权限单一事实来源：卡=lock_access_card_authorize；指纹=lock_access_fp_lookup 存在性；
+ * 普通 PIN=02 verifier + 03 策略；PIN SUBMIT 在持久化就绪时经 lock_pin_bridge_authenticate
+ * （只认 granted，store_error 拒绝且不计密码失败），否则按演示路径直接裁决普通 PIN、
+ * 临时码一律失败关闭。存储/策略失败输出脱敏行 `SE m=<P|T> store=1`；告警事件只经
+ * `AL ev=<标签>` 输出（不写入 05 认证事件窗口）。
+ */
+
+/* 绑定临时码签发所需随机源（NULL 或 fill==NULL 清除绑定→ temp_add 拒绝）。
+ * 初始化前后调用均可；初始化时自动重新应用已绑定项。板端硬件 RNG 未核前保持未绑定。 */
+void lock_integ_bind_random(const lock_pin_random_if_t *random);
+/* 注入可信时间（Unix 秒 + trusted；unix_sec=0 或 trusted=0 时拒绝临时码，普通码不受影响）。 */
+void lock_integ_set_clock(uint32_t unix_sec, uint8_t trusted);
+/* 注入可信本地时分（供 04 勿扰判定；time_known=0 按日间；不改变认证时间契约）。 */
+void lock_integ_set_local_time(uint8_t time_known, uint8_t hour, uint8_t minute);
+/* 勿扰模式：0=OFF/1=ON/2=AUTO（默认 AUTO，[22:00,07:00) 静音普通声音）。 */
+void lock_integ_set_dnd(uint8_t mode);
+
+/*
+ * 临时码管理（仅本机维护/主机测试，不进按键轮询路径；需持久化就绪）：
+ * 返回 0=成功；>0=03 lock_pin_temp_status_t 业务错误；<0=lock_access_rc_t 存储/状态错误。
+ * 默认 NULL store 演示路径禁止签发（返回 -5 LOCK_ACCESS_ERR_STORE）。
+ */
+int lock_integ_temp_add(const char *pin6, uint32_t expire_sec, uint16_t max_uses,
+                        char *ref_out, uint32_t ref_cap);
+int lock_integ_temp_del(const char *ref);
+int lock_integ_set_peek(int enabled);
+int lock_integ_get_peek(void);
+uint32_t lock_integ_temp_count(void);
+
+/* 撤销卡/指纹页凭据（管理员在线由入口临时置位，成功后落盘；落盘失败回滚并返回错误）。 */
+int lock_integ_card_remove_uid(const uint8_t *uid, uint8_t uid_len);
+int lock_integ_fp_remove_page(uint16_t page);
+
+/* 只读观测。 */
+int lock_integ_store_ready(void);    /* 1=02 初始化成功且读写回调齐全 */
+int lock_integ_pin_load_failed(void);/* 1=02/03 策略装载失败（PIN 失败关闭） */
+int lock_integ_random_bound(void);   /* 1=已显式绑定随机源 */
 
 #endif /* LOCK_INTEG_H */

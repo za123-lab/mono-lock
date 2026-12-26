@@ -329,7 +329,9 @@ static int fp_insert(lock_access_t *acc, uint16_t page, uint32_t user_id)
     return 0;
 }
 
-/* 演示初始数据：4 张演示卡（未绑定）+ 默认 PIN（未绑定）+ 空人员。 */
+/* 演示初始数据：4 张演示卡（未绑定）+ 默认 PIN（未绑定）+ 指纹页 0（未绑定）+ 空人员。
+ * 指纹页 0 与演示卡同属“未绑定但有效”的演示凭据：整机识别 M2_FINGER 录入页 0，
+ * 撤销页 0（fp_remove + flush）后重启不复活。 */
 static void demo_load(lock_access_t *acc)
 {
     uint32_t i;
@@ -343,6 +345,7 @@ static void demo_load(lock_access_t *acc)
     acc->admin_online = 0u;
     acc->peek_enabled = 0u;
     for (i = 0u; i < 4u; i++) { (void)card_insert(acc, s_demo_cards[i], 4u, 0u); }
+    (void)fp_insert(acc, 0u, 0u);
 }
 
 /* ------------------------------------------------------------------ */

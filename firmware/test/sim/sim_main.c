@@ -15,6 +15,10 @@
 #include "sim_core.h"
 #include "fp_auth.h"     /* FP_AUTH_NONE/OK/FAIL */
 #include "lock_auth.h"   /* LOCK_AUTH_STATE_* / LOCK_AUTH_METHOD_* */
+#include "lock_integ.h"
+#include "lock_access.h"
+#include "lock_pin_policy.h"
+#include "tts_catalog.h"
 
 /* 演示卡 UID（与固件 lock_cred 白名单一致；仅用于本机演示，非密钥） */
 static const uint8_t CARD_A[4] = { 0x93u, 0x6Au, 0x65u, 0x16u };
@@ -254,6 +258,7 @@ static void scenario_s5(void)
     sim_flush_events();
     sim_snapshot(&s);
     chk("S5 第5次错进入60s锁定", (s.fail_count == 5u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_LOCKOUT));
+    chk("S5 进入锁定发出 04 告警事件脱敏行", sim_uart_log_contains("AL ev=LOCKOUT_ALARM") != 0);
     before = s.unlock_notify;
     d = s.deadline_ms;
 
@@ -285,9 +290,335 @@ static void scenario_s5(void)
     sim_print_status();
 }
 
+/* ------------------------------------------------------------------ */
+/* 整改回归（2026-12-26）：02/03/04 接入后的整机失败关闭与持久化       */
+/* ------------------------------------------------------------------ */
+
+static uint32_t g_test_rand_seq = 0u;
+
+static int test_rand_fill(void *ctx, uint8_t *out, uint32_t len)
+{
+    uint32_t *seq = (uint32_t *)ctx;
+    uint32_t i;
+
+    if ((seq == NULL) || (out == NULL)) { return 0; }
+    for (i = 0u; i < len; i++)
+    {
+        *seq += 1u;
+        out[i] = (uint8_t)(((*seq) * 37u + 0x5Au + i * 11u) & 0xFFu);
+    }
+    return 1;
+}
+
+static const lock_pin_random_if_t g_test_random = { &g_test_rand_seq, test_rand_fill };
+
+static void type_pin_hash(const char *digits)
+{
+    sim_type_digits(digits);
+    sim_press_hash();
+}
+
+/* S6：撤销卡/指纹后整机拒绝（不只看归属查询）；落盘后重启仍生效；损坏快照 fail-closed。 */
+static void scenario_s6_revoke_persist(void)
+{
+    sim_snapshot_t s;
+    int rc;
+
+    fprintf(stderr, "== S6 撤销生效/重启保持/落盘失败与损坏快照失败关闭 ==\n");
+    sim_store_set_enabled(1);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+
+    chk("S6 持久化就绪且 CFG 脱敏行可观测",
+        (lock_integ_store_ready() == 1) && sim_uart_log_contains("CFG acc_ok=1 pin_err=0 store=1") != 0);
+
+    /* 未登记页 1 不得因指纹 OK 就放行（旧行为任意 OK 即通过）。 */
+    sim_finger_page(FP_AUTH_OK, 1u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 未登记指纹页拒绝且计一次失败",
+        (s.unlock_notify == 0u) && (s.fail_count == 1u) &&
+        (s.attempts == 1u) && (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED));
+
+    /* 等待拒绝态回待机后撤销已登记卡 A：删 02 权威记录 + 落盘。 */
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    rc = lock_integ_card_remove_uid(CARD_A, 4u);
+    chk("S6 撤销卡 A 成功落盘", rc == (int)LOCK_ACCESS_OK);
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 已撤销卡 A 整机拒绝",
+        (s.unlock_notify == 0u) && (s.fail_count == 2u) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        sim_uart_log_contains("IA m=R ok=0") != 0);
+    sim_card_remove();
+    sim_advance_ms(300u);
+
+    /* 撤销指纹页 0：删 02 权威记录 + 落盘。 */
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    rc = lock_integ_fp_remove_page(0u);
+    chk("S6 撤销指纹页 0 成功落盘", rc == (int)LOCK_ACCESS_OK);
+    sim_finger_page(FP_AUTH_OK, 0u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 已撤销指纹页 0 整机拒绝",
+        (s.unlock_notify == 0u) && (s.fail_count == 3u) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        sim_uart_log_contains("IA m=F ok=0") != 0);
+
+    /* 冷重启（保留持久化快照）：撤销结果保持，其他演示凭据仍可用。 */
+    sim_reboot();
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 重启后计数归零并完成初始化", (s.attempts == 0u) && (s.unlock_notify == 0u));
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 重启后已撤销卡 A 仍拒绝",
+        (s.unlock_notify == 0u) && (s.fail_count == 1u) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED));
+    sim_card_remove();
+    sim_advance_ms(300u);
+    sim_finger_page(FP_AUTH_OK, 0u);
+    sim_advance_ms(50u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 重启后已撤销指纹页 0 仍拒绝", (s.unlock_notify == 0u) && (s.fail_count == 2u));
+
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    sim_card_present(CARD_B, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 重启后未撤销卡 B 仍可开锁",
+        (s.unlock_notify == 1u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED));
+    sim_card_remove();
+    sim_advance_ms(300u);
+    sim_flush_events();
+
+    /* 损坏快照：init/策略恢复失败 → PIN fail-closed（SE 行、不增加密码失败计数）。 */
+    sim_store_corrupt();
+    sim_reboot();
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 损坏快照导致初始化失败关闭",
+        (lock_integ_store_ready() == 0) && (lock_integ_pin_load_failed() != 0) &&
+        sim_uart_log_contains("CFG acc_ok=0 pin_err=1 store=0") != 0);
+    type_pin_hash("123456");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S6 策略不可用时 PIN 拒绝且不计 lock_auth 失败",
+        (s.unlock_notify == 0u) && (s.fail_count == 0u) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        sim_uart_log_contains("SE m=P") != 0 &&
+        sim_uart_log_contains("IA m=P ok=0") != 0);
+    sim_store_fail_writes(0);
+}
+
+/* S7：临时码签发需随机源+真实持久化；有限次先落盘再扣次；写失败不计失败；重启保持。 */
+static void scenario_s7_temp_policy(void)
+{
+    sim_snapshot_t s;
+    char ref[LOCK_ACCESS_TEMP_REF_LEN + 1u];
+    char ref2[LOCK_ACCESS_TEMP_REF_LEN + 1u];
+    char ref3[LOCK_ACCESS_TEMP_REF_LEN + 1u];
+    int rc;
+    uint32_t before;
+    uint32_t fail_before;
+
+    fprintf(stderr, "== S7 临时码签发/核销一次/写失败关闭/重启恢复/防窥持久化 ==\n");
+    sim_store_set_enabled(1);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+    memset(ref, 0, sizeof(ref));
+    memset(ref2, 0, sizeof(ref2));
+    memset(ref3, 0, sizeof(ref3));
+
+    lock_integ_bind_random(NULL);
+    lock_integ_set_clock(1800000000u, 1u);
+    rc = lock_integ_temp_add("654321", 1800000600u, 1u, ref, sizeof(ref));
+    chk("S7 未绑定随机源拒绝签发临时码", rc == (int)LOCK_PIN_TEMP_ERR_RANDOM);
+
+    lock_integ_bind_random(&g_test_random);
+    rc = lock_integ_temp_add("12345", 1800000600u, 1u, ref, sizeof(ref));
+    chk("S7 非法 5 位 PIN 拒绝", rc == (int)LOCK_PIN_TEMP_ERR_PARAM);
+    rc = lock_integ_temp_add("654321", 1800000600u, 1u, ref, sizeof(ref));
+    chk("S7 持久化就绪+随机源绑定可签发",
+        (rc == 0) && (ref[0] == 't') && (strlen(ref) == 17u) &&
+        (lock_integ_temp_count() == 1u));
+    rc = lock_integ_temp_add("654321", 1800000600u, 1u, ref2, sizeof(ref2));
+    chk("S7 重复临时码被拒", rc > 0);
+
+    type_pin_hash("654321");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 临时码使用方法 T 授权开锁",
+        (s.unlock_notify == 1u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        (s.fail_count == 0u) && sim_uart_log_contains("IA m=T ok=1") != 0);
+    chk("S7 有限次用完即删除", lock_integ_temp_count() == 0u);
+
+    sim_advance_ms(5100u);
+    sim_flush_events();
+    type_pin_hash("654321");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 耗尽临时码再次提交拒绝",
+        (s.unlock_notify == 1u) && (s.fail_count == 1u) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED));
+
+    /* 新增 2 次临时码，使用 1 次后冷重启：余量 1 应持久化。 */
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    rc = lock_integ_temp_add("777777", 1800000600u, 2u, ref2, sizeof(ref2));
+    chk("S7 签发 2 次临时码成功", (rc == 0) && (lock_integ_temp_count() == 1u));
+    type_pin_hash("777777");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 新临时码首次开锁", s.unlock_notify == 2u);
+
+    sim_reboot();
+    sim_flush_events();
+    lock_integ_set_clock(1800000100u, 1u);
+    chk("S7 重启后临时码余量保持（1 条）", lock_integ_temp_count() == 1u);
+    type_pin_hash("777777");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 重启后临时码可再用一次", (s.unlock_notify == 1u) && (lock_integ_temp_count() == 0u));
+
+    /* 写失败：有限次核销落盘失败 → 不解锁、不计密码失败、余量回滚；恢复后可再用。 */
+    sim_advance_ms(5100u);
+    sim_flush_events();
+    rc = lock_integ_temp_add("888888", 1800000600u, 2u, ref3, sizeof(ref3));
+    chk("S7 为写失败测试签发临时码", (rc == 0) && (lock_integ_temp_count() == 1u));
+    sim_flush_events();
+    sim_snapshot(&s);
+    before = s.unlock_notify;
+    fail_before = s.fail_count;
+    sim_store_fail_writes(1);
+    type_pin_hash("888888");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 核销落盘失败 fail-closed 且不计失败",
+        (s.unlock_notify == before) && (s.fail_count == fail_before) &&
+        (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        sim_uart_log_contains("SE m=T") != 0 &&
+        sim_uart_log_contains("IA m=T ok=0") != 0 &&
+        (lock_integ_temp_count() == 1u));
+    sim_store_fail_writes(0);
+    type_pin_hash("888888");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S7 恢复写盘后同一临时码可授权", (s.unlock_notify == before + 1u) && (s.fail_count == 0u));
+
+    rc = lock_integ_temp_del(ref3);
+    chk("S7 管理删除临时码成功", (rc == 0) && (lock_integ_temp_count() == 0u));
+    rc = lock_integ_temp_del(ref3);
+    chk("S7 重复删除返回不存在", rc == (int)LOCK_PIN_TEMP_ERR_NOT_FOUND);
+
+    rc = lock_integ_set_peek(1);
+    chk("S7 防窥开启并落盘", (rc == 0) && (lock_integ_get_peek() == 1));
+    sim_reboot();
+    chk("S7 防窥设置重启后保持", lock_integ_get_peek() == 1);
+    sim_flush_events();
+}
+
+/* S8：默认 NULL store 为演示路径（普通 PIN 可用；临时码/防窥不得报持久化成功）。 */
+static void scenario_s8_demo_null_store(void)
+{
+    sim_snapshot_t s;
+    char ref[LOCK_ACCESS_TEMP_REF_LEN + 1u];
+    int rc;
+
+    fprintf(stderr, "== S8 NULL store 演示路径：不报持久化成功，普通 PIN 保持可用 ==\n");
+    sim_store_set_enabled(0);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+
+    chk("S8 演示路径 CFG 明确 store=0",
+        (lock_integ_store_ready() == 0) &&
+        sim_uart_log_contains("CFG acc_ok=1 pin_err=0 store=0") != 0);
+    lock_integ_bind_random(&g_test_random);
+    lock_integ_set_clock(1800000000u, 1u);
+    memset(ref, 0, sizeof(ref));
+    rc = lock_integ_temp_add("654321", 1800000600u, 1u, ref, sizeof(ref));
+    chk("S8 NULL store 禁止签发临时码", rc == (int)LOCK_ACCESS_ERR_STORE);
+    rc = lock_integ_set_peek(1);
+    chk("S8 NULL store 防窥不报持久化成功", (rc == (int)LOCK_ACCESS_ERR_STORE) && (lock_integ_get_peek() == 0));
+
+    type_pin_hash("123456");
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S8 演示路径普通 PIN 仍可开锁",
+        (s.unlock_notify == 1u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+        sim_uart_log_contains("IA m=P ok=1") != 0);
+
+    sim_store_set_enabled(1);
+    sim_flush_events();
+}
+
+/* S9：04 接入的本地时分/勿扰静音与门久开告警出口（只走 AL 行，不进 05 认证窗口）。 */
+static void scenario_s9_alert_dnd(void)
+{
+    sim_snapshot_t s;
+    int ev_before;
+    int voice_ok;
+    int voice_dnd;
+
+    fprintf(stderr, "== S9 勿扰静音普通反馈 / 告警事件只走 AL 脱敏行 ==\n");
+    sim_store_set_enabled(1);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+
+    /* 夜间 23:00 AUTO 勿扰：错误 PIN 仍拒绝并计数，但语音被静音（voice 保持 WELCOME=8）。 */
+    lock_integ_set_local_time(1u, 23u, 0u);
+    sim_flush_events();
+    type_pin_hash("111111");
+    sim_flush_events();
+    sim_snapshot(&s);
+    voice_dnd = s.last_voice;
+    chk("S9 夜间错误 PIN 仍拒绝计错",
+        (s.fail_count == 1u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_DENIED) &&
+        (s.unlock_notify == 0u));
+    chk("S9 夜间勿扰静音普通语音", voice_dnd == (int)TTS_ID_WELCOME);
+
+    /* 日间 12:00：错误 PIN 提示语音恢复。 */
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    lock_integ_set_local_time(1u, 12u, 0u);
+    type_pin_hash("111111");
+    sim_flush_events();
+    sim_snapshot(&s);
+    voice_ok = s.last_voice;
+    chk("S9 日间错误 PIN 恢复提示语音", voice_ok == (int)TTS_ID_DENIED);
+
+    /* 门久开：保持开门 >=30 s 只产生门久开告警，不增加认证事件条数（不塞 05 窗口）。 */
+    sim_advance_ms(2200u);
+    sim_flush_events();
+    ev_before = (int)lock_integ_event_count();
+    sim_door_raw(0u);
+    sim_advance_ms(30100u);
+    sim_flush_events();
+    chk("S9 门久开告警走 AL 脱敏行",
+        sim_uart_log_contains("AL ev=DOOR_LONG_RECORD") != 0);
+    chk("S9 门久开告警不写入 05 认证事件窗口",
+        (int)lock_integ_event_count() == ev_before);
+}
+
 static int run_tests(void)
 {
-    fprintf(stderr, "[sim] 链接真实固件：lock_integ.c / lock_auth.c / lock_cred.c / key_input.c\n");
+    fprintf(stderr, "[sim] 链接真实固件：lock_integ.c / lock_auth.c / lock_access.c / lock_pin_policy.c /\n");
+    fprintf(stderr, "[sim]   lock_pin_bridge.c / lock_alert.c / lock_alert_port.c / lock_event_window.c /\n");
     fprintf(stderr, "[sim]   keypad_matrix.c / rfid_card.c / hall_sensor.c / rgb_indicator.c /\n");
     fprintf(stderr, "[sim]   beep_timer.c / tts_catalog.c / lock_deadline.c（BSP 用替身）\n");
 
@@ -296,8 +627,12 @@ static int run_tests(void)
     scenario_s3();
     scenario_s4();
     scenario_s5();
+    scenario_s6_revoke_persist();
+    scenario_s7_temp_policy();
+    scenario_s8_demo_null_store();
+    scenario_s9_alert_dnd();
 
-    fprintf(stderr, "\n[sim] S1~S5 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
+    fprintf(stderr, "\n[sim] S1~S9 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
 
@@ -364,7 +699,7 @@ static void repl(void)
                 "  press <键> / release  仅注入按下 / 释放（配合 advance 手动控制）\n"
                 "  card present [A|B|C|D|<hex>]  贴卡（默认 A），随后推进 120ms\n"
                 "  card remove           移卡，随后推进 300ms\n"
-                "  finger match [页号]|miss|none  注入一次指纹结论（match 可指定命中页号，默认 1），随后推进 50ms\n"
+                "  finger match [页号]|miss|none  注入一次指纹结论（match 可指定命中页号，默认 0），随后推进 50ms\n"
                 "  door near|far         注入霍尔电平（near=开门，far=关门），随后推进 60ms\n"
                 "  advance <毫秒>        逐 10ms 推进模拟时间\n"
                 "  status                打印当前快照\n"
@@ -416,7 +751,7 @@ static void repl(void)
         {
             if (strcmp(arg1, "match") == 0)
             {
-                uint16_t page = 1u; /* 默认演示命中页号 1（仅演示口径；按页号查权限待 02 接入） */
+                uint16_t page = 0u; /* 默认演示命中页号 0（与 02 演示种子页 0 一致，经 lock_access_fp_lookup 授权） */
                 if (arg2 != NULL)
                 {
                     long pv = strtol(arg2, NULL, 10);
@@ -460,6 +795,8 @@ static void repl(void)
         {
             sim_flush_events();
             sim_print_status();
+            /* Windows UCRT 管道默认全缓冲：每命令显式冲刷，保证 Node 桥即时收到 JSON。 */
+            fflush(stdout);
         }
     }
 }

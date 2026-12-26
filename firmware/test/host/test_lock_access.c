@@ -129,6 +129,7 @@ static void test_demo_compat(void)
     uint8_t wrong[LOCK_ACCESS_PIN_LEN] = { 1u, 2u, 3u, 4u, 5u, 7u };
     const uint8_t unknown[4] = { 0xDEu, 0xADu, 0xBEu, 0xEFu };
     uint8_t seven[7] = { 0x93u, 0x6Au, 0x65u, 0x16u, 0u, 0u, 0u };
+    uint32_t g = 0u;
 
     printf("== 演示初始凭据兼容 v0.3.7 ==\n");
     memset(&g_mem, 0, sizeof(g_mem));
@@ -140,6 +141,9 @@ static void test_demo_compat(void)
     CHECK(lock_access_card_authorize(&g_acc, seven, 7u) == 0);
     CHECK(lock_access_pin_authorize(&g_acc, right, LOCK_ACCESS_PIN_LEN) == 1);
     CHECK(lock_access_pin_authorize(&g_acc, wrong, LOCK_ACCESS_PIN_LEN) == 0);
+    /* 演示指纹页 0（未绑定）：整机识别 M2_FINGER 页 0；未知页号不得视为已授权。 */
+    CHECK(lock_access_fp_lookup(&g_acc, 0u, &g) == 1 && g == 0u);
+    CHECK(lock_access_fp_lookup(&g_acc, 1u, &g) == 0);
 }
 
 /* ------------------------------------------------------------------ */

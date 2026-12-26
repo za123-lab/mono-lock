@@ -34,6 +34,13 @@ typedef struct
 
 /* 重置引擎并推进到 READY（约 200 ms，完成 lock_integ 初始化）。 */
 void sim_reset(void);
+/* 冷重启：保留内存模拟持久化快照，仅重置运行时并重新初始化（验证重启恢复）。 */
+void sim_reboot(void);
+
+/* 主机内存存储后端控制（仅 SIM；默认启用并随 sim_reset 清空为首次启动）。 */
+void sim_store_set_enabled(int enabled); /* 0=注入 NULL store（演示路径） */
+void sim_store_fail_writes(int fail);    /* 1=模拟持久化写入失败 */
+void sim_store_corrupt(void);            /* 注入损坏快照（验证装载失败 fail-closed） */
 
 /* 逐 10 ms 推进模拟时间，保留不足一轮的余数；跨过中间事件逐个记录。 */
 void sim_advance_ms(uint32_t ms);

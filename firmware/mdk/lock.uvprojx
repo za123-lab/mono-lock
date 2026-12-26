@@ -463,6 +463,8 @@
             <File><FileName>lock_access.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_access.c</FilePath></File>
             <File><FileName>lock_pin_policy.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_pin_policy.c</FilePath></File>
             <File><FileName>lock_alert.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_alert.c</FilePath></File>
+            <File><FileName>lock_pin_bridge.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_pin_bridge.c</FilePath></File>
+            <File><FileName>lock_alert_port.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_alert_port.c</FilePath></File>
             <File><FileName>lock_event_window.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_event_window.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>

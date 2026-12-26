@@ -3,12 +3,16 @@
  * P0 离线整机集成编排实现（仅 LOCK_INTEG 构建）。说明见 lock_integ.h。
  *
  * 组织：Input 任务每 10 ms 调 lock_integ_loop()，内部各外设均为非阻塞：
- *   - 键盘：物理扫描 + 消抖 + PIN 输入状态机，SUBMIT 时比对默认 PIN；
- *   - 指纹：fp_auth_poll 非阻塞状态机，命中/不匹配给出结论；
- *   - RFID：每 5 个 tick（50 ms）经 Bus 任务读一次卡（Bus 优先级高于本任务，事务几毫秒返回）；
- *   - 霍尔：每 tick 读一次，30 ms 去抖，仅提示门态（演示约定：磁铁靠近=开门、远离=关门）；
- *   - 输出：RGB 按认证状态显示，蜂鸣按结果短/长鸣，TTS 播固定提示，串口输出脱敏事件行。
+ *   - 键盘：物理扫描 + 消抖 + PIN 输入状态机；SUBMIT 交 03 策略/02 verifier 裁决；
+ *   - 指纹：fp_auth_poll_page 非阻塞状态机，命中页号经 02 lock_access_fp_lookup 查权限；
+ *   - RFID：每 5 个 tick（50 ms）经 Bus 任务读一次卡，02 lock_access_card_authorize 授权；
+ *   - 霍尔：每 tick 读一次，30 ms 去抖；门态交 04 lock_alert_port（靠近=开门、远离=关门）；
+ *   - 输出：04 仲裁声光（锁定/久开优先），其余按认证状态显示，串口输出脱敏事件行。
  * 三种认证共用 lock_auth 裁决；开锁经 rtos_app_notify_unlock 交给 Lock 任务（5 s 自动回锁）。
+ *
+ * 权限单一事实来源（整改 R2）：卡/指纹/普通 PIN 一律以 02/03 模块结论为准；
+ * NULL store 仅作演示（不能报持久化成功；不签发临时码、不核销有限次临时码）；
+ * 任何存储失败/策略加载失败按 fail-closed 拒绝，未知身份不得视为已授权。
  */
 #include <stddef.h>
 #include <string.h>
@@ -18,7 +22,6 @@
 #include "keypad_matrix.h"
 #include "key_input.h"
 #include "lock_auth.h"
-#include "lock_cred.h"
 #include "fp_auth.h"
 #include "bus_spi.h"
 #include "rc522.h"
@@ -31,14 +34,21 @@
 #include "bsp_usart6_tx.h"
 #include "beep_timer.h"
 #include "lock_integ.h"
-#include "lock_access.h"        /* 02：人员/卡/指纹页归属查询（旁路，不改开锁裁决） */
-#include "lock_event_window.h"  /* 05：离线认证事件窗口（记录成功/拒绝） */
+#include "lock_access.h"        /* 02：人员/卡/指纹页/临时码策略与持久化权威 */
+#include "lock_pin_policy.h"    /* 03：临时码与虚位策略裁决 */
+#include "lock_pin_bridge.h"    /* 03：02×03 策略适配（先落盘核销再授权） */
+#include "lock_alert.h"         /* 04：门久开/异常锁定/勿扰状态机 */
+#include "lock_alert_port.h"    /* 04：整机适配层（门态/时间/声光仲裁/事件出口） */
+#include "lock_event_window.h"  /* 05：离线认证事件窗口（仅认证事件） */
 
 #define INTEG_INIT_LOOP       20U    /* 启动约 200 ms 后初始化外设（与其它 M2 镜像一致） */
 #define INTEG_RFID_PERIOD     5U     /* 每 5×10 ms = 50 ms 读一次卡 */
 #define INTEG_RFID_TIMEOUT_MS 150U   /* 单次 Bus 事务等待上限（正常 <50 ms） */
 #define INTEG_HALL_NEAR_LEVEL 0U     /* 靠近=低电平（与 M2_HALL 实板一致）；演示语义：靠近=开门 */
 #define INTEG_HALL_DEBOUNCE   30U    /* 30 ms 三帧去抖 */
+
+#define INTEG_ALERT_RGB_PERIOD_MS 600U /* 04 红灯沿用既有 600 ms 闪烁周期 */
+#define INTEG_YELLOW_HALF_MS      300U /* 04 久开黄灯：600 ms 全周期（亮/灭各 300 ms） */
 
 volatile uint32_t g_integ_inited;
 volatile uint32_t g_integ_attempts;
@@ -55,18 +65,34 @@ static hall_sensor_t    s_hall;
 static beep_timer_t     s_beep;
 static uint16_t         s_last_fp_page;  /* 最近一次指纹命中页号（FP_AUTH_PAGE_NONE=无） */
 
-/* ---- 02/05 集成实例（旁路观测：人员归属 + 事件记录；不改变 lock_auth 开锁裁决）---- */
+/* ---- 02/03/04/05 集成实例（全部串行在 Input 任务上下文调用）---- */
 static lock_access_t       s_access;
+static lock_pin_policy_t   s_pin;
+static lock_pin_bridge_t   s_bridge;
+static lock_alert_port_t   s_alert;
 static lock_event_window_t s_evwin;
-static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
-static const lock_access_store_t *s_access_store; /* 可选注入（SIM/未来）；NULL=纯内存演示 */
 
-static uint8_t integ_event_method(lock_auth_method_t m)
-{
-    if (m == LOCK_AUTH_METHOD_PIN) { return (uint8_t)LOCK_EVENT_METHOD_PIN; }
-    if (m == LOCK_AUTH_METHOD_FINGER) { return (uint8_t)LOCK_EVENT_METHOD_FP; }
-    return (uint8_t)LOCK_EVENT_METHOD_CARD;
-}
+static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
+static const lock_access_store_t *s_access_store; /* 可选注入（SIM/未来板端）；NULL=纯内存演示 */
+static uint8_t             s_access_ok;           /* 02 init==OK（失败=空且 fail-closed） */
+static uint8_t             s_pin_load_err;        /* 03 策略恢复失败（含 02 装载失败）→ PIN 拒绝 */
+static uint8_t             s_random_bound;        /* 1=已显式绑定随机源（否则拒绝签发临时码） */
+static lock_pin_random_if_t s_random;
+static lock_pin_clock_t    s_clock;               /* 可信 Unix 秒（0/未对时 trusted=0） */
+static lock_alert_dnd_t    s_dnd_mode = LOCK_ALERT_DND_AUTO;
+static uint8_t             s_local_time_known;
+static uint8_t             s_local_hour;
+static uint8_t             s_local_minute;
+
+/* 静态策略工作区与 03 lock_pin_bridge_t 自带工作区（w_acc/w_pin）共用 .bss 口径：
+ * 01 不再另外声明快照副本，load/sync 均走 bridge（整改后其栈仅指针级）。 */
+
+/* 挂起普通反馈：本拍输入事件先入队，04 tick 后按 normal_allowed / dnd_silenced 发放。 */
+static uint8_t                   s_pend_beep;
+static uint32_t                  s_pend_beep_ms;
+static uint8_t                   s_pend_tts_on;
+static uint8_t                   s_pend_tts_id;
+static lock_alert_beep_owner_t   s_prev_owner;
 
 /* ---------------- 串口脱敏报告（不引入 stdio） ---------------- */
 
@@ -104,26 +130,52 @@ static void integ_send_line(size_t pos)
     }
 }
 
-static char integ_method_char(lock_auth_method_t m)
-{
-    if (m == LOCK_AUTH_METHOD_PIN) { return 'P'; }
-    if (m == LOCK_AUTH_METHOD_FINGER) { return 'F'; }
-    return 'R';
-}
-
-static void integ_report_attempt(lock_auth_method_t m, int ok, uint32_t now)
+static void integ_report_attempt(char mch, int ok)
 {
     size_t p = 0u;
 
-    (void)now;
     p = ap_str(s_line, sizeof(s_line), p, "IA m=");
-    if ((p + 1u) < sizeof(s_line)) { s_line[p] = integ_method_char(m); }
+    if ((p + 1u) < sizeof(s_line)) { s_line[p] = mch; }
     p++;
     p = ap_str(s_line, sizeof(s_line), p, ok != 0 ? " ok=1" : " ok=0");
     p = ap_str(s_line, sizeof(s_line), p, " fail=");
     p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_auth_fail_count(&s_auth));
     p = ap_str(s_line, sizeof(s_line), p, " st=");
     p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_auth_state(&s_auth));
+    p = ap_str(s_line, sizeof(s_line), p, "\r\n");
+    integ_send_line(p);
+}
+
+/* 持久化/存储失败脱敏行（不写任何凭据；供现场回归核对 fail-closed 是否触发）。 */
+static void integ_report_store_error(char mch)
+{
+    size_t p = 0u;
+
+    p = ap_str(s_line, sizeof(s_line), p, "SE m=");
+    if ((p + 1u) < sizeof(s_line)) { s_line[p] = mch; }
+    p++;
+    p = ap_str(s_line, sizeof(s_line), p, " store=1\r\n");
+    integ_send_line(p);
+}
+
+static void integ_report_cfg(void)
+{
+    size_t p = 0u;
+
+    p = ap_str(s_line, sizeof(s_line), p, "CFG acc_ok=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)s_access_ok);
+    p = ap_str(s_line, sizeof(s_line), p, " pin_err=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)s_pin_load_err);
+    p = ap_str(s_line, sizeof(s_line), p, " store=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_integ_store_ready());
+    p = ap_str(s_line, sizeof(s_line), p, " rand=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)s_random_bound);
+    p = ap_str(s_line, sizeof(s_line), p, " card=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_access_card_count(&s_access));
+    p = ap_str(s_line, sizeof(s_line), p, " fp=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_access_fp_count(&s_access));
+    p = ap_str(s_line, sizeof(s_line), p, " temp=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)lock_pin_policy_count(&s_pin));
     p = ap_str(s_line, sizeof(s_line), p, "\r\n");
     integ_send_line(p);
 }
@@ -146,6 +198,24 @@ static void integ_report_status(void)
     integ_send_line(p);
 }
 
+/* 04 告警事件出口：只输出脱敏标签行，不写入 05 认证事件窗口（未经 docs/04 契约变更）。 */
+static void integ_alert_sink(void *ctx, uint16_t events, uint32_t now_ms)
+{
+    size_t p = 0u;
+    int n;
+
+    (void)ctx;
+    (void)now_ms;
+    p = ap_str(s_line, sizeof(s_line), p, "AL ev=");
+    if ((p + 1u) < sizeof(s_line))
+    {
+        n = lock_alert_port_events_label(events, &s_line[p], sizeof(s_line) - p);
+        if (n > 0) { p += (size_t)n; }
+    }
+    p = ap_str(s_line, sizeof(s_line), p, "\r\n");
+    integ_send_line(p);
+}
+
 /* ---------------- 声光反馈 ---------------- */
 
 static void integ_beep(uint32_t now, uint32_t ms)
@@ -156,17 +226,40 @@ static void integ_beep(uint32_t now, uint32_t ms)
 
 static void integ_tts(uint8_t id)
 {
-    const tts_catalog_entry_t *e = tts_catalog_lookup(id);
+    const tts_catalog_entry_t *e;
 
+    /* 主动口播按需查目录；不在本行打印编号/内容（仅脱敏提示）。 */
+    e = tts_catalog_lookup(id);
     if (e != NULL)
     {
         (void)bsp_usart6_tx_send(e->payload, (uint32_t)e->len);
     }
 }
 
+static void integ_queue_beep(uint32_t ms)
+{
+    if (s_pend_beep == 0u)
+    {
+        s_pend_beep = 1u;
+        s_pend_beep_ms = ms;
+    }
+}
+
+static void integ_queue_tts(uint8_t id)
+{
+    if (s_pend_tts_on == 0u)
+    {
+        s_pend_tts_on = 1u;
+        s_pend_tts_id = id;
+    }
+}
+
 /* ---------------- 认证裁决与反馈 ---------------- */
 
-static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now, uint32_t person)
+/* 一次已交 lock_auth 的认证结果（成功/失败计数语义保持基线）。 */
+static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
+                          int credential_ok, uint32_t now, uint32_t person,
+                          uint32_t cred_ref)
 {
     int fired;
 
@@ -178,8 +271,8 @@ static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now,
         /* 触发一次开锁：通知 Lock 任务点亮模拟输出（其内部 5 s 自动回锁、期内重复不续期）。 */
         (void)rtos_app_notify_unlock((uint32_t)m);
         g_integ_ok++;
-        integ_beep(now, 200u);
-        integ_tts((uint8_t)TTS_ID_UNLOCKED);
+        integ_queue_beep(200u);
+        integ_queue_tts((uint8_t)TTS_ID_UNLOCKED);
     }
     else if (credential_ok != 0)
     {
@@ -188,19 +281,63 @@ static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now,
     else if (lock_auth_is_locked_out(&s_auth) != 0)
     {
         g_integ_deny++;
-        integ_beep(now, 600u);
-        integ_tts((uint8_t)TTS_ID_LOCKED);
+        /* 锁定声光由 04 报警节奏负责（红灯+三次蜂鸣），这里只提示语音，不另起蜂鸣。 */
+        integ_queue_tts((uint8_t)TTS_ID_LOCKED);
     }
     else
     {
         g_integ_deny++;
-        integ_beep(now, 400u);
-        integ_tts((uint8_t)TTS_ID_DENIED);
+        integ_queue_beep(400u);
+        integ_queue_tts((uint8_t)TTS_ID_DENIED);
     }
-    (void)lock_event_window_record(&s_evwin, (uint64_t)now, integ_event_method(m), person, 0u,
+    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
         (credential_ok != 0) ? (uint8_t)LOCK_EVENT_RESULT_OK : (uint8_t)LOCK_EVENT_RESULT_DENY,
         0u); /* SIM/板端无 RTC：time_trusted=0，occurred 用单调毫秒 */
-    integ_report_attempt(m, credential_ok, now);
+    integ_report_attempt(mch, credential_ok);
+}
+
+/* fail-closed：凭据无法被权威模块确认（存储失败/策略不可用/无持久化下的临时码）。
+ * 不计 lock_auth 密码失败次数（避免因内部存储故障把合法用户锁死），但不放行、记 DENY 事件。 */
+static void integ_reject_noauth(char mch, uint8_t ev_method, uint32_t now, uint32_t person,
+                                int report_se)
+{
+    g_integ_attempts++;
+    g_integ_deny++;
+    integ_queue_beep(400u);
+    integ_queue_tts((uint8_t)TTS_ID_DENIED);
+    if (report_se != 0)
+    {
+        integ_report_store_error(mch);
+    }
+    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, 0u,
+        (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+    integ_report_attempt(mch, 0);
+}
+
+/* 03 返回 IGNORED_*（锁定中/开锁窗口内）：不匹配、不续期、不调用 lock_auth_attempt、不计失败。 */
+static void integ_ignored(char mch, uint8_t ev_method, uint32_t now, int locked)
+{
+    g_integ_attempts++;
+    if (locked != 0)
+    {
+        g_integ_deny++;
+        integ_queue_tts((uint8_t)TTS_ID_LOCKED);
+    }
+    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, 0u, 0u,
+        (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+    integ_report_attempt(mch, 0);
+}
+
+/* 从 02 普通 PIN 摘要构造 03 verifier（与 lock_pin_bridge 的 br_normal_verifier 字段一致）。 */
+static int integ_normal_verifier(lock_pin_verifier_t *out)
+{
+    if (out == NULL) { return 0; }
+    memset(out, 0, sizeof(*out));
+    if ((s_access_ok == 0u) || (s_access.pin_set == 0u)) { return 0; }
+    memcpy(out->bytes, s_access.pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
+    memcpy(&out->bytes[LOCK_ACCESS_PIN_SALT_LEN], s_access.pin_digest,
+           LOCK_ACCESS_PIN_DIGEST_LEN);
+    return 1;
 }
 
 /* ---------------- 各输入源 ---------------- */
@@ -211,7 +348,6 @@ static void integ_keypad(uint32_t now)
     uint8_t held;
     key_input_result_t kr;
     key_input_event_t ev;
-    uint16_t i;
 
     raw = bsp_keypad_scan();
     keypad_matrix_feed(&s_mat, raw, &s_mev);
@@ -223,27 +359,123 @@ static void integ_keypad(uint32_t now)
     case KI_EV_SUBMIT:
     {
         uint8_t pin[KEY_INPUT_BUF_MAX];
-        int n = key_input_take_submit(&s_ki, pin, (uint8_t)sizeof(pin));
-        int ok = lock_cred_pin_match(pin, (uint8_t)((n > 0) ? n : 0));
-        for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; } /* 立即清零，PIN 不留存 */
-        integ_attempt(LOCK_AUTH_METHOD_PIN, ok, now, 0u);
-        break;
+        uint16_t i;
+        int n;
+        uint8_t len;
+
+        n = key_input_take_submit(&s_ki, pin, (uint8_t)sizeof(pin));
+        len = (n > 0) ? (uint8_t)n : 0u;
+
+        if ((s_access_ok == 0u) || (s_pin_load_err != 0u))
+        {
+            for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; }
+            integ_reject_noauth('P', LOCK_EVENT_METHOD_PIN, now, 0u, 1);
+            break;
+        }
+
+        if (lock_integ_store_ready() == 0)
+        {
+            /* 演示/NULL store 路径：普通 PIN 按 02 verifier + 03 策略本地认证；
+             * 临时码无持久化依据 → 一律不签发、不核销、不授权（fail-closed）。 */
+            lock_pin_verifier_t nv;
+            lock_pin_auth_result_t r;
+            lock_pin_auth_decision_t dec;
+            int has_nv;
+
+            memset(&r, 0, sizeof(r));
+            has_nv = integ_normal_verifier(&nv);
+            dec = lock_pin_policy_authorize(&s_pin, pin, len, (has_nv != 0) ? &nv : NULL,
+                                            &s_clock, &s_auth, now, &r);
+            for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; }
+
+            if (dec == LOCK_PIN_AUTH_NORMAL)
+            {
+                uint32_t person = lock_access_pin_bound_user(&s_access);
+                s_last_person = person;
+                integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 1, now,
+                              person, 0u);
+            }
+            else if ((dec == LOCK_PIN_AUTH_TEMP_UNLIMITED) ||
+                     (dec == LOCK_PIN_AUTH_TEMP_FINITE))
+            {
+                integ_reject_noauth('T', LOCK_EVENT_METHOD_TEMP, now, 0u, 1);
+            }
+            else if (dec == LOCK_PIN_AUTH_DENIED)
+            {
+                s_last_person = 0u;
+                integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 0, now,
+                              0u, 0u);
+            }
+            else
+            {
+                integ_ignored('P', LOCK_EVENT_METHOD_PIN, now,
+                              (dec == LOCK_PIN_AUTH_IGNORED_LOCKED) ? 1 : 0);
+            }
+            break;
+        }
+        else
+        {
+            lock_pin_bridge_result_t res;
+            lock_pin_auth_decision_t dec;
+            int is_temp;
+
+            memset(&res, 0, sizeof(res));
+            dec = lock_pin_bridge_authenticate(&s_bridge, pin, len, &s_clock, &s_auth,
+                                               now, &res);
+            for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; }
+
+            is_temp = ((dec == LOCK_PIN_AUTH_TEMP_UNLIMITED) ||
+                       (dec == LOCK_PIN_AUTH_TEMP_FINITE)) ? 1 : 0;
+
+            if (res.store_error != 0u)
+            {
+                /* 有限次临时码核销落盘失败/结果未知：不解锁、不 confirm、不计密码失败。 */
+                integ_reject_noauth(is_temp ? 'T' : 'P',
+                                    is_temp ? LOCK_EVENT_METHOD_TEMP : LOCK_EVENT_METHOD_PIN,
+                                    now, 0u, 1);
+            }
+            else if ((dec == LOCK_PIN_AUTH_TEMP_FINITE) && (lock_integ_store_ready() == 0))
+            {
+                /* 双保险：有限次授权必须已有真实持久化（只认 granted，不信 decision）。 */
+                integ_reject_noauth('T', LOCK_EVENT_METHOD_TEMP, now, 0u, 1);
+            }
+            else if (res.granted != 0u)
+            {
+                uint32_t person = (is_temp != 0) ? 0u : lock_access_pin_bound_user(&s_access);
+                s_last_person = person;
+                integ_attempt(LOCK_AUTH_METHOD_PIN, (is_temp != 0) ? 'T' : 'P',
+                              is_temp ? LOCK_EVENT_METHOD_TEMP : LOCK_EVENT_METHOD_PIN,
+                              1, now, person, 0u);
+            }
+            else if (dec == LOCK_PIN_AUTH_DENIED)
+            {
+                s_last_person = 0u;
+                integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 0, now,
+                              0u, 0u);
+            }
+            else
+            {
+                integ_ignored('P', LOCK_EVENT_METHOD_PIN, now,
+                              (dec == LOCK_PIN_AUTH_IGNORED_LOCKED) ? 1 : 0);
+            }
+            break;
+        }
     }
     case KI_EV_APPEND:
     case KI_EV_BACKSPACE:
     case KI_EV_FULL:
-        integ_beep(now, 20u); /* 数字/退格短鸣，不复述数字 */
+        integ_queue_beep(20u); /* 数字/退格短鸣，不复述数字 */
         break;
     case KI_EV_MODE:
     case KI_EV_REPLAY:
-        integ_beep(now, 60u);
+        integ_queue_beep(60u);
         break;
     case KI_EV_CANCEL:
     case KI_EV_TIMEOUT:
-        integ_beep(now, 80u);
+        integ_queue_beep(80u);
         break;
     case KI_EV_REJECT_MULTI:
-        integ_beep(now, 200u);
+        integ_queue_beep(200u);
         break;
     default:
         break;
@@ -258,14 +490,28 @@ static void integ_finger(uint32_t now)
     if (fr == (int)FP_AUTH_OK)
     {
         uint32_t person = 0u;
+        uint32_t ref = 0u;
+        int found;
+
         s_last_fp_page = page;
-        (void)lock_access_fp_lookup(&s_access, page, &person); /* 命中页号→人员归属（02）*/
-        s_last_person = person;
-        integ_attempt(LOCK_AUTH_METHOD_FINGER, 1, now, person);
+        found = lock_access_fp_lookup(&s_access, page, &person);
+        if (found != 0)
+        {
+            s_last_person = person;
+            ref = (page <= 999u) ? (uint32_t)page : 0u;
+        }
+        else
+        {
+            person = 0u;
+            s_last_person = 0u;
+        }
+        integ_attempt(LOCK_AUTH_METHOD_FINGER, 'F', LOCK_EVENT_METHOD_FP, found, now,
+                      (found != 0) ? person : 0u, ref);
     }
     else if (fr == (int)FP_AUTH_FAIL)
     {
-        integ_attempt(LOCK_AUTH_METHOD_FINGER, 0, now, 0u);
+        s_last_person = 0u;
+        integ_attempt(LOCK_AUTH_METHOD_FINGER, 'F', LOCK_EVENT_METHOD_FP, 0, now, 0u, 0u);
     }
     else
     {
@@ -300,10 +546,20 @@ static void integ_rfid(uint32_t now)
     if (ev == RFID_EV_PRESENT)
     {
         uint32_t person = 0u;
-        int ok = lock_cred_card_match(uid, uid_len);
-        (void)lock_access_card_lookup(&s_access, uid, uid_len, &person); /* 卡→人员归属（02）*/
-        s_last_person = person;
-        integ_attempt(LOCK_AUTH_METHOD_CARD, ok, now, person);
+        int ok = lock_access_card_authorize(&s_access, uid, uid_len);
+
+        if (ok != 0)
+        {
+            (void)lock_access_card_lookup(&s_access, uid, uid_len, &person);
+            s_last_person = person;
+        }
+        else
+        {
+            person = 0u;
+            s_last_person = 0u;
+        }
+        integ_attempt(LOCK_AUTH_METHOD_CARD, 'R', LOCK_EVENT_METHOD_CARD, ok, now,
+                      (ok != 0) ? person : 0u, 0u);
     }
     /* RFID_EV_REMOVED：移卡不动作。 */
 }
@@ -319,7 +575,7 @@ static void integ_hall(uint32_t now)
         /* 演示约定：磁铁靠近=开门 */
         p = ap_str(s_line, sizeof(s_line), 0u, "DOOR open\r\n");
         integ_send_line(p);
-        integ_beep(now, 60u);
+        integ_queue_beep(60u);
     }
     else if (ev == HALL_EV_FAR)
     {
@@ -329,15 +585,35 @@ static void integ_hall(uint32_t now)
     }
 }
 
-/* ---------------- RGB 显示（按认证状态） ---------------- */
+/* ---------------- 声光仲裁与输出 ---------------- */
 
-static void integ_update_rgb(uint32_t now)
+static void integ_update_rgb(uint32_t now, const lock_alert_port_out_t *ao)
 {
     lock_auth_state_t as = lock_auth_state(&s_auth);
     rgb_state_t st;
     uint8_t blink;
     uint32_t period;
     uint8_t bits;
+
+    if (ao->lo.rgb == LOCK_ALERT_RGB_RED)
+    {
+        /* 异常锁定：红灯优先（沿用 600 ms 闪烁）；不因勿扰静音。 */
+        if ((s_rgb.state != RGB_ST_DENIED) || (s_rgb.blink != 1u) ||
+            (s_rgb.period_ms != INTEG_ALERT_RGB_PERIOD_MS))
+        {
+            rgb_indicator_set(&s_rgb, RGB_ST_DENIED, 1u, INTEG_ALERT_RGB_PERIOD_MS, now);
+        }
+        bits = (uint8_t)rgb_indicator_tick(&s_rgb, now);
+        bsp_rgb_show_bits(bits);
+        return;
+    }
+    if (ao->lo.rgb == LOCK_ALERT_RGB_YELLOW_BLINK)
+    {
+        /* 门久开提醒：黄灯 600 ms 周期（亮/灭各 300 ms）；仍为灯提示，不受勿扰静音。 */
+        uint8_t on = (uint8_t)((((now / INTEG_YELLOW_HALF_MS) & 1u) == 0u) ? 1u : 0u);
+        bsp_rgb_show_bits((on != 0u) ? (uint8_t)RGB_COLOR_YELLOW : (uint8_t)RGB_COLOR_OFF);
+        return;
+    }
 
     if (as == LOCK_AUTH_STATE_UNLOCKED)
     {
@@ -364,10 +640,62 @@ static void integ_update_rgb(uint32_t now)
     bsp_rgb_show_bits(bits);
 }
 
+static void integ_apply_feedback(uint32_t now, const lock_alert_port_out_t *ao)
+{
+    if (ao->lo.beep_owner != LOCK_ALERT_BEEP_NONE)
+    {
+        /* 04 独占蜂鸣：先清旧普通定时器，避免旧截止截断报警节奏。 */
+        beep_timer_clear(&s_beep);
+        bsp_beep_set((ao->lo.beep_on != 0u) ? 1 : 0);
+        s_pend_beep = 0u;
+        s_pend_beep_ms = 0u;
+        s_prev_owner = ao->lo.beep_owner;
+    }
+    else
+    {
+        if (s_prev_owner != LOCK_ALERT_BEEP_NONE)
+        {
+            /* 本拍 owner 由非 NONE 回到 NONE：当拍关断报警蜂鸣，交回普通反馈。 */
+            bsp_beep_set(0);
+            beep_timer_clear(&s_beep);
+            s_pend_beep = 0u;
+            s_pend_beep_ms = 0u;
+        }
+        if (s_pend_beep != 0u)
+        {
+            if (ao->normal_allowed != 0u)
+            {
+                integ_beep(now, s_pend_beep_ms);
+            }
+            s_pend_beep = 0u;
+            s_pend_beep_ms = 0u;
+        }
+        if (beep_timer_expired(&s_beep, now) != 0)
+        {
+            bsp_beep_set(0);
+            beep_timer_clear(&s_beep);
+        }
+        s_prev_owner = LOCK_ALERT_BEEP_NONE;
+    }
+
+    if (s_pend_tts_on != 0u)
+    {
+        if (ao->lo.dnd_silenced == 0u)
+        {
+            integ_tts(s_pend_tts_id);
+        }
+        s_pend_tts_on = 0u;
+        s_pend_tts_id = 0u;
+    }
+}
+
 /* ---------------- 入口 ---------------- */
 
 static void integ_init(uint32_t now)
 {
+    lock_access_rc_t acc_rc;
+    int load_rc;
+
     bsp_keypad_init();
     keypad_matrix_init(&s_mat);
     key_input_init(&s_ki, now);
@@ -386,9 +714,42 @@ static void integ_init(uint32_t now)
     rfid_card_set_debounce(&s_card, 1u, 3u); /* 有卡 1 帧确认，离卡 3 帧防误离 */
 
     lock_auth_init(&s_auth, now);
-    (void)lock_access_init(&s_access, s_access_store); /* 02 人员/凭据（NULL store=内存演示）*/
-    lock_event_window_init(&s_evwin);                  /* 05 事件窗口 */
+    lock_event_window_init(&s_evwin); /* 05 事件窗口 */
+
+    /* 02 人员/卡/指纹/PIN/临时策略：NULL store=纯内存演示；读失败/格式错误=空+失败关闭。 */
+    acc_rc = lock_access_init(&s_access, s_access_store);
+    s_access_ok = (acc_rc == LOCK_ACCESS_OK) ? 1u : 0u;
+
+    lock_pin_policy_init(&s_pin, 0);
+    lock_pin_bridge_init(&s_bridge, &s_pin, &s_access);
+    if ((s_random_bound != 0u) && (s_random.fill != NULL))
+    {
+        lock_pin_bridge_bind_random(&s_bridge, &s_random);
+    }
+
+    /* 从 02 恢复完整策略快照到 03：走 03 受保护工作区入口（栈仅指针级，不占 Input 栈）。 */
+    s_pin_load_err = 1u;
+    if (s_access_ok != 0u)
+    {
+        load_rc = lock_pin_bridge_load(&s_bridge);
+        if (load_rc == 0) { s_pin_load_err = 0u; }
+    }
+
+    lock_alert_port_init(&s_alert, now);
+    lock_alert_port_bind_sources(&s_alert, &s_hall, &s_auth);
+    lock_alert_port_set_time_of_day(&s_alert, s_local_time_known, s_local_hour,
+                                    s_local_minute);
+    lock_alert_port_set_dnd(&s_alert, s_dnd_mode);
+    lock_alert_port_set_event_sink(&s_alert, integ_alert_sink, NULL);
+
     s_last_person = 0u;
+    s_clock.unix_sec = 0u;
+    s_clock.trusted = 0u;
+    s_pend_beep = 0u;
+    s_pend_beep_ms = 0u;
+    s_pend_tts_on = 0u;
+    s_pend_tts_id = 0u;
+    s_prev_owner = LOCK_ALERT_BEEP_NONE;
     beep_timer_init(&s_beep);
     bsp_beep_set(0);
 
@@ -397,6 +758,7 @@ static void integ_init(uint32_t now)
         size_t p = ap_str(s_line, sizeof(s_line), 0u, "INT READY\r\n");
         integ_send_line(p);
     }
+    integ_report_cfg();
     integ_tts((uint8_t)TTS_ID_WELCOME);
 }
 
@@ -423,11 +785,238 @@ uint32_t lock_integ_event_count(void)
 
 void lock_integ_set_access_store(const lock_access_store_t *store)
 {
+    /* 仅用于 SIM/未来板端在初始化前注入；初始化后替换不热重载。 */
     s_access_store = store;
+}
+
+int lock_integ_store_ready(void)
+{
+    if (s_access_ok == 0u) { return 0; }
+    if (lock_access_persistent_mode(&s_access) == 0) { return 0; }
+    if ((s_access_store == NULL) || (s_access_store->write == NULL)) { return 0; }
+    return 1;
+}
+
+int lock_integ_pin_load_failed(void)
+{
+    return (s_pin_load_err != 0u) ? 1 : 0;
+}
+
+int lock_integ_random_bound(void)
+{
+    return (s_random_bound != 0u) ? 1 : 0;
+}
+
+/* ---- 维护/管理入口（本机维护与主机测试/SIM；不进按键轮询路径） ---- */
+
+void lock_integ_bind_random(const lock_pin_random_if_t *random)
+{
+    if ((random == NULL) || (random->fill == NULL))
+    {
+        s_random_bound = 0u;
+        memset(&s_random, 0, sizeof(s_random));
+        return;
+    }
+    s_random = *random;
+    s_random_bound = 1u;
+    if (s_bridge.pin != NULL)
+    {
+        lock_pin_bridge_bind_random(&s_bridge, &s_random);
+    }
+}
+
+void lock_integ_set_clock(uint32_t unix_sec, uint8_t trusted)
+{
+    s_clock.unix_sec = unix_sec;
+    s_clock.trusted = ((unix_sec != 0u) && (trusted != 0u)) ? 1u : 0u;
+}
+
+void lock_integ_set_local_time(uint8_t time_known, uint8_t hour, uint8_t minute)
+{
+    if ((hour > 23u) || (minute > 59u))
+    {
+        time_known = 0u;
+        hour = 0u;
+        minute = 0u;
+    }
+    s_local_time_known = (time_known != 0u) ? 1u : 0u;
+    s_local_hour = hour;
+    s_local_minute = minute;
+    if (g_integ_inited != 0u)
+    {
+        lock_alert_port_set_time_of_day(&s_alert, s_local_time_known, s_local_hour,
+                                        s_local_minute);
+    }
+}
+
+void lock_integ_set_dnd(uint8_t mode)
+{
+    if (mode > (uint8_t)LOCK_ALERT_DND_AUTO) { return; }
+    s_dnd_mode = (lock_alert_dnd_t)mode;
+    if (g_integ_inited != 0u)
+    {
+        lock_alert_port_set_dnd(&s_alert, s_dnd_mode);
+    }
+}
+
+int lock_integ_temp_add(const char *pin6, uint32_t expire_sec, uint16_t max_uses,
+                        char *ref_out, uint32_t ref_cap)
+{
+    uint8_t digits[LOCK_ACCESS_PIN_LEN];
+    uint16_t i;
+    lock_pin_temp_status_t st;
+    lock_access_rc_t store_rc = LOCK_ACCESS_ERR_STORE;
+    lock_pin_temp_view_t created;
+
+    if ((pin6 == NULL) || (ref_out == NULL) ||
+        (ref_cap < (uint32_t)(LOCK_ACCESS_TEMP_REF_LEN + 1u)))
+    {
+        return (int)LOCK_PIN_TEMP_ERR_PARAM;
+    }
+    if (strlen(pin6) != (size_t)LOCK_ACCESS_PIN_LEN)
+    {
+        return (int)LOCK_PIN_TEMP_ERR_PARAM;
+    }
+    for (i = 0u; i < (uint16_t)LOCK_ACCESS_PIN_LEN; i++)
+    {
+        if ((pin6[i] < '0') || (pin6[i] > '9'))
+        {
+            memset(digits, 0, sizeof(digits));
+            return (int)LOCK_PIN_TEMP_ERR_PARAM;
+        }
+        digits[i] = (uint8_t)(pin6[i] - '0');
+    }
+    if (s_access_ok == 0u)
+    {
+        memset(digits, 0, sizeof(digits));
+        return (int)LOCK_ACCESS_ERR_STATE;
+    }
+    if (lock_integ_store_ready() == 0)
+    {
+        memset(digits, 0, sizeof(digits));
+        return (int)LOCK_ACCESS_ERR_STORE; /* 演示/NULL store：禁止签发临时码 */
+    }
+    if ((s_random_bound == 0u) || (s_random.fill == NULL))
+    {
+        memset(digits, 0, sizeof(digits));
+        return (int)LOCK_PIN_TEMP_ERR_RANDOM; /* 未绑定真实随机源：禁止签发 */
+    }
+
+    memset(&created, 0, sizeof(created));
+    lock_access_admin_set_online(&s_access, 1);
+    st = lock_pin_bridge_temp_add(&s_bridge, digits, (uint8_t)LOCK_ACCESS_PIN_LEN,
+                                  expire_sec, max_uses, &s_clock, &created, &store_rc);
+    lock_access_admin_set_online(&s_access, 0);
+    memset(digits, 0, sizeof(digits));
+
+    if (st != LOCK_PIN_TEMP_OK) { return (int)st; }
+    if (store_rc != LOCK_ACCESS_OK) { return (int)store_rc; } /* 双返回值：落盘失败不得当成功 */
+
+    i = 0u;
+    while ((i < (uint16_t)LOCK_ACCESS_TEMP_REF_LEN) && (created.ref[i] != '\0'))
+    {
+        ref_out[i] = created.ref[i];
+        i++;
+    }
+    ref_out[i] = '\0';
+    return 0;
+}
+
+int lock_integ_temp_del(const char *ref)
+{
+    lock_pin_temp_status_t st;
+    lock_access_rc_t store_rc = LOCK_ACCESS_OK;
+
+    if ((ref == NULL) || (strlen(ref) != (size_t)LOCK_ACCESS_TEMP_REF_LEN))
+    {
+        return (int)LOCK_PIN_TEMP_ERR_PARAM;
+    }
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
+
+    lock_access_admin_set_online(&s_access, 1);
+    st = lock_pin_bridge_temp_del(&s_bridge, ref, &store_rc);
+    lock_access_admin_set_online(&s_access, 0);
+
+    if (st != LOCK_PIN_TEMP_OK) { return (int)st; }
+    if (store_rc != LOCK_ACCESS_OK) { return (int)store_rc; }
+    return 0;
+}
+
+int lock_integ_set_peek(int enabled)
+{
+    int rc;
+
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_pin_bridge_set_peek(&s_bridge, enabled);
+    lock_access_admin_set_online(&s_access, 0);
+    return rc;
+}
+
+int lock_integ_get_peek(void)
+{
+    return lock_pin_policy_get_peek(&s_pin);
+}
+
+uint32_t lock_integ_temp_count(void)
+{
+    return (uint32_t)lock_pin_policy_count(&s_pin);
+}
+
+int lock_integ_card_remove_uid(const uint8_t *uid, uint8_t uid_len)
+{
+    uint32_t old_user = 0u;
+    lock_access_rc_t rc;
+
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (uid == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
+    (void)lock_access_card_lookup(&s_access, uid, uid_len, &old_user);
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_card_remove(&s_access, uid, uid_len);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if (rc != LOCK_ACCESS_OK)
+        {
+            /* 落盘失败：回滚内存删除，保持与旧快照一致，撤销不报成功。 */
+            (void)lock_access_card_add(&s_access, uid, uid_len, old_user);
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    return (int)rc;
+}
+
+int lock_integ_fp_remove_page(uint16_t page)
+{
+    uint32_t old_user = 0u;
+    int found;
+    lock_access_rc_t rc;
+
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    found = lock_access_fp_lookup(&s_access, page, &old_user);
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_fp_remove(&s_access, page);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if ((rc != LOCK_ACCESS_OK) && (found != 0))
+        {
+            (void)lock_access_fp_add(&s_access, page, old_user);
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    return (int)rc;
 }
 
 void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
 {
+    lock_alert_port_out_t ao;
+
     if (loopn < INTEG_INIT_LOOP)
     {
         return;
@@ -449,13 +1038,12 @@ void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
     integ_hall(now_ms);
 
     (void)lock_auth_tick(&s_auth, now_ms); /* 处理 5 s 回锁 / 2 s 拒绝 / 60 s 解锁到期 */
-    integ_update_rgb(now_ms);
 
-    if (beep_timer_expired(&s_beep, now_ms) != 0)
-    {
-        bsp_beep_set(0);
-        beep_timer_clear(&s_beep);
-    }
+    /* 04 仲裁门久开/锁定报警/勿扰：本拍读取门态与 lock_auth 完整状态。 */
+    memset(&ao, 0, sizeof(ao));
+    lock_alert_port_tick(&s_alert, now_ms, &ao);
+    integ_update_rgb(now_ms, &ao);
+    integ_apply_feedback(now_ms, &ao);
 
     if ((loopn % 100u) == 50u) /* 每 1 s，与心跳(loopn%100==0)错开 */
     {

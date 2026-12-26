@@ -27,6 +27,7 @@
 #include "lock_auth.h"
 #include "hall_sensor.h"
 #include "tts_catalog.h"
+#include "lock_access.h"
 
 /* ------------------------------------------------------------------ */
 /* 引擎状态                                                            */
@@ -51,6 +52,61 @@ static uint8_t  g_card_uid[10];
 static uint8_t  g_card_len = 0u;
 
 static uint32_t g_seq = 0u;        /* JSON 行序（每次 reset 归零，保证可复现） */
+
+/* 主机侧 02 lock_access 存储后端（内存模拟持久化；可关闭/注入写失败/损坏，
+ * 用于整机回归持久化就绪、失败关闭与重启恢复；不写目标板任何介质）。 */
+#define SIM_STORE_CAP 65536u
+static char     g_store_buf[SIM_STORE_CAP + 1u];
+static uint32_t g_store_len = 0u;
+static uint8_t  g_store_valid = 0u;
+static uint8_t  g_store_enabled = 1u;
+static uint8_t  g_store_fail = 0u;
+
+static int sim_store_read(void *ctx, char *buf, uint32_t cap, uint32_t *out_len)
+{
+    (void)ctx;
+    if (g_store_valid == 0u) { return LOCK_ACCESS_STORE_NOTFOUND; }
+    if ((buf == NULL) || (cap <= g_store_len)) { return LOCK_ACCESS_STORE_ERR; }
+    memcpy(buf, g_store_buf, g_store_len);
+    buf[g_store_len] = '\0';
+    if (out_len != NULL) { *out_len = g_store_len; }
+    return LOCK_ACCESS_STORE_OK;
+}
+
+static int sim_store_write(void *ctx, const char *buf, uint32_t len)
+{
+    (void)ctx;
+    if ((g_store_fail != 0u) || (buf == NULL) || (len > SIM_STORE_CAP))
+    {
+        return LOCK_ACCESS_STORE_ERR;
+    }
+    memcpy(g_store_buf, buf, len);
+    g_store_buf[len] = '\0';
+    g_store_len = len;
+    g_store_valid = 1u;
+    return 0;
+}
+
+static const lock_access_store_t g_sim_store = { sim_store_read, sim_store_write, NULL };
+
+void sim_store_set_enabled(int enabled)
+{
+    g_store_enabled = (enabled != 0) ? 1u : 0u;
+}
+
+void sim_store_fail_writes(int fail)
+{
+    g_store_fail = (fail != 0) ? 1u : 0u;
+}
+
+void sim_store_corrupt(void)
+{
+    static const char bad[] = "CORRUPT\r\n";
+
+    memcpy(g_store_buf, bad, sizeof(bad) - 1u);
+    g_store_len = (uint32_t)(sizeof(bad) - 1u);
+    g_store_valid = 1u;
+}
 
 /* 串口日志（供“日志不含 PIN”断言） */
 static char   g_uart_log[8192];
@@ -315,7 +371,7 @@ void sim_card_remove(void)
 
 void sim_finger(int result)
 {
-    sim_finger_page(result, FP_AUTH_PAGE_NONE);
+    sim_finger_page(result, (result == (int)FP_AUTH_OK) ? 0u : (uint16_t)FP_AUTH_PAGE_NONE);
 }
 
 void sim_finger_page(int result, uint16_t page)
@@ -502,7 +558,7 @@ bsp_uart1_tx_result_t bsp_uart1_send_heartbeat(const uint8_t *data, uint32_t len
 /* 重置                                                                */
 /* ------------------------------------------------------------------ */
 
-void sim_reset(void)
+static void sim_reset_internal(int keep_store)
 {
     g_loopn = 0u;
     g_now = 0u;
@@ -531,6 +587,24 @@ void sim_reset(void)
     g_integ_ok = 0u;
     g_integ_deny = 0u;
 
+    if (keep_store == 0)
+    {
+        g_store_valid = 0u;
+        g_store_len = 0u;
+        g_store_buf[0] = '\0';
+    }
+    lock_integ_set_access_store((g_store_enabled != 0u) ? &g_sim_store : NULL);
+
     /* 推进到 READY：lock_integ 在 loopn==20（约 200 ms）完成初始化。 */
     sim_advance_ms(200u);
+}
+
+void sim_reset(void)
+{
+    sim_reset_internal(0);
+}
+
+void sim_reboot(void)
+{
+    sim_reset_internal(1);
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SIM-1 固件命令行模拟器构建/运行器（主机侧，WSL Ubuntu gcc）。
 #
-# 复用真实固件 C：lock_integ.c（-DLOCK_INTEG 编排）+ lock_auth/lock_cred/key_input/
+# 复用真实固件 C：lock_integ.c（-DLOCK_INTEG 编排）+ lock_auth/lock_access/lock_pin_policy/
+# lock_pin_bridge/lock_alert/lock_alert_port/lock_event_window/rtc_time/key_input/
 # keypad_matrix/rfid_card/hall_sensor/rgb_indicator/beep_timer/tts_catalog/lock_deadline。
 # 仅用 firmware/test/sim/stub 下的替身头文件替换 BSP 采样、总线读卡、指纹查询、RTOS 通知、
 # 串口与灯声输出。默认 include 顺序把 stub 排在正式 include 之前。
@@ -38,7 +39,10 @@ SRC=(
     "${ROOT}/firmware/src/app/lock_demo_config.c"
     "${ROOT}/firmware/src/app/lock_access.c"
     "${ROOT}/firmware/src/app/lock_pin_policy.c"
+    "${ROOT}/firmware/src/app/lock_pin_bridge.c"
     "${ROOT}/firmware/src/app/lock_alert.c"
+    "${ROOT}/firmware/src/app/lock_alert_port.c"
+    "${ROOT}/firmware/src/app/rtc_time.c"
     "${ROOT}/firmware/src/app/lock_event_window.c"
     "${ROOT}/firmware/src/app/key_input.c"
     "${ROOT}/firmware/src/app/keypad_matrix.c"
