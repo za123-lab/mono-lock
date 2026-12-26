@@ -104,7 +104,7 @@ export class Protocol {
     log.info("PROTO", "开锁方式 " + (METHOD_TEXT[method] ?? method));
 
     this.broadcast({ type: "event", name: "UNLOCK", args, ts });
-    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }), live: true });
   }
 
   /** EVT DENY <P|R|F> [userID] */
@@ -116,7 +116,7 @@ export class Protocol {
     if (status !== "ok") log.warn("PROTO", `失败事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
     log.info("PROTO", `验证失败 ${METHOD_TEXT[method] ?? method}`);
     this.broadcast({ type: "event", name: "DENY", args, ts });
-    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }), live: true });
   }
 
   /** EVT STATE <n>：只推送不落盘（协议 §7）。 */

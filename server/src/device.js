@@ -226,6 +226,8 @@ export class DeviceLink extends EventEmitter {
         if (res.code === 10) {
           this.syncError = "CONFLICT";
           log.error("NET", `SYNC 游标缺口（afterId=${after}），需人工核对后从 0 重新拉取`);
+          // 缺口必须推给网页：保持连接但不就绪，页面显示 syncError 并禁止管理操作。
+          this.emit("state", this.state());
         } else {
           this.socket?.destroy();
           this.syncError = res.msg ?? "SYNC_FAIL";
@@ -237,6 +239,7 @@ export class DeviceLink extends EventEmitter {
       if (!Number.isSafeInteger(count) || count < 0) {
         this.syncError = "PARAM";
         log.warn("NET", "SYNC 应答无法解析");
+        this.emit("state", this.state());
         return;
       }
       if (this.syncDone) return;

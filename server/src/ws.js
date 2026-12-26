@@ -160,7 +160,12 @@ export class BrowserHub {
 
     this._send(ws, {
       type: "hello",
-      device: {online: this.device.online, ready: this.device.ready},
+      device: {
+        online: this.device.online,
+        ready: this.device.ready,
+        synced: Boolean(this.device.synced),
+        syncError: this.device.syncError ?? null,
+      },
       protocol: { version: "6.0", lineBytes: 2048 },
       auth: { ttl: this.sessionMs, resume: true },
       serverTime: Date.now(),
@@ -616,7 +621,13 @@ export class BrowserHub {
     const text = JSON.stringify(msg);
     const isState = msg.type === "state";
     const publicText = isState
-      ? JSON.stringify({ type: "state", online: Boolean(msg.online), ready: Boolean(msg.ready) })
+      ? JSON.stringify({
+        type: "state",
+        online: Boolean(msg.online),
+        ready: Boolean(msg.ready),
+        synced: Boolean(msg.synced),
+        syncError: msg.syncError ?? null,
+      })
       : null;
     for (const ws of this.clients) {
       if (ws.readyState !== 1) continue;

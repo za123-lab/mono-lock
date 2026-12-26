@@ -10,7 +10,7 @@ const state = {
   /** 浏览器 ↔ 网关（服务端）的 WebSocket 连接：connecting / open / closed */
   conn: "connecting",
   /** 设备状态（服务端推送的 state 消息） */
-  device: { online: false, ready: false, fw: null, state: 0, cards: null, fps: null },
+  device: { online: false, ready: false, synced: false, syncError: null, fw: null, state: 0, cards: null, fps: null },
   /** 当前连接上的会话已由服务端确认 */
   authed: false,
   /** 本地仍有未过期令牌，断开后等待重连重新确认会话 */
@@ -18,6 +18,7 @@ const state = {
   loggingIn: false,
   chapter: "overview",
   records: [],
+  recordFilter: { method: "", result: "", user: "" },
   attendanceDate: todayKey(),
   attendance: [],
   users: [],
@@ -59,6 +60,7 @@ const canOperate = () => gatewayOpen() && state.authed && state.device.online &&
 /** 清空登录后才会拿到的敏感视图，避免会话失效后旧数据残留。 */
 function clearSensitiveState() {
   state.records = [];
+  state.recordFilter = { method: "", result: "", user: "" };
   state.attendance = [];
   state.users = [];
   state.cards = null;
@@ -235,7 +237,7 @@ function onStatus(s) {
     state.resuming = false;
     resumingPromise = null;
     state.loggingIn = false;
-    state.device = { ...state.device, online: false, ready: false, cards: null, fps: null };
+    state.device = { ...state.device, online: false, ready: false, synced: false, syncError: null, cards: null, fps: null };
     if (wasInApp) {
       // 断线后先视为会话待确认：清空旧视图、敏感输入与旧提示，保留令牌供重连恢复
       state.authed = false;
@@ -314,6 +316,7 @@ function showGateHint(message = "") {
     if (state.conn === "closed") hint = "网关连接已断开，正在重连……";
     else if (state.conn !== "open") hint = "正在连接网关……";
     else if (!state.device.online) hint = "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。";
+    else if (!state.device.ready && state.device.syncError === "CONFLICT") hint = "事件补传缺口（CONFLICT）：需人工核对后从 0 重新拉取事件，当前不可登录。";
     else if (!state.device.ready) hint = "门锁正在握手，稍候可登录……";
     else hint = "设备在线，请输入管理员密码。";
   }
@@ -774,6 +777,10 @@ function renderCover() {
       bannerShow = "1";
       bannerKind = "device";
       bannerText = "设备离线：门锁未连接服务端，远程操作暂不可用";
+    } else if (!state.device.ready && state.device.syncError === "CONFLICT") {
+      bannerShow = "1";
+      bannerKind = "device";
+      bannerText = "事件补传缺口（CONFLICT）：远程操作不可用，需人工核对后重新拉取";
     } else if (!state.device.ready) {
       bannerShow = "1";
       bannerKind = "device";
@@ -913,12 +920,14 @@ function renderTimeline(items) {
       const timeText = !r.ts || r.timeStatus === "unknown"
         ? "时间待核"
         : r.timeStatus === "suspect"
-          ? `${fmtDate(r.ts)} ${fmtTime(r.ts)} · 时间待核`
+          ? `${fmtDate(r.ts)} ${fmtTime(r.ts)} · 时间异常`
           : `${fmtDate(r.ts)} ${fmtTime(r.ts)}`;
       const detail =
         [
-          r.id ? `credential ${r.id}` : "",
-          r.user && r.user !== "--" ? `user ${r.user}` : "",
+          r.deviceId ? `设备 ${escapeHtml(String(r.deviceId))}` : "",
+          r.eventId ? `事件 #${r.eventId}` : "",
+          r.id ? `credential ${escapeHtml(String(r.id))}` : "",
+          r.user && r.user !== "--" ? `user ${escapeHtml(String(r.user))}` : "",
           r.source === "event" ? "event" : "",
         ]
           .filter(Boolean)
@@ -1162,6 +1171,18 @@ function renderRecords() {
   els.recordsTimeline.innerHTML = state.records.length
     ? renderTimeline(state.records)
     : `<p class="empty">没有符合条件的记录。</p>`;
+}
+
+function recordKey(r) {
+  return `${r.deviceId ?? ""}\u0000${r.eventId ?? ""}`;
+}
+
+function matchesRecordFilter(r) {
+  const f = state.recordFilter;
+  if (f.method && r.method !== f.method) return false;
+  if (f.result && r.result !== f.result) return false;
+  if (f.user && String(r.user ?? "--") !== f.user) return false;
+  return true;
 }
 
 /* ── 日志 ──────────────────────────────────────────────────────────────── */
@@ -1460,11 +1481,16 @@ function bindEvents() {
   els.formRecords.addEventListener("submit", (ev) => {
     ev.preventDefault();
     if (denyIfOffline()) return;
+    state.recordFilter = {
+      method: els.fMethod.value || "",
+      result: els.fResult.value || "",
+      user: els.fUser.value.trim() || "",
+    };
     link.send({
       type: "records",
-      method: els.fMethod.value || undefined,
-      result: els.fResult.value || undefined,
-      user: els.fUser.value.trim() || undefined,
+      method: state.recordFilter.method || undefined,
+      result: state.recordFilter.result || undefined,
+      user: state.recordFilter.user || undefined,
       limit: 200,
     });
   });
@@ -1473,6 +1499,7 @@ function bindEvents() {
     els.fMethod.value = "";
     els.fResult.value = "";
     els.fUser.value = "";
+    state.recordFilter = { method: "", result: "", user: "" };
     link.send({ type: "records", limit: 200 });
   });
 
@@ -1726,7 +1753,23 @@ function bindServerEvents() {
 
   link.on("records", (m) => {
     if (!state.authed || !gatewayOpen()) return;
-    state.records = m.items ?? [];
+    const items = m.items ?? [];
+    if (!m.live) {
+      state.records = items;
+      render();
+      return;
+    }
+    // 实时新事件只推最新一条：按 (deviceId,eventId) 合并去重，保留当前筛选结果，
+    // 不把记录页整表替换成 1 条。
+    const seen = new Set(state.records.map(recordKey));
+    const fresh = items.filter((r) => {
+      const key = recordKey(r);
+      if (seen.has(key) || !matchesRecordFilter(r)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!fresh.length) return;
+    state.records = [...fresh, ...state.records].slice(0, 200);
     render();
   });
 
