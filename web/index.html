@@ -2,514 +2,446 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>联网电子锁 · 管理台</title>
-    <meta name="description" content="二周目联网电子锁管理台：远程开锁、密码/卡片/指纹管理、开锁记录、用户考勤与临时密码。" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d3f6b" />
+    <title>联网电子锁 · 智能门锁管理台</title>
+    <meta name="description" content="联网电子锁管理台：设备总览、远程开锁、人员与凭据管理、开锁记录、考勤、访客临时密码与告警。" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f4a7c'/%3E%3Cpath d='M11 15v-3a5 5 0 0 1 10 0v3' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3Crect x='9' y='14.5' width='14' height='10.5' rx='2.6' fill='%23fff'/%3E%3Ccircle cx='16' cy='19.8' r='1.7' fill='%230f4a7c'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/styles.css" />
     <!-- 只用系统已装字体族名，不引入外部字体请求（零依赖、离线可用） -->
   </head>
   <body>
-    <!-- 断线横幅：细条，不弹模态框 -->
-    <div class="banner" id="banner" role="status" aria-live="polite">
-      <span class="dot"></span>
+    <!-- 断线 / 未就绪横幅：细条，不弹模态框 -->
+    <div class="banner" id="banner" role="status" aria-live="polite" data-show="0">
+      <span class="banner__icon" id="banner-icon" aria-hidden="true"></span>
       <span id="banner-text">设备离线</span>
     </div>
 
-    <!-- 登录页：左图右表单 -->
-    <section class="gate" id="gate">
-      <div class="gate__showcase" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" class="lockfig lockfig--lg m4-hardware" viewBox="0 0 404 500" role="img" aria-label="联网电子锁设备示意">
-        <defs>
-        <linearGradient id="m4-login-case" x2="0.82" y2="1"><stop offset="0.000" stop-color="#969b9c"/><stop offset="0.250" stop-color="#444849"/><stop offset="0.500" stop-color="#1e2223"/><stop offset="0.750" stop-color="#0e1011"/><stop offset="1.000" stop-color="#080909"/></linearGradient>
-        <linearGradient id="m4-login-rim" x2="0.65" y2="1"><stop offset="0.000" stop-color="#e7e9e7"/><stop offset="0.167" stop-color="#6b7073"/><stop offset="0.333" stop-color="#343637"/><stop offset="0.500" stop-color="#a7a9a5"/><stop offset="0.667" stop-color="#53575a"/><stop offset="0.833" stop-color="#141515"/><stop offset="1.000" stop-color="#717575"/></linearGradient>
-        <linearGradient id="m4-login-edge" x2="1" y2="0"><stop offset="0.000" stop-color="#424547"/><stop offset="0.333" stop-color="#292c2e"/><stop offset="0.667" stop-color="#101113"/><stop offset="1.000" stop-color="#46494a"/></linearGradient>
-        <linearGradient id="m4-login-glass" x2="0.65" y2="1"><stop offset="0.000" stop-color="#34383b"/><stop offset="0.250" stop-color="#1e2023"/><stop offset="0.500" stop-color="#101113"/><stop offset="0.750" stop-color="#0a0b0c"/><stop offset="1.000" stop-color="#161719"/></linearGradient>
-        <linearGradient id="m4-login-lever" x2="0" y2="1"><stop offset="0.000" stop-color="#a4a6a4"/><stop offset="0.143" stop-color="#595e60"/><stop offset="0.286" stop-color="#43484b"/><stop offset="0.429" stop-color="#35393b"/><stop offset="0.571" stop-color="#272b2d"/><stop offset="0.714" stop-color="#191c1e"/><stop offset="0.857" stop-color="#101213"/><stop offset="1.000" stop-color="#050606"/></linearGradient>
-        <linearGradient id="m4-login-bar" x2="0" y2="1"><stop offset="0.000" stop-color="#888987"/><stop offset="0.167" stop-color="#e7e5dc"/><stop offset="0.333" stop-color="#fffffb"/><stop offset="0.500" stop-color="#c1c1bc"/><stop offset="0.667" stop-color="#a2a4a2"/><stop offset="0.833" stop-color="#686a68"/><stop offset="1.000" stop-color="#484946"/></linearGradient>
-        <linearGradient id="m4-login-disc" x2="0.9" y2="0.75"><stop offset="0.000" stop-color="#eeeae0"/><stop offset="0.167" stop-color="#717676"/><stop offset="0.333" stop-color="#262829"/><stop offset="0.500" stop-color="#85898b"/><stop offset="0.667" stop-color="#d3d4cb"/><stop offset="0.833" stop-color="#565c5d"/><stop offset="1.000" stop-color="#171819"/></linearGradient>
-        <linearGradient id="m4-login-sensor" x2="0.8" y2="1"><stop offset="0.000" stop-color="#373a3d"/><stop offset="0.500" stop-color="#181a1c"/><stop offset="1.000" stop-color="#0b0d0f"/></linearGradient>
-        <filter id="m4-login-shadow" x="-40%" y="-40%" width="190%" height="210%"><feGaussianBlur stdDeviation="8"/></filter>
-        </defs>
-        <g class="m4-jamb" fill="none" stroke="#999b98">
-        <path d="M367 18V479" stroke-opacity=".52"/><path d="M373 18V479" stroke-opacity=".24"/>
-        <rect x="358" y="265" width="21" height="119" rx="6" fill="#353736"/>
-        <rect x="358" y="302" width="13" height="45" rx="3" fill="#252729" stroke="#575855"/>
-        <circle cx="368.5" cy="280" r="3.6"/><path d="M366 282l5 -4"/><circle cx="368.5" cy="368" r="3.6"/><path d="M366 370l5 -4"/>
-        </g>
-        <g class="m4-bolt" ><path d="M295 309H361L367 314V335L361 340H295Z" fill="url(#m4-login-bar)" stroke="#5c5b58"/><path d="M359 311V338" stroke="#fff" stroke-opacity=".6"/></g>
-        <rect x="148" y="29" width="188" height="451" rx="31" fill="#070807" opacity=".23" filter="url(#m4-login-shadow)"/>
-        <rect x="141" y="17" width="194" height="458" rx="32" fill="url(#m4-login-edge)" stroke="#686b6b"/>
-        <path d="M329 47V446" stroke="#a7a9aa" opacity=".36"/>
-        <rect x="138" y="14" width="188" height="460" rx="32" fill="url(#m4-login-case)" stroke="url(#m4-login-rim)" stroke-width="2.8"/>
-        <rect x="143" y="19" width="178" height="450" rx="28" fill="#111315" stroke="#060707" stroke-width="2"/>
-        <rect x="145" y="21" width="174" height="446" rx="26" fill="url(#m4-login-glass)" stroke="#fff" stroke-opacity=".2"/>
-        <path d="M146 234V48Q146 22 173 22H292Q314 22 318 44Z" fill="#fff" opacity=".028"/>
-        <rect x="208" y="42" width="48" height="6" rx="3" fill="#060709"/>
-        <rect class="m4-light" x="211" y="43.5" width="42" height="3" rx="1.5" fill="#ff883f"/>
-        <g class="m4-detail" text-anchor="middle" font-family="Arial,sans-serif" font-weight="500">
-        <g transform="translate(175 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">1</text></g>
-        <g transform="translate(213 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">2</text></g>
-        <g transform="translate(251 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">3</text></g>
-        <g transform="translate(289 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">A</text></g>
-        <g transform="translate(175 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">4</text></g>
-        <g transform="translate(213 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">5</text></g>
-        <g transform="translate(251 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">6</text></g>
-        <g transform="translate(289 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">B</text></g>
-        <g transform="translate(175 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">7</text></g>
-        <g transform="translate(213 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">8</text></g>
-        <g transform="translate(251 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">9</text></g>
-        <g transform="translate(289 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">C</text></g>
-        <g transform="translate(175 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="9" fill="#f4f3ee" font-size="22">*</text></g>
-        <g transform="translate(213 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">0</text></g>
-        <g transform="translate(251 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">#</text></g>
-        <g transform="translate(289 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">D</text></g>
-        <path d="M165 239H299" stroke="#777b7c" opacity=".42"/>
-        <g transform="translate(230 264) rotate(-9)" fill="none" stroke="#bbbdbb" stroke-width="2.2" stroke-linecap="round">
-        <path d="M-10 -3Q-8 0 -10 3 M-5 -6Q-1 0 -5 6 M0 -9Q6 0 0 9 M6 -12Q14 0 6 12"/></g>
-        <text x="233" y="438" letter-spacing="3" font-weight="600" font-size="12" fill="#989a9c">GEC-M4</text>
-        </g>
-        <g fill="none" stroke="#a5a8a9" opacity=".38"><path d="M161 54V43Q161 35 169 35H180M284 454H295Q303 454 303 446V435"/></g>
-        <g transform="translate(232 349)">
-        <circle r="57" cy="8" opacity=".6" filter="url(#m4-login-shadow)"/>
-        <circle r="56" fill="#08090a" stroke="#383a3c" stroke-width="2"/>
-        <circle r="52" fill="url(#m4-login-disc)"/><circle r="49" fill="#151719"/>
-        <path d="M-190 -23L-14 -34V36L-190 31Q-207 30 -207 13V-5Q-207 -23 -190 -23" transform="translate(0 8)" opacity=".3" filter="url(#m4-login-shadow)"/>
-        <path d="M-198 -24L-16 -36A40 40 0 1 1 -16 36L-198 25Q-210 24 -210 12V-11Q-210 -23 -198 -24Z" fill="url(#m4-login-lever)" stroke="#17191a" stroke-width="1.5"/>
-        <path d="M-209 -7Q-209 -22 -197 -22L-17 -34" stroke="#d5d8d6" stroke-width="1.5" opacity=".66" fill="none"/>
-        <path d="M-201 20L-26 31" stroke="#797c7d" opacity=".56"/>
-        <path d="M-190 -11V11" stroke="#151719" stroke-width="2"/><path d="M-187 -11V11" stroke="#aeb3b4" opacity=".4"/>
-        <circle r="42" fill="url(#m4-login-disc)" stroke="#141516"/>
-        <circle r="39" fill="#111213"/>
-        <circle class="m4-ring" r="34" fill="url(#m4-login-sensor)" stroke="#ff883f" stroke-width="3.2"/>
-        <g stroke="#e4e3dc" stroke-width="2.1" stroke-linecap="round" fill="none">
-        <path d="M-17 -6C-12 -24 12 -24 17 -7M-20 3Q-19 9 -21 13M19 0Q20 7 23 10"/>
-        <path d="M-15 1C-15 -17 12 -19 14 -2Q15 10 19 14M-15 6Q-15 12 -17 15"/>
-        <path d="M-13 19Q-9 10 -9 0C-9 -12 9 -12 9 0Q10 13 15 18M-8 21L-6 16M-5 11Q-4 6 -4 1C-4 -5 4 -5 4 1Q4 14 10 21M0 5Q0 15 4 22M-2 17L-3 22"/>
-        </g></g>
-        </svg>
-        <div class="gate__nameplate">
-          <span class="gate__brand">联网电子锁</span>
-          <span class="gate__model">GEC-M4 · STM32F407</span>
-          <span class="ov__cap">设备示意</span>
-        </div>
-      </div>
-
-      <div class="gate__panel">
-        <div class="gate__card">
-          <div class="gate__mobile-brand">
-            <span class="gate__brand" style="color: var(--color-admin-ink)">联网电子锁</span>
-            <span class="gate__model" style="color: var(--color-admin-muted)">GEC-M4</span>
+    <!-- ═════════════ 登录页 ═════════════ -->
+    <section class="gate" id="gate" aria-label="管理员登录">
+      <div class="gate__shell">
+        <div class="gate__brandpane">
+          <div class="gate__brandtop">
+            <span class="brandmark brandmark--light" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="10.5" width="14" height="10.5" rx="3" />
+                <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
+                <circle cx="12" cy="15.6" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <div class="gate__brandtext">
+              <span class="gate__brandname">智能联网电子锁</span>
+              <span class="gate__brandsub">GEC-M4 · 管理台</span>
+            </div>
           </div>
-          <p class="eyebrow gate__eyebrow">门锁管理台</p>
-          <h1 class="gate__mark">联网电子锁<br />管理台</h1>
-          <form class="gate__row" id="login-form" novalidate>
-            <label class="field">
-              <span class="field__label">管理员口令</span>
-              <input
-                class="input input--mono"
-                id="login-pwd"
-                type="password"
-                autocomplete="current-password"
-                maxlength="128"
-                aria-describedby="login-msg"
-              />
-            </label>
-            <label class="gate__toggle">
-              <input type="checkbox" id="login-reveal" />
-              显示口令
-            </label>
-            <button class="btn btn--primary btn--lg" id="login-btn" type="submit" disabled>登录</button>
-          </form>
-          <p class="gate__msg" id="login-msg" role="alert"></p>
-          <details class="gate__details">
-            <summary>登录说明</summary>
-            <p>
-              请输入 15～64 个字符的管理员口令，直接送到门锁 MCU 校验，服务端不保存、不回显。认证成功后 300
-              秒内无操作需重新登录。门锁离线时无法登录。
-            </p>
-          </details>
+
+          <div class="gate__copy">
+            <span class="gate__eyebrow">SMART LOCK CONSOLE</span>
+            <h1 class="gate__title">让每一次通行<br />清晰、可控、可追溯</h1>
+            <p class="gate__lead">实时掌握门锁运行状态，管理人员与通行凭据，核对每一条开锁记录。</p>
+          </div>
+
+          <div class="gate__stage" aria-hidden="true">
+            <svg class="locksvg" viewBox="0 0 240 320" role="img" aria-label="智能门锁设备示意">
+              <defs>
+                <linearGradient id="login-lk-body" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#2a4f7a" />
+                  <stop offset="0.55" stop-color="#173254" />
+                  <stop offset="1" stop-color="#0c1c33" />
+                </linearGradient>
+                <linearGradient id="login-lk-face" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#112744" />
+                  <stop offset="1" stop-color="#091728" />
+                </linearGradient>
+                <filter id="login-lk-blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="10" /></filter>
+              </defs>
+              <ellipse cx="120" cy="294" rx="76" ry="12" fill="#020b16" opacity="0.55" filter="url(#login-lk-blur)" />
+              <rect x="58" y="14" width="124" height="276" rx="32" fill="url(#login-lk-body)" stroke="#3f6694" stroke-width="1.5" />
+              <rect x="64" y="20" width="112" height="264" rx="27" fill="none" stroke="rgba(255,255,255,.10)" />
+              <rect x="70" y="28" width="100" height="248" rx="22" fill="url(#login-lk-face)" stroke="rgba(255,255,255,.07)" />
+              <path d="M64 46c0-14 10-24 24-24" stroke="rgba(255,255,255,.30)" stroke-width="1.4" fill="none" stroke-linecap="round" />
+              <rect x="98" y="42" width="44" height="5" rx="2.5" fill="#4fd1c5" />
+              <circle cx="149" cy="44.5" r="2" fill="#4fd1c5" opacity="0.7" />
+              <g fill="#9fb6d0" opacity="0.5">
+                <circle cx="97" cy="78" r="4" /><circle cx="120" cy="78" r="4" /><circle cx="143" cy="78" r="4" />
+                <circle cx="97" cy="100" r="4" /><circle cx="120" cy="100" r="4" /><circle cx="143" cy="100" r="4" />
+                <circle cx="97" cy="122" r="4" /><circle cx="120" cy="122" r="4" /><circle cx="143" cy="122" r="4" />
+                <circle cx="97" cy="144" r="4" /><circle cx="120" cy="144" r="4" /><circle cx="143" cy="144" r="4" />
+              </g>
+              <path d="M88 168h64" stroke="rgba(255,255,255,.10)" stroke-linecap="round" />
+              <circle cx="120" cy="206" r="29" fill="#0a1729" stroke="rgba(255,255,255,.08)" />
+              <circle cx="120" cy="206" r="29" fill="none" stroke="#4fd1c5" stroke-width="2.4" />
+              <g fill="none" stroke="#cfe0f2" stroke-width="1.8" stroke-linecap="round" opacity="0.9">
+                <path d="M107 206c0-8 6-14 13-14s13 6 13 14" />
+                <path d="M111 211c0-6 4-11 9-11s9 5 9 11c0 3-.5 6-1.5 8" />
+                <path d="M115 216c0-4 2-7 5-7s5 3 5 7c0 4-1 8-3 11" />
+                <path d="M120 220v5" />
+                <path d="M103 214c1 6 3 10 6 13" />
+              </g>
+              <text x="120" y="264" text-anchor="middle" font-size="9" letter-spacing="2.4" fill="#7e98b8" font-family="Segoe UI, Arial, sans-serif">GEC-M4</text>
+            </svg>
+            <span class="gate__stage-cap">设备示意</span>
+          </div>
+
+          <ul class="gate__features">
+            <li><span class="gate__feature-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.4a9.9 9.9 0 0 1 14 0" /><path d="M8.4 15.9a5 5 0 0 1 7.2 0" /><path d="M12 19.5h.01" /></svg></span>实时设备状态</li>
+            <li><span class="gate__feature-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="10.5" width="18" height="10" rx="2.6" /><path d="M7.5 10.5V7a4.5 4.5 0 0 1 9 0v3.5" /></svg></span>多方式通行管理</li>
+            <li><span class="gate__feature-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.2 6v5.8c0 4.5 3.2 7.9 7.8 9.2 4.6-1.3 7.8-4.7 7.8-9.2V6L12 3Z" /><path d="m9 12 2.1 2.1L15.2 10" /></svg></span>安全会话认证</li>
+          </ul>
+        </div>
+
+        <div class="gate__panel">
+          <div class="gate__card">
+            <div class="gate__mobilebrand">
+              <span class="brandmark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="5" y="10.5" width="14" height="10.5" rx="3" />
+                  <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
+                  <circle cx="12" cy="15.6" r="1.5" fill="currentColor" stroke="none" />
+                </svg>
+              </span>
+              <div>
+                <span class="gate__brandname">智能联网电子锁</span>
+                <span class="gate__brandsub">GEC-M4 · 管理台</span>
+              </div>
+            </div>
+
+            <div class="gate__head">
+              <h2 class="gate__welcome">管理员登录</h2>
+              <p class="gate__sub">请输入管理员口令，进入智能门锁管理台</p>
+            </div>
+
+            <div class="conn-pill" id="login-status" data-tone="pending" role="status" aria-live="polite">
+              <span class="dot" id="login-status-dot" data-on="pending"></span>
+              <span id="login-status-text">正在连接网关…</span>
+            </div>
+
+            <form class="gate__form" id="login-form" novalidate>
+              <label class="field__label" for="login-pwd">管理员口令</label>
+              <div class="input-wrap">
+                <span class="input-wrap__lead" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.6" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+                </span>
+                <input class="input input--pwd" id="login-pwd" type="password" autocomplete="current-password" maxlength="128" placeholder="请输入 15～64 位管理员口令" aria-describedby="login-msg" />
+                <button class="input-wrap__trail" id="login-reveal" type="button" aria-label="显示口令" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 12s3.6-6.8 9.6-6.8S21.6 12 21.6 12s-3.6 6.8-9.6 6.8S2.4 12 2.4 12Z" /><circle cx="12" cy="12" r="2.8" /></svg>
+                </button>
+              </div>
+              <p class="form-msg" id="login-msg" role="alert"></p>
+              <button class="btn btn--primary btn--xl btn--block" id="login-btn" type="submit" disabled>
+                <span class="btn__label">登录管理台</span>
+              </button>
+            </form>
+
+            <details class="gate__details">
+              <summary>登录说明</summary>
+              <p>请输入 15～64 个字符的管理员口令，直接送到门锁 MCU 校验，服务端不保存、不回显。认证成功后 300 秒内无操作需重新登录；门锁离线或未就绪时无法登录。</p>
+            </details>
+            <p class="gate__foot">仅限受信任的本机与局域网环境使用</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 主界面 -->
+    <!-- ═════════════ 管理台外壳 ═════════════ -->
     <div class="shell" id="shell" hidden>
-      <header class="topbar">
-        <button class="topbar__menu" id="menu-btn" type="button" aria-label="打开目录" aria-expanded="false">
-          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-            <line x1="2" y1="5" x2="16" y2="5" stroke="currentColor" stroke-width="1.6" />
-            <line x1="2" y1="9" x2="16" y2="9" stroke="currentColor" stroke-width="1.6" />
-            <line x1="2" y1="13" x2="16" y2="13" stroke="currentColor" stroke-width="1.6" />
-          </svg>
-        </button>
-        <div class="topbar__brand">
-          <span class="topbar__mark">联网电子锁</span>
-          <span class="topbar__now" id="topbar-now">概览</span>
-        </div>
-        <div class="topbar__state"><span class="dot" id="topbar-dot" data-on="0"></span></div>
-      </header>
-      <div class="scrim" id="scrim"></div>
-
-      <aside class="toc" id="toc-side">
-        <div class="toc__brand">
-          <svg xmlns="http://www.w3.org/2000/svg" class="toc__glyph" viewBox="0 0 34 40" aria-hidden="true"><rect x="11" y="2" width="20" height="36" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M18 8H24" stroke="#ff8338" stroke-width="2.5" stroke-linecap="round"/><path d="M18 14H19M23 14H24M18 18H19M23 18H24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M2 27H21" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><circle cx="21" cy="27" r="4.6" fill="#ff8338" stroke="#191a19" stroke-width="1.5"/></svg>
-          <div class="toc__brandtext">
-            <span class="toc__mark">联网电子锁</span>
-            <span class="toc__sub" id="fw-label">GEC-M4 · firmware —</span>
+      <aside class="sidebar" id="toc-side">
+        <div class="sidebar__brand">
+          <span class="brandmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="10.5" width="14" height="10.5" rx="3" />
+              <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
+              <circle cx="12" cy="15.6" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <div class="sidebar__brandtext">
+            <span class="sidebar__name">联网电子锁</span>
+            <span class="sidebar__sub" id="fw-label">GEC-M4 · firmware —</span>
           </div>
         </div>
 
-        <nav class="toc__nav" id="toc" aria-label="章节"></nav>
+        <nav class="sidebar__nav" id="toc" aria-label="主导航"></nav>
 
-        <div class="toc__foot">
-          <div class="progress"><div class="progress__bar" id="chapter-progress"></div></div>
-          <div class="toc__meta">
-            <span class="mono" id="clock">--:--:--</span>
-            <span class="mono" id="session-left"></span>
+        <div class="sidebar__foot">
+          <div class="side-status" aria-label="连接与会话状态">
+            <div class="side-status__row side-status__row--main">
+              <span class="dot dot--pulse" id="toc-dot" data-on="0"></span>
+              <span id="toc-state">设备状态未知</span>
+            </div>
+            <div class="side-status__row">
+              <span class="dot" id="side-gw-dot" data-on="pending"></span>
+              <span id="conn-text">网关连接中</span>
+            </div>
+            <div class="side-status__row">
+              <span class="dot" id="auth-dot" data-on="0"></span>
+              <span id="auth-state">认证待确认</span>
+              <span class="side-status__session mono" id="session-left"></span>
+            </div>
           </div>
-          <div class="toc__lock">
-            <span class="dot dot--pulse" id="toc-dot" data-on="0"></span>
-            <span id="toc-state">设备状态未知</span>
-            <span class="mono toc__conn" id="conn-text">网关连接中</span>
-          </div>
-          <div class="toc__auth">
-            <span class="dot" id="auth-dot" data-on="0"></span>
-            <span id="auth-state">认证待确认</span>
-          </div>
-          <button class="btn" id="logout-btn" type="button">退出登录</button>
+          <button class="btn btn--ghost btn--block" id="logout-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.4 20.8H5.2A2.2 2.2 0 0 1 3 18.6V5.4a2.2 2.2 0 0 1 2.2-2.2h4.2" /><path d="m15.6 16.6 4.6-4.6-4.6-4.6" /><path d="M20.2 12H9.4" /></svg>
+            退出登录
+          </button>
         </div>
       </aside>
 
-      <main class="main" id="main">
-        <!-- 01 概览 -->
-        <section class="chapter" id="ch-overview" data-chapter="overview">
-          <div class="ov-head">
-            <h2 class="ov-head__title">概览</h2>
-            <div class="ov-head__status" aria-label="连接、设备与认证状态">
-              <span class="ov-stat"><span class="dot" id="ov-gateway-dot" data-on="pending"></span><span id="fact-gateway">网关连接中</span></span>
-              <span class="ov-stat"><span class="dot" id="ov-online-dot" data-on="0"></span><span id="fact-online">设备状态未知</span></span>
-              <span class="ov-stat"><span class="dot" id="ov-auth-dot" data-on="0"></span><span id="fact-auth">认证待确认</span></span>
-              <time class="mono" id="cover-time">--</time>
-            </div>
-          </div>
-
-          <div class="ov">
-            <div class="ov__main">
-              <p class="ov__site">入户门</p>
-              <h1 class="ov__word" id="cover-word" data-state="idle">待机</h1>
-              <p class="ov__sub" id="cover-sub">等待认证</p>
-              <div class="ov__actions">
-                <button class="btn btn--primary btn--lg" id="unlock-btn" type="button" disabled>远程开锁</button>
-                <button class="btn btn--text" id="stat-btn" type="button">刷新状态</button>
-              </div>
-              <div class="ov__last">
-                <span class="ov__last-k">最近一次</span>
-                <span class="ov__last-v" id="fact-last">暂无记录</span>
-              </div>
-            </div>
-            <div class="ov__aside">
-              <svg xmlns="http://www.w3.org/2000/svg" class="lockfig lockfig--sm m4-hardware" viewBox="0 0 404 500" role="img" aria-label="联网电子锁设备示意">
-              <defs>
-              <linearGradient id="m4-overview-case" x2="0.82" y2="1"><stop offset="0.000" stop-color="#969b9c"/><stop offset="0.250" stop-color="#444849"/><stop offset="0.500" stop-color="#1e2223"/><stop offset="0.750" stop-color="#0e1011"/><stop offset="1.000" stop-color="#080909"/></linearGradient>
-              <linearGradient id="m4-overview-rim" x2="0.65" y2="1"><stop offset="0.000" stop-color="#e7e9e7"/><stop offset="0.167" stop-color="#6b7073"/><stop offset="0.333" stop-color="#343637"/><stop offset="0.500" stop-color="#a7a9a5"/><stop offset="0.667" stop-color="#53575a"/><stop offset="0.833" stop-color="#141515"/><stop offset="1.000" stop-color="#717575"/></linearGradient>
-              <linearGradient id="m4-overview-edge" x2="1" y2="0"><stop offset="0.000" stop-color="#424547"/><stop offset="0.333" stop-color="#292c2e"/><stop offset="0.667" stop-color="#101113"/><stop offset="1.000" stop-color="#46494a"/></linearGradient>
-              <linearGradient id="m4-overview-glass" x2="0.65" y2="1"><stop offset="0.000" stop-color="#34383b"/><stop offset="0.250" stop-color="#1e2023"/><stop offset="0.500" stop-color="#101113"/><stop offset="0.750" stop-color="#0a0b0c"/><stop offset="1.000" stop-color="#161719"/></linearGradient>
-              <linearGradient id="m4-overview-lever" x2="0" y2="1"><stop offset="0.000" stop-color="#a4a6a4"/><stop offset="0.143" stop-color="#595e60"/><stop offset="0.286" stop-color="#43484b"/><stop offset="0.429" stop-color="#35393b"/><stop offset="0.571" stop-color="#272b2d"/><stop offset="0.714" stop-color="#191c1e"/><stop offset="0.857" stop-color="#101213"/><stop offset="1.000" stop-color="#050606"/></linearGradient>
-              <linearGradient id="m4-overview-bar" x2="0" y2="1"><stop offset="0.000" stop-color="#888987"/><stop offset="0.167" stop-color="#e7e5dc"/><stop offset="0.333" stop-color="#fffffb"/><stop offset="0.500" stop-color="#c1c1bc"/><stop offset="0.667" stop-color="#a2a4a2"/><stop offset="0.833" stop-color="#686a68"/><stop offset="1.000" stop-color="#484946"/></linearGradient>
-              <linearGradient id="m4-overview-disc" x2="0.9" y2="0.75"><stop offset="0.000" stop-color="#eeeae0"/><stop offset="0.167" stop-color="#717676"/><stop offset="0.333" stop-color="#262829"/><stop offset="0.500" stop-color="#85898b"/><stop offset="0.667" stop-color="#d3d4cb"/><stop offset="0.833" stop-color="#565c5d"/><stop offset="1.000" stop-color="#171819"/></linearGradient>
-              <linearGradient id="m4-overview-sensor" x2="0.8" y2="1"><stop offset="0.000" stop-color="#373a3d"/><stop offset="0.500" stop-color="#181a1c"/><stop offset="1.000" stop-color="#0b0d0f"/></linearGradient>
-              <filter id="m4-overview-shadow" x="-40%" y="-40%" width="190%" height="210%"><feGaussianBlur stdDeviation="8"/></filter>
-              </defs>
-              <g class="m4-jamb" fill="none" stroke="#878581">
-              <path d="M367 18V479" stroke-opacity=".52"/><path d="M373 18V479" stroke-opacity=".24"/>
-              <rect x="358" y="265" width="21" height="119" rx="6" fill="#dedcd6"/>
-              <rect x="358" y="302" width="13" height="45" rx="3" fill="#252729" stroke="#575855"/>
-              <circle cx="368.5" cy="280" r="3.6"/><path d="M366 282l5 -4"/><circle cx="368.5" cy="368" r="3.6"/><path d="M366 370l5 -4"/>
-              </g>
-              <g class="m4-bolt" ><path d="M295 309H361L367 314V335L361 340H295Z" fill="url(#m4-overview-bar)" stroke="#5c5b58"/><path d="M359 311V338" stroke="#fff" stroke-opacity=".6"/></g>
-              <rect x="148" y="29" width="188" height="451" rx="31" fill="#070807" opacity=".23" filter="url(#m4-overview-shadow)"/>
-              <rect x="141" y="17" width="194" height="458" rx="32" fill="url(#m4-overview-edge)" stroke="#686b6b"/>
-              <path d="M329 47V446" stroke="#a7a9aa" opacity=".36"/>
-              <rect x="138" y="14" width="188" height="460" rx="32" fill="url(#m4-overview-case)" stroke="url(#m4-overview-rim)" stroke-width="2.8"/>
-              <rect x="143" y="19" width="178" height="450" rx="28" fill="#111315" stroke="#060707" stroke-width="2"/>
-              <rect x="145" y="21" width="174" height="446" rx="26" fill="url(#m4-overview-glass)" stroke="#fff" stroke-opacity=".2"/>
-              <path d="M146 234V48Q146 22 173 22H292Q314 22 318 44Z" fill="#fff" opacity=".028"/>
-              <rect x="208" y="42" width="48" height="6" rx="3" fill="#060709"/>
-              <rect class="m4-light" x="211" y="43.5" width="42" height="3" rx="1.5" fill="#ff883f"/>
-              <g class="m4-detail" text-anchor="middle" font-family="Arial,sans-serif" font-weight="500">
-              <g transform="translate(175 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">1</text></g>
-              <g transform="translate(213 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">2</text></g>
-              <g transform="translate(251 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">3</text></g>
-              <g transform="translate(289 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">A</text></g>
-              <g transform="translate(175 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">4</text></g>
-              <g transform="translate(213 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">5</text></g>
-              <g transform="translate(251 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">6</text></g>
-              <g transform="translate(289 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">B</text></g>
-              <g transform="translate(175 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">7</text></g>
-              <g transform="translate(213 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">8</text></g>
-              <g transform="translate(251 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">9</text></g>
-              <g transform="translate(289 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">C</text></g>
-              <g transform="translate(175 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="9" fill="#f4f3ee" font-size="22">*</text></g>
-              <g transform="translate(213 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">0</text></g>
-              <g transform="translate(251 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">#</text></g>
-              <g transform="translate(289 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">D</text></g>
-              <path d="M165 239H299" stroke="#777b7c" opacity=".42"/>
-              <g transform="translate(230 264) rotate(-9)" fill="none" stroke="#bbbdbb" stroke-width="2.2" stroke-linecap="round">
-              <path d="M-10 -3Q-8 0 -10 3 M-5 -6Q-1 0 -5 6 M0 -9Q6 0 0 9 M6 -12Q14 0 6 12"/></g>
-              <text x="233" y="438" letter-spacing="3" font-weight="600" font-size="12" fill="#989a9c">GEC-M4</text>
-              </g>
-              <g fill="none" stroke="#a5a8a9" opacity=".38"><path d="M161 54V43Q161 35 169 35H180M284 454H295Q303 454 303 446V435"/></g>
-              <g transform="translate(232 349)">
-              <circle r="57" cy="8" opacity=".6" filter="url(#m4-overview-shadow)"/>
-              <circle r="56" fill="#08090a" stroke="#383a3c" stroke-width="2"/>
-              <circle r="52" fill="url(#m4-overview-disc)"/><circle r="49" fill="#151719"/>
-              <path d="M-190 -23L-14 -34V36L-190 31Q-207 30 -207 13V-5Q-207 -23 -190 -23" transform="translate(0 8)" opacity=".3" filter="url(#m4-overview-shadow)"/>
-              <path d="M-198 -24L-16 -36A40 40 0 1 1 -16 36L-198 25Q-210 24 -210 12V-11Q-210 -23 -198 -24Z" fill="url(#m4-overview-lever)" stroke="#17191a" stroke-width="1.5"/>
-              <path d="M-209 -7Q-209 -22 -197 -22L-17 -34" stroke="#d5d8d6" stroke-width="1.5" opacity=".66" fill="none"/>
-              <path d="M-201 20L-26 31" stroke="#797c7d" opacity=".56"/>
-              <path d="M-190 -11V11" stroke="#151719" stroke-width="2"/><path d="M-187 -11V11" stroke="#aeb3b4" opacity=".4"/>
-              <circle r="42" fill="url(#m4-overview-disc)" stroke="#141516"/>
-              <circle r="39" fill="#111213"/>
-              <circle class="m4-ring" r="34" fill="url(#m4-overview-sensor)" stroke="#ff883f" stroke-width="3.2"/>
-              <g stroke="#e4e3dc" stroke-width="2.1" stroke-linecap="round" fill="none">
-              <path d="M-17 -6C-12 -24 12 -24 17 -7M-20 3Q-19 9 -21 13M19 0Q20 7 23 10"/>
-              <path d="M-15 1C-15 -17 12 -19 14 -2Q15 10 19 14M-15 6Q-15 12 -17 15"/>
-              <path d="M-13 19Q-9 10 -9 0C-9 -12 9 -12 9 0Q10 13 15 18M-8 21L-6 16M-5 11Q-4 6 -4 1C-4 -5 4 -5 4 1Q4 14 10 21M0 5Q0 15 4 22M-2 17L-3 22"/>
-              </g></g>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar__left">
+            <span class="brandmark brandmark--sm topbar__mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="10.5" width="14" height="10.5" rx="3" />
+                <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
               </svg>
-              <span class="ov__cap">设备示意</span>
+            </span>
+            <div class="topbar__titles">
+              <span class="topbar__title" id="topbar-now">设备总览</span>
+              <span class="topbar__date" id="topbar-date">—</span>
             </div>
           </div>
-
-          <div class="ov__facts">
-            <div class="fact">
-              <span class="fact__k">已登记卡</span>
-              <span class="fact__v" id="fact-cards">—</span>
-            </div>
-            <div class="fact">
-              <span class="fact__k">已录指纹</span>
-              <span class="fact__v" id="fact-fps">—</span>
-            </div>
-            <div class="fact">
-              <span class="fact__k">今日打卡</span>
-              <span class="fact__v" id="fact-today">—</span>
-            </div>
-            <button class="fact-link" data-goto="records" type="button">查看记录 <span aria-hidden="true">→</span></button>
+          <div class="topbar__right">
+            <span class="topbar__chip topbar__chip--device">
+              <span class="dot" id="topbar-dot" data-on="0"></span>
+              <span id="topbar-device-text">设备状态未知</span>
+            </span>
+            <span class="topbar__chip topbar__chip--gw">
+              <span class="dot" id="topbar-gw-dot" data-on="pending"></span>
+              <span id="topbar-gw-text">网关连接中</span>
+            </span>
+            <span class="topbar__clock mono" id="clock">--:--:--</span>
           </div>
+        </header>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">今日考勤</span>
-              <h3>今日打卡</h3>
-            </div>
-            <div class="rows" id="today-attendance"></div>
-          </div>
-        </section>
-
-        <!-- 02 开锁 -->
-        <section class="chapter" id="ch-unlock" data-chapter="unlock">
-          <header class="chapter__head">
-            <span class="chapter__no">02</span>
-            <h2 class="chapter__title">开锁</h2>
-            <p class="chapter__lead">
-              一次完整的开锁流程：认证 → 开锁 → 5 秒后自动回锁。密码 / 刷卡 / 指纹 / 远程 / 临时密码都会在这里实时反映。
-            </p>
-          </header>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">操作</span>
-              <h3>远程操作</h3>
-            </div>
-            <div class="form-actions">
-              <button class="btn btn--primary" id="unlock-btn-2" type="button" disabled>远程开锁</button>
-              <button class="btn btn--text" id="stat-btn-2" type="button">刷新状态</button>
-            </div>
-          </div>
-
-          <div class="section">
-            <details>
-              <summary class="eyebrow" style="cursor: pointer">状态说明（9 态对照）</summary>
-              <div class="rows" id="state-list"></div>
-            </details>
-          </div>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">最近</span>
-              <h3>最近 5 次</h3>
-            </div>
-            <div class="timeline" id="recent-timeline"></div>
-          </div>
-        </section>
-
-        <!-- 03 密码 -->
-        <section class="chapter" id="ch-password" data-chapter="password">
-          <header class="chapter__head">
-            <span class="chapter__no">03</span>
-            <h2 class="chapter__title">密码</h2>
-            <p class="chapter__lead">
-              用户密码用于本地按键输入开锁，管理员口令用于本页登录与远程管理。两者在 MCU 侧分开存储，改完立即生效。
-            </p>
-          </header>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">用户密码</span>
-              <h3>修改用户密码</h3>
-            </div>
-            <form class="form-row" id="form-setpw">
-              <label class="field">
-                <span class="field__label">新用户密码（6 位数字）</span>
-                <input class="input input--mono" id="inp-setpw" inputmode="numeric" maxlength="6" autocomplete="off" />
-              </label>
-              <label class="field">
-                <span class="field__label">关联用户（可选）</span>
-                <select class="input input--sm" id="inp-setpw-user"></select>
-              </label>
-              <div class="form-actions">
-                <button class="btn btn--primary" type="submit">提交</button>
+        <main class="main" id="main">
+          <!-- 01 设备总览 -->
+          <section class="chapter" id="ch-overview" data-chapter="overview">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">设备总览</h2>
+                <p class="page-head__sub">实时掌握门锁运行状态、通行数据与安全告警</p>
               </div>
-            </form>
-            <p class="empty" id="pw-bind-note" style="padding: 0"></p>
-          </div>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">管理员</span>
-              <h3>修改管理员口令</h3>
-            </div>
-            <form class="form-row" id="form-setapw">
-              <label class="field">
-                <span class="field__label">新管理员口令（15～64 个字符）</span>
-                <input class="input input--mono" id="inp-setapw" type="password" maxlength="128" autocomplete="new-password" />
-              </label>
-              <div class="form-actions">
-                <button class="btn btn--primary" type="submit">提交</button>
+              <div class="page-head__actions">
+                <span class="date-chip mono" id="cover-time">--</span>
+                <button class="btn btn--ghost" id="stat-btn" type="button">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 12a8.6 8.6 0 1 1-2.5-6.1" /><path d="M20.6 3.4v5.4h-5.4" /></svg>
+                  刷新状态
+                </button>
               </div>
-            </form>
-            <p class="empty" style="padding: 0">修改后所有管理会话立即失效，请用新口令登录。</p>
-          </div>
+            </header>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">防窥</span>
-              <h3>防窥密码</h3>
-            </div>
-            <p class="empty" style="padding: 0">
-              开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁。仅对用户密码生效，临时密码仍要求精确 6 位，管理员口令单独校验。
-            </p>
+            <div class="hero-grid">
+              <article class="card hero" id="hero" data-state="idle">
+                <div class="hero__info">
+                  <div class="hero__tags">
+                    <span class="status-pill" id="device-state-pill" data-tone="idle">
+                      <span class="dot" id="device-state-dot" data-on="pending"></span>
+                      <span id="device-state-label">待机</span>
+                    </span>
+                    <span class="hero__loc">
+                      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.8 12 3.2l9 7.6" /><path d="M5.2 9.4V20a1 1 0 0 0 1 1h11.6a1 1 0 0 0 1-1V9.4" /></svg>
+                      入户门 · GEC-M4
+                    </span>
+                  </div>
+                  <h3 class="hero__word" id="cover-word" data-state="idle">待机</h3>
+                  <p class="hero__sub" id="cover-sub">等待认证</p>
+                  <div class="hero__meta">
+                    <span class="hero__meta-k">最近一次开锁</span>
+                    <span class="hero__meta-v" id="fact-last">待获取</span>
+                  </div>
+                  <div class="hero__actions">
+                    <button class="btn btn--primary btn--xl" id="unlock-btn" type="button" disabled>
+                      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.6" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /><path d="M12 15v2.4" /></svg>
+                      <span class="btn__label">远程开锁</span>
+                    </button>
+                  </div>
+                  <p class="hero__hint" id="unlock-hint">仅当设备在线、就绪且门锁处于待机状态时可远程开锁。</p>
+                </div>
 
-            <div class="switch-row">
-              <div class="switch-row__state">
-                <span class="dot" id="peek-dot" data-on="0"></span>
-                <span class="switch-row__label" id="peek-state">读取中…</span>
-                <span class="switch-row__hint mono" id="peek-hint">MODE PEEK</span>
-              </div>
-              <div class="switch" role="group" aria-labelledby="peek-state">
-                <button class="switch__opt" id="peek-on" type="button" data-value="1">启用</button>
-                <button class="switch__opt" id="peek-off" type="button" data-value="0">停用</button>
-              </div>
-            </div>
-            <p class="empty" style="padding: 0" id="peek-note"></p>
-          </div>
-        </section>
+                <div class="hero__visual" aria-hidden="true">
+                  <div class="hero__stage">
+                    <svg class="locksvg locksvg--hero" viewBox="0 0 240 320">
+                      <defs>
+                        <linearGradient id="hero-lk-body" x1="0" y1="0" x2="1" y2="1">
+                          <stop offset="0" stop-color="#2a4f7a" />
+                          <stop offset="0.55" stop-color="#173254" />
+                          <stop offset="1" stop-color="#0c1c33" />
+                        </linearGradient>
+                        <linearGradient id="hero-lk-face" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0" stop-color="#112744" />
+                          <stop offset="1" stop-color="#091728" />
+                        </linearGradient>
+                        <filter id="hero-lk-blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="10" /></filter>
+                      </defs>
+                      <ellipse cx="120" cy="294" rx="76" ry="12" fill="#020b16" opacity="0.55" filter="url(#hero-lk-blur)" />
+                      <rect x="58" y="14" width="124" height="276" rx="32" fill="url(#hero-lk-body)" stroke="#3f6694" stroke-width="1.5" />
+                      <rect x="64" y="20" width="112" height="264" rx="27" fill="none" stroke="rgba(255,255,255,.10)" />
+                      <rect x="70" y="28" width="100" height="248" rx="22" fill="url(#hero-lk-face)" stroke="rgba(255,255,255,.07)" />
+                      <path d="M64 46c0-14 10-24 24-24" stroke="rgba(255,255,255,.30)" stroke-width="1.4" fill="none" stroke-linecap="round" />
+                      <rect x="98" y="42" width="44" height="5" rx="2.5" fill="var(--lock-accent, #4fd1c5)" />
+                      <circle cx="149" cy="44.5" r="2" fill="var(--lock-accent, #4fd1c5)" opacity="0.7" />
+                      <g fill="#9fb6d0" opacity="0.5">
+                        <circle cx="97" cy="78" r="4" /><circle cx="120" cy="78" r="4" /><circle cx="143" cy="78" r="4" />
+                        <circle cx="97" cy="100" r="4" /><circle cx="120" cy="100" r="4" /><circle cx="143" cy="100" r="4" />
+                        <circle cx="97" cy="122" r="4" /><circle cx="120" cy="122" r="4" /><circle cx="143" cy="122" r="4" />
+                        <circle cx="97" cy="144" r="4" /><circle cx="120" cy="144" r="4" /><circle cx="143" cy="144" r="4" />
+                      </g>
+                      <path d="M88 168h64" stroke="rgba(255,255,255,.10)" stroke-linecap="round" />
+                      <circle cx="120" cy="206" r="29" fill="#0a1729" stroke="rgba(255,255,255,.08)" />
+                      <circle class="locksvg__ring" cx="120" cy="206" r="29" fill="none" stroke="var(--lock-accent, #4fd1c5)" stroke-width="2.4" />
+                      <g fill="none" stroke="#cfe0f2" stroke-width="1.8" stroke-linecap="round" opacity="0.9">
+                        <path d="M107 206c0-8 6-14 13-14s13 6 13 14" />
+                        <path d="M111 211c0-6 4-11 9-11s9 5 9 11c0 3-.5 6-1.5 8" />
+                        <path d="M115 216c0-4 2-7 5-7s5 3 5 7c0 4-1 8-3 11" />
+                        <path d="M120 220v5" />
+                        <path d="M103 214c1 6 3 10 6 13" />
+                      </g>
+                      <text x="120" y="264" text-anchor="middle" font-size="9" letter-spacing="2.4" fill="#7e98b8" font-family="Segoe UI, Arial, sans-serif">GEC-M4</text>
+                    </svg>
+                  </div>
+                  <span class="hero__cap">设备示意</span>
+                </div>
+              </article>
 
-        <!-- 04 卡片 -->
-        <section class="chapter" id="ch-cards" data-chapter="cards">
-          <header class="chapter__head">
-            <span class="chapter__no">04</span>
-            <h2 class="chapter__title">卡片</h2>
-            <p class="chapter__lead">
-              最多登记 256 张 RFID 卡。录卡时门锁进入 30 秒等待窗口，刷卡后由门锁主动上报真实 UID；可录入时绑定用户，也可在列表里改绑。
-            </p>
-          </header>
+              <div class="hero-side">
+                <article class="card status-card">
+                  <div class="card__head card__head--tight">
+                    <h3 class="card__title">连接与运行状态</h3>
+                  </div>
+                  <ul class="status-list">
+                    <li class="status-item">
+                      <span class="status-item__icon tone-brand">
+                        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.4a9.9 9.9 0 0 1 14 0" /><path d="M8.4 15.9a5 5 0 0 1 7.2 0" /><path d="M12 19.5h.01" /><path d="M1.8 8.9a14.4 14.4 0 0 1 20.4 0" /></svg>
+                      </span>
+                      <div class="status-item__body">
+                        <span class="status-item__k">网络连接</span>
+                        <span class="status-item__v"><span class="dot" id="ov-gateway-dot" data-on="pending"></span><span id="fact-gateway">网关连接中</span></span>
+                      </div>
+                    </li>
+                    <li class="status-item">
+                      <span class="status-item__icon tone-teal">
+                        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.2" y="4.2" width="17.6" height="6.8" rx="2" /><rect x="3.2" y="13" width="17.6" height="6.8" rx="2" /><path d="M7 7.6h.01M7 16.4h.01" /></svg>
+                      </span>
+                      <div class="status-item__body">
+                        <span class="status-item__k">设备在线</span>
+                        <span class="status-item__v"><span class="dot" id="ov-online-dot" data-on="0"></span><span id="fact-online">设备状态未知</span></span>
+                      </div>
+                    </li>
+                    <li class="status-item">
+                      <span class="status-item__icon tone-violet">
+                        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.2 6v5.8c0 4.5 3.2 7.9 7.8 9.2 4.6-1.3 7.8-4.7 7.8-9.2V6L12 3Z" /><path d="m9 12 2.1 2.1L15.2 10" /></svg>
+                      </span>
+                      <div class="status-item__body">
+                        <span class="status-item__k">会话认证</span>
+                        <span class="status-item__v"><span class="dot" id="ov-auth-dot" data-on="0"></span><span id="fact-auth">认证待确认</span></span>
+                      </div>
+                    </li>
+                    <li class="status-item">
+                      <span class="status-item__icon tone-slate">
+                        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.8" /><path d="M12 7v5.2l3.2 1.9" /></svg>
+                      </span>
+                      <div class="status-item__body">
+                        <span class="status-item__k">固件版本</span>
+                        <span class="status-item__v status-item__v--mono" id="ov-fw">待获取</span>
+                      </div>
+                    </li>
+                  </ul>
+                </article>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">录入</span>
-              <h3>录入新卡</h3>
-            </div>
-            <div class="form-row">
-              <label class="field">
-                <span class="field__label">关联用户（可选）</span>
-                <select class="input input--sm" id="inp-card-user"></select>
-              </label>
-              <div class="form-actions">
-                <button class="btn btn--primary" id="card-add" type="button">录入新卡</button>
+                <article class="card alert-summary" id="overview-alerts" aria-live="polite"></article>
               </div>
             </div>
-          </div>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">已登记</span>
-              <h3>已登记卡片 <span class="mono" id="cards-count">—</span></h3>
+            <div class="stats-grid">
+              <article class="card stat">
+                <span class="stat__icon tone-brand">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.6" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /><path d="M12 15v2.4" /></svg>
+                </span>
+                <div class="stat__body">
+                  <span class="stat__k">今日开锁次数</span>
+                  <span class="stat__v" id="fact-today">—</span>
+                  <span class="stat__hint" id="stat-today-hint">待获取</span>
+                </div>
+              </article>
+              <article class="card stat">
+                <span class="stat__icon tone-teal">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="5" width="18.8" height="14" rx="2.6" /><path d="M2.6 9.6h18.8" /><path d="M6.4 15h3.8" /></svg>
+                </span>
+                <div class="stat__body">
+                  <span class="stat__k">已登记卡片</span>
+                  <span class="stat__v" id="fact-cards">—</span>
+                  <span class="stat__hint" id="stat-cards-hint">待获取</span>
+                </div>
+              </article>
+              <article class="card stat">
+                <span class="stat__icon tone-violet">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1-.1 2.5-.3 4" /><path d="M14 13.1c0 2.4 0 6.4-1 8.9" /><path d="M17.3 21c.1-.6.4-2.3.5-3" /><path d="M2 12a10 10 0 0 1 18-6" /><path d="M21.8 16c.2-2 .1-5.4 0-6" /><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .3-2" /><path d="M8.7 22c.2-.7.4-1.3.6-2" /><path d="M9 6.8a6 6 0 0 1 9 5.2v2" /></svg>
+                </span>
+                <div class="stat__body">
+                  <span class="stat__k">已录指纹</span>
+                  <span class="stat__v" id="fact-fps">—</span>
+                  <span class="stat__hint" id="stat-fps-hint">待获取</span>
+                </div>
+              </article>
+              <article class="card stat">
+                <span class="stat__icon tone-amber">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20.6v-1.8a3.8 3.8 0 0 0-3.8-3.8H6.4A3.8 3.8 0 0 0 2.6 18.8v1.8" /><circle cx="9.3" cy="7.4" r="3.8" /><path d="M21.4 20.6v-1.8a3.8 3.8 0 0 0-2.8-3.6" /><path d="M15.6 3.8a3.8 3.8 0 0 1 0 7.2" /></svg>
+                </span>
+                <div class="stat__body">
+                  <span class="stat__k">人员数量</span>
+                  <span class="stat__v" id="fact-users">—</span>
+                  <span class="stat__hint" id="stat-users-hint">待获取</span>
+                </div>
+              </article>
             </div>
-            <div class="rows" id="cards-list"></div>
-          </div>
 
-          <div class="section section--danger">
-            <span class="eyebrow" style="color: var(--color-admin-alert)">危险操作</span>
-            <div class="form-actions">
-              <button class="btn btn--danger" id="card-clear" type="button">清空全部卡片</button>
+            <div class="two-col">
+              <article class="card">
+                <div class="card__head">
+                  <div>
+                    <h3 class="card__title">最近开锁记录</h3>
+                    <p class="card__sub">来自门锁事件与网关记录，实时追加</p>
+                  </div>
+                  <button class="link-btn" data-goto="records" type="button">
+                    查看全部
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5.8 6.2 6.2L9 18.2" /></svg>
+                  </button>
+                </div>
+                <div class="record-list record-list--compact" id="recent-timeline"></div>
+              </article>
+
+              <article class="card">
+                <div class="card__head">
+                  <div>
+                    <h3 class="card__title">今日考勤</h3>
+                    <p class="card__sub" id="today-att-date">—</p>
+                  </div>
+                  <button class="link-btn" data-goto="attendance" type="button">
+                    考勤管理
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5.8 6.2 6.2L9 18.2" /></svg>
+                  </button>
+                </div>
+                <div class="list-rows" id="today-attendance"></div>
+              </article>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <!-- 05 指纹 -->
-        <section class="chapter" id="ch-finger" data-chapter="finger">
-          <header class="chapter__head">
-            <span class="chapter__no">05</span>
-            <h2 class="chapter__title">指纹</h2>
-            <p class="chapter__lead">
-              录入需要按压两次，成功后台回实际保存的 pageID。指纹模块离线时所有指纹指令返回 FP_FAIL，此时操作会明确报错。
-            </p>
-          </header>
+          <!-- 02 开锁记录 -->
+          <section class="chapter" id="ch-records" data-chapter="records">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">开锁记录</h2>
+                <p class="page-head__sub">按设备与事件号去重，实时追加并保留历史；断线期间的记录由门锁缓存后补传。</p>
+              </div>
+              <div class="page-head__actions">
+                <span class="count-badge" id="records-count">—</span>
+              </div>
+            </header>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">录入</span>
-              <h3>录入新指纹</h3>
-            </div>
-            <div class="form-actions">
-              <button class="btn btn--primary" id="fp-add" type="button">录入新指纹</button>
-            </div>
-          </div>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">已登记</span>
-              <h3>已登记指纹 <span class="mono" id="fps-count">—</span></h3>
-            </div>
-            <div class="rows" id="fps-list"></div>
-            <p class="empty">指纹列表由门锁逐条回报 pageID 与绑定用户；可在每行选择用户后绑定。</p>
-          </div>
-
-          <div class="section section--danger">
-            <span class="eyebrow" style="color: var(--color-admin-alert)">危险操作</span>
-            <div class="form-actions">
-              <button class="btn btn--danger" id="fp-clear" type="button">清空全部指纹</button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 06 记录 -->
-        <section class="chapter" id="ch-records" data-chapter="records">
-          <header class="chapter__head">
-            <span class="chapter__no">06</span>
-            <h2 class="chapter__title">开锁记录</h2>
-            <p class="chapter__lead">
-              服务端按事件时间戳落盘，环形保留最近 2000 条。断线期间产生的记录由门锁缓存，重连后补传并按设备和事件编号去重。
-            </p>
-          </header>
-
-          <div class="section">
-            <form class="form-row" id="form-records">
+            <form class="card filter-card" id="form-records">
               <label class="field">
-                <span class="field__label">方式</span>
-                <select class="input input--sm" id="f-method">
-                  <option value="">全部</option>
+                <span class="field__label">通行方式</span>
+                <select class="input" id="f-method">
+                  <option value="">全部方式</option>
                   <option value="P">密码</option>
                   <option value="R">刷卡</option>
                   <option value="F">指纹</option>
@@ -518,176 +450,550 @@
                 </select>
               </label>
               <label class="field">
-                <span class="field__label">结果</span>
-                <select class="input input--sm" id="f-result">
-                  <option value="">全部</option>
-                  <option value="ok">成功</option>
-                  <option value="deny">失败</option>
+                <span class="field__label">通行结果</span>
+                <select class="input" id="f-result">
+                  <option value="">全部结果</option>
+                  <option value="ok">通行成功</option>
+                  <option value="deny">验证拒绝</option>
                 </select>
               </label>
               <label class="field">
-                <span class="field__label">用户 ID</span>
-                <input class="input input--sm" id="f-user" inputmode="numeric" placeholder="全部" />
+                <span class="field__label">用户编号</span>
+                <input class="input" id="f-user" inputmode="numeric" placeholder="全部" autocomplete="off" />
               </label>
-              <div class="form-actions">
-                <button class="btn" type="submit">筛选</button>
+              <div class="filter-card__actions">
+                <button class="btn btn--primary" type="submit">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20.2 20.2-3.6-3.6" /></svg>
+                  筛选
+                </button>
                 <button class="btn btn--ghost" id="f-reset" type="button">清除筛选</button>
               </div>
             </form>
-          </div>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">时间线</span>
-              <h3>记录 <span class="mono" id="records-count">—</span></h3>
+            <div class="card card--flush">
+              <div class="record-list" id="records-timeline"></div>
             </div>
-            <div class="timeline" id="records-timeline"></div>
-          </div>
-        </section>
+          </section>
 
-        <!-- 07 日志 -->
-        <section class="chapter" id="ch-log" data-chapter="log">
-          <header class="chapter__head">
-            <span class="chapter__no">07</span>
-            <h2 class="chapter__title">通信日志</h2>
-            <p class="chapter__lead">
-              服务端与门锁之间的帧、命令应答与连接状态。调试协议时先看这里：格式无效的记录会被丢弃。
-            </p>
-          </header>
-
-          <div class="section">
-            <div class="form-actions">
-              <label class="field" style="flex: 1">
-                <span class="field__label">等级过滤</span>
-                <select class="input input--sm" id="log-level">
-                  <option value="debug">全部（含帧）</option>
-                  <option value="info" selected>信息及以上</option>
-                  <option value="warn">仅警告与错误</option>
-                </select>
-              </label>
-              <button class="btn btn--ghost" id="log-clear" type="button">清空视图</button>
-            </div>
-          </div>
-
-          <div class="section">
-            <div class="log-view" id="log-view" aria-live="off"></div>
-          </div>
-        </section>
-
-        <!-- 08 用户与考勤 -->
-        <section class="chapter" id="ch-users" data-chapter="users">
-          <header class="chapter__head">
-            <span class="chapter__no">08</span>
-            <h2 class="chapter__title">用户与考勤</h2>
-            <p class="chapter__lead">
-              只需填写姓名，系统自动分配唯一编号，重名以编号区分。时间可信且已关联用户的开锁才计入考勤；考勤按自然日切分，当天首次上班、最后一次下班。
-            </p>
-          </header>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">人员</span>
-              <h3>用户表</h3>
-            </div>
-            <form class="form-row" id="form-user">
-              <div class="field" style="flex: 1 1 12rem">
-                <label class="field__label" for="inp-user-name">姓名（1～24 个字符）</label>
-                <input class="input input--sm" id="inp-user-name" required maxlength="48" />
+          <!-- 03 告警中心 -->
+          <section class="chapter" id="ch-alerts" data-chapter="alerts">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">告警中心</h2>
+                <p class="page-head__sub">实时连接异常、门锁锁定状态与验证失败事件的统一视图。</p>
               </div>
-              <div class="form-actions form-actions--inline">
-                <button class="btn btn--primary" type="submit">添加用户</button>
-              </div>
-            </form>
-            <p class="empty" style="padding: 0">删除人员只解除绑定，其卡片、指纹、用户密码本身仍可使用。</p>
-            <div class="rows" id="users-list"></div>
-          </div>
+            </header>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">出勤</span>
-              <h3>出勤表</h3>
+            <div class="stats-grid stats-grid--3" id="alerts-summary"></div>
+
+            <article class="card">
+              <div class="card__head card__head--tight">
+                <div>
+                  <h3 class="card__title">当前实时告警</h3>
+                  <p class="card__sub">由网关连接、设备就绪与门锁状态实时判定</p>
+                </div>
+              </div>
+              <div class="live-alerts" id="alerts-live"></div>
+            </article>
+
+            <article class="card">
+              <div class="card__head">
+                <div>
+                  <h3 class="card__title">验证失败记录</h3>
+                  <p class="card__sub">来自已加载的开锁记录（拒绝事件不携带输入值）</p>
+                </div>
+                <span class="count-badge" id="alerts-deny-count">—</span>
+              </div>
+              <div class="record-list" id="alerts-deny-list"></div>
+              <p class="footnote">说明：久开提醒与本地锁定声光由门锁本机执行，当前未进入 v6 事件窗口；本页仅展示已上报到网关的状态与记录。</p>
+            </article>
+          </section>
+
+          <!-- 04 人员管理 -->
+          <section class="chapter" id="ch-users" data-chapter="users">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">人员管理</h2>
+                <p class="page-head__sub">维护人员档案与通行凭据绑定；重名人员以编号区分，删除人员仅解除绑定。</p>
+              </div>
+              <div class="page-head__actions">
+                <span class="count-badge" id="users-count">—</span>
+              </div>
+            </header>
+
+            <div class="card add-card">
+              <form class="inline-form" id="form-user">
+                <label class="field field--grow">
+                  <span class="field__label">姓名（1～24 个字符，可用文字、数字、空格、下划线、点和连字符）</span>
+                  <input class="input" id="inp-user-name" required maxlength="48" placeholder="输入人员姓名" autocomplete="off" />
+                </label>
+                <button class="btn btn--primary" type="submit">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                  添加人员
+                </button>
+              </form>
+              <p class="field__hint">添加后由服务端分配唯一编号并同步到门锁；删除人员只解除绑定，其卡片、指纹、用户密码本体仍可使用。</p>
             </div>
-            <div class="form-row">
+
+            <div class="card">
+              <div class="card__head">
+                <div>
+                  <h3 class="card__title">人员列表</h3>
+                  <p class="card__sub">点击“详情”查看凭据绑定与最近通行记录</p>
+                </div>
+                <label class="search-box">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20.2 20.2-3.6-3.6" /></svg>
+                  <input id="user-search" type="search" placeholder="搜索姓名 / 编号 / 备注" autocomplete="off" aria-label="搜索人员" />
+                </label>
+              </div>
+              <div class="people-grid" id="users-list"></div>
+            </div>
+
+            <div class="card card--subtle">
+              <div class="inline-form inline-form--between">
+                <div>
+                  <h3 class="card__title card__title--sm">设备侧核对</h3>
+                  <p class="card__sub">向门锁读取其当前登记的 User LIST 数量，用于和网关人员表核对</p>
+                </div>
+                <div class="inline-form__right">
+                  <button class="btn btn--ghost" id="user-list-btn" type="button">读取门锁用户数</button>
+                  <span class="mono result-pill" id="user-list-out">—</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 05 RFID 卡片 -->
+          <section class="chapter" id="ch-cards" data-chapter="cards">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">RFID 卡片管理</h2>
+                <p class="page-head__sub">最多登记 256 张卡；录卡后门锁进入 30 秒等待窗口，刷卡后主动上报真实 UID。</p>
+              </div>
+              <div class="page-head__actions">
+                <span class="count-badge" id="cards-count">—</span>
+              </div>
+            </header>
+
+            <article class="card enroll-card">
+              <div class="enroll-card__head">
+                <span class="enroll-card__icon tone-brand">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="5" width="18.8" height="14" rx="2.6" /><path d="M2.6 9.6h18.8" /><path d="M6.4 15h3.8" /></svg>
+                </span>
+                <div class="enroll-card__text">
+                  <h3 class="card__title">录入新卡</h3>
+                  <p class="card__sub">可先选择归属人员；点击开始录入后，请把卡片贴近门锁读卡区。</p>
+                </div>
+              </div>
+              <div class="inline-form">
+                <label class="field field--grow">
+                  <span class="field__label">关联人员（可选）</span>
+                  <select class="input" id="inp-card-user"></select>
+                </label>
+                <button class="btn btn--primary" id="card-add" type="button">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                  开始录入
+                </button>
+              </div>
+
+              <div class="enroll-wait" id="card-enroll" hidden role="status" aria-live="polite">
+                <span class="enroll-wait__pulse" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="5" width="18.8" height="14" rx="2.6" /><path d="M2.6 9.6h18.8" /><path d="M6.4 15h3.8" /></svg>
+                </span>
+                <div class="enroll-wait__body">
+                  <span class="enroll-wait__title">等待门锁读取卡片…</span>
+                  <span class="enroll-wait__sub">门锁已受理录卡，请将卡片贴近读卡区；完成状态以门锁回报为准（<span class="mono" id="card-enroll-count">30</span> 秒内有效）。</span>
+                </div>
+              </div>
+
+              <details class="guide">
+                <summary>
+                  录入指引
+                  <svg class="ico ico--chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9.4 6 6 6-6" /></svg>
+                </summary>
+                <ol class="guide__list">
+                  <li>选择要绑定的人员（可留空，卡片登记后仍可在列表中改绑）。</li>
+                  <li>点击“开始录入”，门锁进入录卡模式并返回 WAIT（仅表示已受理）。</li>
+                  <li>在 30 秒窗口内将卡片贴近读卡区，门锁读取成功后上报真实 UID，列表自动刷新。</li>
+                  <li>若 UID 已存在或读卡失败，门锁上报失败原因，页面会明确提示。</li>
+                </ol>
+              </details>
+            </article>
+
+            <article class="card">
+              <div class="card__head card__head--tight">
+                <div>
+                  <h3 class="card__title">已登记卡片</h3>
+                  <p class="card__sub">按录入顺序编号，可改绑人员或删除单张卡片</p>
+                </div>
+              </div>
+              <div class="rows" id="cards-list"></div>
+            </article>
+
+            <article class="card danger-zone">
+              <div class="danger-zone__text">
+                <h3 class="card__title card__title--sm">清空全部卡片</h3>
+                <p class="card__sub">清空后所有已登记卡片立即失效，且不可恢复。</p>
+              </div>
+              <button class="btn btn--danger" id="card-clear" type="button">清空全部卡片</button>
+            </article>
+          </section>
+
+          <!-- 06 指纹管理 -->
+          <section class="chapter" id="ch-finger" data-chapter="finger">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">指纹管理</h2>
+                <p class="page-head__sub">指纹录入需在同一枚手指上按压两次；成功后台回实际保存的 pageID。</p>
+              </div>
+              <div class="page-head__actions">
+                <span class="count-badge" id="fps-count">—</span>
+              </div>
+            </header>
+
+            <article class="card enroll-card">
+              <div class="enroll-card__head">
+                <span class="enroll-card__icon tone-violet">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1-.1 2.5-.3 4" /><path d="M14 13.1c0 2.4 0 6.4-1 8.9" /><path d="M17.3 21c.1-.6.4-2.3.5-3" /><path d="M2 12a10 10 0 0 1 18-6" /><path d="M21.8 16c.2-2 .1-5.4 0-6" /><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .3-2" /><path d="M8.7 22c.2-.7.4-1.3.6-2" /><path d="M9 6.8a6 6 0 0 1 9 5.2v2" /></svg>
+                </span>
+                <div class="enroll-card__text">
+                  <h3 class="card__title">录入新指纹</h3>
+                  <p class="card__sub">点击开始录入后，在门锁传感器上连续按压同一枚手指两次。</p>
+                </div>
+              </div>
+              <div class="inline-form">
+                <div class="fp-steps">
+                  <span class="fp-step"><span class="fp-step__no mono">1</span>第一次按压</span>
+                  <span class="fp-step__line" aria-hidden="true"></span>
+                  <span class="fp-step"><span class="fp-step__no mono">2</span>移开后再次按压</span>
+                </div>
+                <button class="btn btn--primary" id="fp-add" type="button">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                  开始录入
+                </button>
+              </div>
+
+              <div class="enroll-wait enroll-wait--violet" id="fp-enroll" hidden role="status" aria-live="polite">
+                <span class="enroll-wait__pulse" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1-.1 2.5-.3 4" /><path d="M14 13.1c0 2.4 0 6.4-1 8.9" /><path d="M17.3 21c.1-.6.4-2.3.5-3" /><path d="M2 12a10 10 0 0 1 18-6" /><path d="M21.8 16c.2-2 .1-5.4 0-6" /><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .3-2" /><path d="M8.7 22c.2-.7.4-1.3.6-2" /><path d="M9 6.8a6 6 0 0 1 9 5.2v2" /></svg>
+                </span>
+                <div class="enroll-wait__body">
+                  <span class="enroll-wait__title">等待按压指纹…</span>
+                  <span class="enroll-wait__sub">请按提示完成两次按压；完成状态以门锁终态回报为准（<span class="mono" id="fp-enroll-count">30</span> 秒内有效）。</span>
+                </div>
+              </div>
+              <p class="field__hint">指纹模块离线时所有指纹指令返回 FP_FAIL，页面会明确提示失败原因。</p>
+            </article>
+
+            <article class="card">
+              <div class="card__head card__head--tight">
+                <div>
+                  <h3 class="card__title">已登记指纹</h3>
+                  <p class="card__sub">由门锁逐条回报 pageID 与绑定人员</p>
+                </div>
+              </div>
+              <div class="rows" id="fps-list"></div>
+            </article>
+
+            <article class="card danger-zone">
+              <div class="danger-zone__text">
+                <h3 class="card__title card__title--sm">清空全部指纹</h3>
+                <p class="card__sub">清空后所有已录指纹立即失效，且不可恢复。</p>
+              </div>
+              <button class="btn btn--danger" id="fp-clear" type="button">清空全部指纹</button>
+            </article>
+          </section>
+
+          <!-- 07 密码管理 -->
+          <section class="chapter" id="ch-password" data-chapter="password">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">密码管理</h2>
+                <p class="page-head__sub">分别管理本地用户密码、管理员口令与防窥输入策略；两者在门锁 MCU 侧分开存储，改完立即生效。</p>
+              </div>
+            </header>
+
+            <div class="two-col two-col--even">
+              <article class="card">
+                <div class="card__head card__head--tight">
+                  <div>
+                    <h3 class="card__title">用户密码</h3>
+                    <p class="card__sub">用于门锁按键输入开锁，可关联人员以计入考勤。</p>
+                  </div>
+                </div>
+                <div class="callout" id="pw-binding">
+                  <span class="dot" id="pw-binding-dot" data-on="pending"></span>
+                  <span id="pw-bind-note">正在读取密码绑定…</span>
+                </div>
+                <form class="stack-form" id="form-setpw" novalidate>
+                  <label class="field">
+                    <span class="field__label">新用户密码（6 位数字）</span>
+                    <input class="input input--mono" id="inp-setpw" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="例如 123456" />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">关联人员（可选）</span>
+                    <select class="input" id="inp-setpw-user"></select>
+                  </label>
+                  <div class="form-actions">
+                    <button class="btn btn--primary" type="submit">保存用户密码</button>
+                  </div>
+                </form>
+              </article>
+
+              <div class="stack">
+                <article class="card">
+                  <div class="card__head card__head--tight">
+                    <div>
+                      <h3 class="card__title">管理员口令</h3>
+                      <p class="card__sub">用于登录管理台与远程管理，修改后所有管理会话立即失效。</p>
+                    </div>
+                  </div>
+                  <form class="stack-form" id="form-setapw" novalidate>
+                    <label class="field">
+                      <span class="field__label">新管理员口令（15～64 个字符）</span>
+                      <div class="input-wrap">
+                        <input class="input" id="inp-setapw" type="password" maxlength="128" autocomplete="new-password" placeholder="请输入新的管理员口令" />
+                        <button class="input-wrap__trail" id="setapw-reveal" type="button" aria-label="显示口令" aria-pressed="false">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 12s3.6-6.8 9.6-6.8S21.6 12 21.6 12s-3.6 6.8-9.6 6.8S2.4 12 2.4 12Z" /><circle cx="12" cy="12" r="2.8" /></svg>
+                        </button>
+                      </div>
+                    </label>
+                    <p class="form-msg" id="setapw-msg" role="alert"></p>
+                    <div class="form-actions">
+                      <button class="btn btn--primary" type="submit">更新管理员口令</button>
+                    </div>
+                  </form>
+                </article>
+
+                <article class="card">
+                  <div class="card__head card__head--tight">
+                    <div>
+                      <h3 class="card__title">防窥密码</h3>
+                      <p class="card__sub">开启后本地输入最长 16 位数字，连续 6 位命中用户密码即可开锁；仅对用户密码生效。</p>
+                    </div>
+                  </div>
+                  <div class="switch-row">
+                    <div class="switch-row__state">
+                      <span class="dot" id="peek-dot" data-on="0"></span>
+                      <span class="switch-row__label" id="peek-state">读取中…</span>
+                      <span class="switch-row__hint mono" id="peek-hint">MODE PEEK</span>
+                    </div>
+                    <div class="switch" role="group" aria-labelledby="peek-state">
+                      <button class="switch__opt" id="peek-on" type="button" data-value="1">启用</button>
+                      <button class="switch__opt" id="peek-off" type="button" data-value="0">停用</button>
+                    </div>
+                  </div>
+                  <p class="field__hint" id="peek-note"></p>
+                </article>
+              </div>
+            </div>
+
+            <article class="card link-card">
+              <span class="link-card__icon tone-teal">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V6.4A1.6 1.6 0 0 1 4.6 4.8h14.8A1.6 1.6 0 0 1 21 6.4V9a2.6 2.6 0 0 0 0 6v2.6a1.6 1.6 0 0 1-1.6 1.6H4.6A1.6 1.6 0 0 1 3 17.6V15a2.6 2.6 0 0 0 0-6Z" /><path d="M13.6 5.4V8M13.6 11v2M13.6 16.4v2" /></svg>
+              </span>
+              <div class="link-card__text">
+                <h3 class="card__title card__title--sm">访客临时密码</h3>
+                <p class="card__sub">生成限时、限次的访客密码，维护有效期与可用次数。</p>
+              </div>
+              <button class="btn btn--soft" data-goto="temp" type="button">前往访客通行</button>
+            </article>
+          </section>
+
+          <!-- 08 访客通行 -->
+          <section class="chapter" id="ch-temp" data-chapter="temp">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">访客通行</h2>
+                <p class="page-head__sub">为访客生成限时、限次的临时密码；门锁按自身时钟裁决过期，对时完成前所有临时密码一律拒绝。</p>
+              </div>
+            </header>
+
+            <div class="two-col">
+              <article class="card">
+                <div class="card__head card__head--tight">
+                  <div>
+                    <h3 class="card__title">生成临时密码</h3>
+                    <p class="card__sub">最多同时存在 32 条有效项，密码只在生成成功时显示一次。</p>
+                  </div>
+                </div>
+                <form class="stack-form" id="form-temp" novalidate>
+                  <label class="field">
+                    <span class="field__label">6 位数字密码</span>
+                    <div class="input-wrap">
+                      <input class="input input--mono" id="inp-temp-pw" inputmode="numeric" maxlength="6" placeholder="留空将随机生成" autocomplete="off" />
+                      <button class="input-wrap__trail input-wrap__trail--text" id="temp-random-btn" type="button">随机</button>
+                    </div>
+                  </label>
+                  <div class="field">
+                    <span class="field__label">有效期至</span>
+                    <div class="quick-chips" id="temp-exp-quick" role="group" aria-label="快速设置有效期">
+                      <button class="chip" type="button" data-hours="1">1 小时</button>
+                      <button class="chip" type="button" data-hours="4">4 小时</button>
+                      <button class="chip" type="button" data-hours="24">24 小时</button>
+                    </div>
+                    <input class="input" id="inp-temp-exp" type="datetime-local" />
+                  </div>
+                  <label class="field">
+                    <span class="field__label">可用次数（0 表示不限次）</span>
+                    <input class="input" id="inp-temp-uses" inputmode="numeric" value="1" maxlength="3" autocomplete="off" />
+                  </label>
+                  <p class="form-msg" id="temp-form-msg" role="alert"></p>
+                  <div class="form-actions">
+                    <button class="btn btn--primary" type="submit">生成临时密码</button>
+                  </div>
+                </form>
+                <div class="temp-result" id="temp-result" hidden></div>
+              </article>
+
+              <article class="card">
+                <div class="card__head">
+                  <div>
+                    <h3 class="card__title">有效口令 <span class="count-badge" id="temp-count">—</span></h3>
+                    <p class="card__sub">协议只回显引用、有效期与余量，不回读密码</p>
+                  </div>
+                  <button class="btn btn--sm btn--ghost" id="temp-list-btn" type="button">读取列表</button>
+                </div>
+                <div class="rows" id="temp-list"></div>
+                <p class="field__hint">列表按引用逐条读取，删除按引用执行，绝不按密码查询或回显。</p>
+              </article>
+            </div>
+
+            <article class="card danger-zone">
+              <div class="danger-zone__text">
+                <h3 class="card__title card__title--sm">清空全部临时密码</h3>
+                <p class="card__sub">清空后所有访客临时密码立即失效。</p>
+              </div>
+              <button class="btn btn--danger" id="temp-clear" type="button">清空全部</button>
+            </article>
+          </section>
+
+          <!-- 09 考勤管理 -->
+          <section class="chapter" id="ch-attendance" data-chapter="attendance">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">考勤管理</h2>
+                <p class="page-head__sub">仅时间可信且已关联人员的成功开锁计入考勤；按自然日取最早（上班）与最晚（下班）通行。</p>
+              </div>
+            </header>
+
+            <div class="card filter-card">
               <label class="field">
-                <span class="field__label">日期</span>
-                <input class="input input--sm input--mono" id="inp-att-date" type="date" />
+                <span class="field__label">查询日期</span>
+                <input class="input input--mono" id="inp-att-date" type="date" />
               </label>
-              <div class="form-actions">
-                <button class="btn" id="att-load" type="button">查询</button>
+              <div class="filter-card__actions">
+                <button class="btn btn--primary" id="att-load" type="button">查询</button>
                 <button class="btn btn--ghost" id="att-export" type="button">导出 CSV</button>
               </div>
             </div>
-            <div class="rows" id="attendance-list"></div>
-          </div>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">门锁侧</span>
-              <h3>门锁侧用户数</h3>
-            </div>
-            <div class="form-actions">
-              <button class="btn" id="user-list-btn" type="button">读取数量</button>
-              <span class="empty mono" id="user-list-out" style="padding: 0">—</span>
-            </div>
-          </div>
-        </section>
+            <div class="stats-grid stats-grid--3" id="att-summary"></div>
 
-        <!-- 09 临时密码 -->
-        <section class="chapter" id="ch-temp" data-chapter="temp">
-          <header class="chapter__head">
-            <span class="chapter__no">09</span>
-            <h2 class="chapter__title">临时密码</h2>
-            <p class="chapter__lead">
-              给访客用的限时口令。生成时指定截止时刻与可用次数（0 = 不限次），门锁按自身时钟裁决过期；对时完成前所有临时密码一律拒绝。最多 32 条。
-            </p>
-          </header>
-
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">生成</span>
-              <h3>生成临时密码</h3>
-            </div>
-            <form class="form-row" id="form-temp">
-              <label class="field">
-                <span class="field__label">6 位密码</span>
-                <input class="input input--mono" id="inp-temp-pw" inputmode="numeric" maxlength="6" placeholder="留空随机生成" />
-              </label>
-              <label class="field">
-                <span class="field__label">有效期至</span>
-                <input class="input input--sm input--mono" id="inp-temp-exp" type="datetime-local" />
-              </label>
-              <label class="field">
-                <span class="field__label">可用次数（0 = 不限）</span>
-                <input class="input input--sm" id="inp-temp-uses" inputmode="numeric" value="1" maxlength="3" />
-              </label>
-              <div class="form-actions">
-                <button class="btn btn--primary" type="submit">生成</button>
+            <article class="card">
+              <div class="card__head card__head--tight">
+                <div>
+                  <h3 class="card__title">出勤明细</h3>
+                  <p class="card__sub" id="att-caption">—</p>
+                </div>
               </div>
-            </form>
-          </div>
+              <div class="rows" id="attendance-list"></div>
+            </article>
+          </section>
 
-          <div class="section">
-            <div class="section__title">
-              <span class="eyebrow">有效口令</span>
-              <h3>有效口令 <span class="mono" id="temp-count">—</span></h3>
-            </div>
-            <div class="rows" id="temp-list"></div>
-            <div class="form-actions">
-              <button class="btn" id="temp-list-btn" type="button">读取列表</button>
-            </div>
-            <p class="empty">
-              协议只回显引用、有效期与余量，不回读密码；列表按引用逐条读取，删除按引用执行。
-            </p>
-          </div>
+          <!-- 10 系统设置 -->
+          <section class="chapter" id="ch-settings" data-chapter="settings">
+            <header class="page-head">
+              <div class="page-head__text">
+                <h2 class="page-head__title">系统设置</h2>
+                <p class="page-head__sub">查看设备、协议与会话信息，管理通信日志与登录状态。</p>
+              </div>
+            </header>
 
-          <div class="section section--danger">
-            <span class="eyebrow" style="color: var(--color-admin-alert)">危险操作</span>
-            <div class="form-actions">
-              <button class="btn btn--danger" id="temp-clear" type="button">清空全部</button>
+            <div class="two-col two-col--even">
+              <article class="card">
+                <div class="card__head">
+                  <div>
+                    <h3 class="card__title">设备与网络</h3>
+                    <p class="card__sub">信息来自网关握手与设备状态回报</p>
+                  </div>
+                  <button class="btn btn--sm btn--ghost" id="stat-btn-2" type="button">
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 12a8.6 8.6 0 1 1-2.5-6.1" /><path d="M20.6 3.4v5.4h-5.4" /></svg>
+                    刷新状态
+                  </button>
+                </div>
+                <dl class="kv-list" id="settings-info"></dl>
+              </article>
+
+              <div class="stack">
+                <article class="card">
+                  <div class="card__head card__head--tight">
+                    <h3 class="card__title">会话与安全</h3>
+                  </div>
+                  <div class="callout" id="settings-session-note">—</div>
+                  <ul class="tips">
+                    <li>管理员口令仅送到门锁 MCU 校验，网关不保存、不回显。</li>
+                    <li>修改管理员口令后所有管理会话立即失效，需用新口令重新登录。</li>
+                    <li>设备断开、会话过期或退出登录后需重新认证；断线重连不自动重发写操作。</li>
+                  </ul>
+                  <div class="form-actions">
+                    <button class="btn btn--soft" data-goto="password" type="button">修改密码</button>
+                    <button class="btn btn--danger-ghost" id="logout-btn-2" type="button">退出登录</button>
+                  </div>
+                </article>
+
+                <article class="card">
+                  <details class="guide">
+                    <summary>
+                      门锁状态对照（9 态）
+                      <svg class="ico ico--chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9.4 6 6 6-6" /></svg>
+                    </summary>
+                    <div class="rows" id="state-list"></div>
+                  </details>
+                </article>
+              </div>
             </div>
-          </div>
-        </section>
-      </main>
+
+            <article class="card">
+              <div class="card__head">
+                <div>
+                  <h3 class="card__title">通信日志</h3>
+                  <p class="card__sub">服务端与门锁之间的帧、命令应答与连接状态；格式无效的记录会被丢弃（已脱敏）</p>
+                </div>
+                <div class="card__actions">
+                  <label class="field field--inline">
+                    <span class="sr-only">日志等级</span>
+                    <select class="input input--sm" id="log-level">
+                      <option value="debug">全部（含帧）</option>
+                      <option value="info" selected>信息及以上</option>
+                      <option value="warn">仅警告与错误</option>
+                    </select>
+                  </label>
+                  <button class="btn btn--sm btn--ghost" id="log-clear" type="button">清空视图</button>
+                </div>
+              </div>
+              <div class="log-view" id="log-view" aria-live="off"></div>
+            </article>
+          </section>
+        </main>
+
+        <nav class="bottom-nav" id="bottom-nav" aria-label="移动端导航"></nav>
+      </div>
+    </div>
+
+    <!-- ═════════════ 通用弹窗（确认 / 详情 / 更多菜单） ═════════════ -->
+    <div class="modal-root" id="modal-root" hidden>
+      <div class="modal-scrim" data-modal-close></div>
+      <div class="modal" id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
+        <div class="modal__head">
+          <h3 class="modal__title" id="modal-title"></h3>
+          <button class="modal__close" type="button" data-modal-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="modal__body" id="modal-body"></div>
+        <div class="modal__foot" id="modal-foot"></div>
+      </div>
     </div>
 
     <div class="toast-area" id="toast-area" aria-live="polite"></div>
