@@ -48,9 +48,11 @@ typedef struct
 {
     uint32_t req_id;       /* 原操作号 */
     uint8_t  op;           /* lock_integ_admin_op_t */
-    int32_t  rc;           /* 终态：0=成功；负值见错误映射 */
+    int32_t  rc;           /* 终态：0=成功；负值见错误映射；ACCEPTED 时 rc=0 */
     uint16_t page;         /* FP_ENROLL/FP_DELETE 目标页；其他=LOCK_INTEG_ADMIN_PAGE_NONE */
     uint8_t  kind;         /* RTOS_ADMIN_RES_FINAL / RTOS_ADMIN_RES_ACCEPTED */
+    uint8_t  uid[RTOS_ADMIN_UID_MAX]; /* CARD_ENROLL FINAL 成功时的真实 UID；其他/失败 uid_len=0 */
+    uint8_t  uid_len;      /* 0 或 4/7/10 */
 } rtos_admin_result_t;
 
 /* 观测计数（J-Link/串口/测试）。 */

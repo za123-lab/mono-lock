@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA MAC layer on top of Mbed TLS software crypto
  */
@@ -503,3 +504,5 @@ exit:
 #endif /* MBEDTLS_PSA_BUILTIN_ALG_HMAC || MBEDTLS_PSA_BUILTIN_ALG_CMAC */
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

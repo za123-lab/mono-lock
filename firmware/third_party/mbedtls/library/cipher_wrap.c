@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /**
  * \file cipher_wrap.c
  *
@@ -2480,3 +2481,5 @@ const mbedtls_cipher_base_t * const mbedtls_cipher_base_lookup_table[] = {
 };
 
 #endif /* MBEDTLS_CIPHER_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

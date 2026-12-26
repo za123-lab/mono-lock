@@ -65,7 +65,7 @@ int rtos_admin_start(void)
 {
     s_req_q = xQueueCreateStatic(RTOS_ADMIN_REQ_DEPTH, sizeof(rtos_admin_req_t),
                                  s_req_q_storage, &s_req_q_struct);
-    s_res_q = xQueueCreateStatic(RTOS_ADMIN_REQ_DEPTH, sizeof(rtos_admin_result_t),
+    s_res_q = xQueueCreateStatic(RTOS_ADMIN_RES_DEPTH, sizeof(rtos_admin_result_t),
                                  s_res_q_storage, &s_res_q_struct);
     s_notify_task = NULL;
     s_inflight = 0u;
@@ -246,16 +246,23 @@ void rtos_admin_set_notify_task(TaskHandle_t task)
 }
 
 static void rtos_admin_post_result(const rtos_admin_req_t *req, int rc, uint16_t page,
-                                   uint8_t kind)
+                                   uint8_t kind, const uint8_t *uid, uint8_t uid_len)
 {
     rtos_admin_result_t res;
     TaskHandle_t notify;
 
+    memset(&res, 0, sizeof(res));
     res.req_id = req->req_id;
     res.op = req->op;
     res.rc = (int32_t)rc;
     res.page = page;
     res.kind = kind;
+    if ((kind == RTOS_ADMIN_RES_FINAL) && (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) &&
+        (rc == 0) && (uid != NULL) && ((uid_len == 4u) || (uid_len == 7u) || (uid_len == 10u)))
+    {
+        memcpy(res.uid, uid, uid_len);
+        res.uid_len = uid_len;
+    }
     if ((s_res_q != NULL) && (xQueueSend(s_res_q, &res, 0) == pdPASS))
     {
         g_rtos_admin_res_posted++;
@@ -344,7 +351,11 @@ void rtos_admin_input_poll(uint32_t now_ms)
             ((s_pending_req.op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL) ||
              (s_pending_req.op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE))
                 ? st.last_page : (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-            RTOS_ADMIN_RES_FINAL);
+            RTOS_ADMIN_RES_FINAL,
+            ((s_pending_req.op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) &&
+             (st.last_rc == 0)) ? st.last_uid : NULL,
+            ((s_pending_req.op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) &&
+             (st.last_rc == 0)) ? st.last_uid_len : 0u);
         return; /* 下一拍再取新请求，保证串行 */
     }
 
@@ -364,23 +375,23 @@ void rtos_admin_input_poll(uint32_t now_ms)
         rc = lock_integ_admin_pin_set(req.session_id, pin, req.user_id);
         memset(pin, 0, sizeof(pin));
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                               RTOS_ADMIN_RES_FINAL);
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     }
     case LOCK_INTEG_ADMIN_OP_USER_UNBIND:
         rc = lock_integ_admin_user_unbind(req.session_id, req.user_id);
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                               RTOS_ADMIN_RES_FINAL);
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     case LOCK_INTEG_ADMIN_OP_CARD_REVOKE:
         rc = lock_integ_admin_card_revoke(req.session_id, req.uid, req.uid_len);
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                               RTOS_ADMIN_RES_FINAL);
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     case LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK:
         rc = lock_integ_admin_remote_unlock(req.session_id);
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                               RTOS_ADMIN_RES_FINAL);
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     case LOCK_INTEG_ADMIN_OP_CARD_ENROLL:
         rc = lock_integ_admin_card_enroll_begin(req.session_id, req.user_id, req.timeout_ms);
@@ -391,12 +402,12 @@ void rtos_admin_input_poll(uint32_t now_ms)
             g_rtos_admin_async_wait++;
             g_rtos_admin_async_accept++;
             rtos_admin_post_result(&req, 0, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_ACCEPTED);
+                                   RTOS_ADMIN_RES_ACCEPTED, NULL, 0u);
         }
         else
         {
             rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_FINAL);
+                                   RTOS_ADMIN_RES_FINAL, NULL, 0u);
         }
         break;
     case LOCK_INTEG_ADMIN_OP_FP_ENROLL:
@@ -408,12 +419,12 @@ void rtos_admin_input_poll(uint32_t now_ms)
             g_rtos_admin_async_wait++;
             g_rtos_admin_async_accept++;
             rtos_admin_post_result(&req, 0, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_ACCEPTED);
+                                   RTOS_ADMIN_RES_ACCEPTED, NULL, 0u);
         }
         else
         {
             rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_FINAL);
+                                   RTOS_ADMIN_RES_FINAL, NULL, 0u);
         }
         break;
     case LOCK_INTEG_ADMIN_OP_FP_DELETE:
@@ -425,18 +436,18 @@ void rtos_admin_input_poll(uint32_t now_ms)
             g_rtos_admin_async_wait++;
             g_rtos_admin_async_accept++;
             rtos_admin_post_result(&req, 0, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_ACCEPTED);
+                                   RTOS_ADMIN_RES_ACCEPTED, NULL, 0u);
         }
         else
         {
             rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                                   RTOS_ADMIN_RES_FINAL);
+                                   RTOS_ADMIN_RES_FINAL, NULL, 0u);
         }
         break;
     default:
         rtos_admin_post_result(&req, (int)LOCK_ACCESS_ERR_ARG,
                                (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
-                               RTOS_ADMIN_RES_FINAL);
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     }
 }

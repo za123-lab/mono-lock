@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA crypto random generator.
  */
@@ -179,3 +180,5 @@ psa_status_t psa_random_internal_generate(
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C && !MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

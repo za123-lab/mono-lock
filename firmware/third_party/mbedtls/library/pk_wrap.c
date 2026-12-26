@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Public Key abstraction layer: wrapper functions
  *
@@ -1616,3 +1617,5 @@ const mbedtls_pk_info_t mbedtls_rsa_opaque_info = {
 #endif /* MBEDTLS_USE_PSA_CRYPTO */
 
 #endif /* MBEDTLS_PK_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

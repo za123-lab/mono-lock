@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Public Key layer for parsing key files and structures
  *
@@ -1390,3 +1391,5 @@ int mbedtls_pk_parse_public_keyfile(mbedtls_pk_context *ctx, const char *path)
 #endif /* MBEDTLS_FS_IO */
 
 #endif /* MBEDTLS_PK_PARSE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

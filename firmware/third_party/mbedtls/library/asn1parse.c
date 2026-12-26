@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Generic ASN.1 parsing
  *
@@ -466,3 +467,5 @@ const mbedtls_asn1_named_data *mbedtls_asn1_find_named_data(const mbedtls_asn1_n
 }
 
 #endif /* MBEDTLS_ASN1_PARSE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

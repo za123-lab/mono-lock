@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_HOST_TEST)
 /*
  * net_tls —— 板端 TLS 1.3 双向认证客户端（Mbed TLS 3.6.8 + 非阻塞 BIO 适配）。
  */
@@ -50,6 +51,15 @@ void net_tls_mem_init(void)
 }
 
 /* ---- Mbed TLS 平台回调（时间 / gmtime / 随机源） ---- */
+
+/* Mbed TLS 内部不变量失败（非普通分配失败）时停机失败关闭，不跳步继续。 */
+static void tls_platform_exit(int status)
+{
+    (void)status;
+    for (;;)
+    {
+    }
+}
 
 static mbedtls_time_t tls_platform_time(mbedtls_time_t *tt)
 {
@@ -310,6 +320,7 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
 
     s_active = tls;
     (void)mbedtls_platform_set_time(tls_platform_time);
+    (void)mbedtls_platform_set_exit(tls_platform_exit);
     if (s_psa_inited == 0u)
     {
         if (psa_crypto_init() != PSA_SUCCESS)
@@ -602,3 +613,5 @@ void net_tls_pool_usage(size_t *cur, size_t *max)
     if (cur != NULL) { *cur = cur_used; }
     if (max != NULL) { *max = max_used; }
 }
+
+#endif /* LOCK_INTEG || NET_HOST_TEST */

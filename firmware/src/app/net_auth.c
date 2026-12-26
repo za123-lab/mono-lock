@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_HOST_TEST)
 /*
  * net_auth —— 管理口令加盐验证（PBKDF2-HMAC-SHA256，常量时间比较）。
  */
@@ -42,3 +43,5 @@ int net_auth_verify_pbkdf2_sha256(const net_auth_cfg_t *cfg,
     memset(out, 0, sizeof(out));
     return (diff == 0u) ? 1 : 0;
 }
+
+#endif /* LOCK_INTEG || NET_HOST_TEST */

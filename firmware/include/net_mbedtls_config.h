@@ -23,6 +23,11 @@
 #define MBEDTLS_PLATFORM_TIME_ALT
 #define MBEDTLS_PLATFORM_GMTIME_R_ALT
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
+#define MBEDTLS_PLATFORM_EXIT_ALT
+/* 避免 platform.o 默认初始值引用 libc 的 time()/exit()（MicroLIB 无 time）；
+ * 实际回调由 net_tls.c 在 net_tls_init() 中注入（时间=可信 RTC，退出=停机失败关闭）。 */
+#define MBEDTLS_PLATFORM_STD_TIME 0
+#define MBEDTLS_PLATFORM_STD_EXIT 0
 #define MBEDTLS_PLATFORM_MEMORY
 #define MBEDTLS_MEMORY_BUFFER_ALLOC_C
 #define MBEDTLS_MEMORY_DEBUG
@@ -68,7 +73,9 @@
 
 /* ---- 资源约束（实测见 docs/40） ---- */
 #define MBEDTLS_SSL_IN_CONTENT_LEN  2048
-#define MBEDTLS_SSL_OUT_CONTENT_LEN 2048
+/* 出站 1536：TLS 记录（含 5B 头 + tag）不超过 ESP-01 CIPSEND 单次 2048 上限；
+ * 超过 1536 的应用写入由 Mbed TLS 自动分片；入站保持 2048 容纳网关 v6 最大帧。 */
+#define MBEDTLS_SSL_OUT_CONTENT_LEN 1536
 #define MBEDTLS_MPI_MAX_SIZE 32
 #define MBEDTLS_ECP_WINDOW_SIZE 2
 #define MBEDTLS_ECP_FIXED_POINT_OPTIM 0

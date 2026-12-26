@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Platform abstraction layer
  *
@@ -400,3 +401,5 @@ void mbedtls_platform_teardown(mbedtls_platform_context *ctx)
 #endif /* MBEDTLS_PLATFORM_SETUP_TEARDOWN_ALT */
 
 #endif /* MBEDTLS_PLATFORM_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

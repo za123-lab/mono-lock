@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA AEAD entry points
  */
@@ -644,3 +645,5 @@ psa_status_t mbedtls_psa_aead_abort(
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

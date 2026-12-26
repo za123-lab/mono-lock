@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /**
  * \file pkcs5.c
  *
@@ -502,3 +503,5 @@ exit:
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_PKCS5_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

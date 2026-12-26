@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  X.509 common functions for parsing and verification
  *
@@ -1779,3 +1780,5 @@ int mbedtls_x509_info_key_usage(char **buf, size_t *size,
 #endif /* MBEDTLS_X509_REMOVE_INFO */
 #endif /* MBEDTLS_X509_CRT_PARSE_C || MBEDTLS_X509_CSR_PARSE_C */
 #endif /* MBEDTLS_X509_USE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

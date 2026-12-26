@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  TLS server tickets callbacks implementation
  *
@@ -554,3 +555,5 @@ void mbedtls_ssl_ticket_free(mbedtls_ssl_ticket_context *ctx)
 }
 
 #endif /* MBEDTLS_SSL_TICKET_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_HOST_TEST)
 /*
  * net_time —— 板端可信时间状态（纯 C，无 HAL/RTOS 依赖，后端注入）。
  */
@@ -122,3 +123,5 @@ uint32_t net_time_now(net_time_t *t)
     t->last_unix = unix_sec;
     return unix_sec;
 }
+
+#endif /* LOCK_INTEG || NET_HOST_TEST */

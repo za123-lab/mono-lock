@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  X.509 certificate parsing and verification
  *
@@ -3420,3 +3421,5 @@ int mbedtls_x509_crt_get_ca_istrue(const mbedtls_x509_crt *crt)
 }
 
 #endif /* MBEDTLS_X509_CRT_PARSE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

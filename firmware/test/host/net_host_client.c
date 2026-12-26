@@ -61,6 +61,9 @@ typedef struct
     uint8_t res_uid[10];
     uint8_t res_uid_len;
     uint8_t active;
+    uint8_t accepted;       /* 异步录入已回 ACCEPTED */
+    uint32_t accept_at_ms;
+    uint32_t final_at_ms;
 } pending_admin_t;
 
 typedef struct
@@ -306,7 +309,9 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
     c->admin.uid_len = req->uid_len;
     memcpy(c->admin.pin, req->pin, sizeof(c->admin.pin));
 
-    c->admin.ready_at_ms = c->now_ms + 60u;
+    c->admin.accepted = 0u;
+    c->admin.accept_at_ms = c->now_ms + 20u;
+    c->admin.final_at_ms = c->now_ms + 60u;
     c->admin.rc = 0;
     if (req->op == NET_BOARD_OP_PIN_SET)
     {
@@ -344,6 +349,22 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
         if (req->page == 999u) { c->admin.rc = -3; }
         else if (c->fps > 0u) { c->fps--; }
     }
+    else if (req->op == NET_BOARD_OP_REMOTE_UNLOCK)
+    {
+        if (c->admin_session == 0u) { c->admin.rc = -8; }
+        else if (c->pw_bound_user == 999u) { c->admin.rc = -23; }
+    }
+    if (((req->op == NET_BOARD_OP_CARD_ENROLL) || (req->op == NET_BOARD_OP_FP_ENROLL)) &&
+        (c->admin.rc == 0))
+    {
+        /* 异步录入：先 ACCEPTED（回 WAIT），150ms 后才 FINAL（模拟真实录入等待）。 */
+        c->admin.final_at_ms = c->now_ms + 150u;
+    }
+    else if (((req->op == NET_BOARD_OP_CARD_ENROLL) || (req->op == NET_BOARD_OP_FP_ENROLL)) &&
+             (c->admin.rc != 0))
+    {
+        c->admin.final_at_ms = c->admin.accept_at_ms; /* 立即拒绝：无 ACCEPTED，直接 FINAL */
+    }
     printf("ADMIN_SUBMIT req=%u op=%u\n", (unsigned)req->req_id, (unsigned)req->op);
     fflush(stdout);
     return 0;
@@ -352,13 +373,26 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
 static int op_admin_poll(void *user, net_board_admin_result_t *res)
 {
     client_t *c = (client_t *)user;
-    if ((c->admin.active == 0u) || (c->now_ms < c->admin.ready_at_ms))
+    if ((c->admin.active == 0u) || (c->now_ms < c->admin.accept_at_ms))
     {
         return 0;
     }
     memset(res, 0, sizeof(*res));
     res->req_id = c->admin.req_id;
     res->op = c->admin.op;
+    if (((c->admin.op == NET_BOARD_OP_CARD_ENROLL) || (c->admin.op == NET_BOARD_OP_FP_ENROLL)) &&
+        (c->admin.rc == 0) && (c->admin.accepted == 0u))
+    {
+        c->admin.accepted = 1u;
+        res->kind = NET_BOARD_RES_ACCEPTED;
+        res->rc = 0;
+        return 1;
+    }
+    if (c->now_ms < c->admin.final_at_ms)
+    {
+        return 0;
+    }
+    res->kind = NET_BOARD_RES_FINAL;
     res->rc = c->admin.rc;
     res->page = c->admin.res_page;
     memcpy(res->uid, c->admin.res_uid, sizeof(res->uid));
@@ -376,16 +410,6 @@ static void op_admin_cancel(void *user)
         fflush(stdout);
         c->admin.active = 0u;
     }
-}
-
-static int op_remote_unlock(void *user, uint32_t session_id)
-{
-    client_t *c = (client_t *)user;
-    if ((c->admin_session == 0u) || (c->admin_session != session_id))
-    {
-        return -8;
-    }
-    return 0;
 }
 
 static int op_pw_info(void *user, uint32_t *user_id)
@@ -651,7 +675,6 @@ int main(int argc, char **argv)
     bops.admin_submit = op_admin_submit;
     bops.admin_poll = op_admin_poll;
     bops.admin_cancel = op_admin_cancel;
-    bops.remote_unlock = op_remote_unlock;
     bops.pw_info = op_pw_info;
     bops.cards_count = op_cards_count;
     bops.fpcnt = op_fpcnt;

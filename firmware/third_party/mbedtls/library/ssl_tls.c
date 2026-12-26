@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  TLS shared functions
  *
@@ -10367,3 +10368,5 @@ int mbedtls_ssl_export_keying_material(mbedtls_ssl_context *ssl,
 #endif /* defined(MBEDTLS_SSL_KEYING_MATERIAL_EXPORT) */
 
 #endif /* MBEDTLS_SSL_TLS_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

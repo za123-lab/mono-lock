@@ -98,6 +98,8 @@ static uint32_t          s_mgmt_user;
 static uint32_t          s_mgmt_deadline;
 static uint16_t          s_mgmt_page;
 static uint16_t          s_mgmt_last_page;
+static uint8_t           s_mgmt_last_uid[10]; /* 最近一次录卡成功捕获的真实 UID（CARDADD 终态回传） */
+static uint8_t           s_mgmt_last_uid_len;
 static uint8_t           s_mgmt_fp_bits[125]; /* 02 已占用指纹页位图（1000 bit） */
 
 /* 静态策略工作区与 03 lock_pin_bridge_t 自带工作区（w_acc/w_pin）共用 .bss 口径：
@@ -566,6 +568,11 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out)
     out->stage = (s_mgmt_active != 0u) ? s_mgmt_stage : 0u;
     out->last_rc = s_mgmt_last_rc;
     out->last_page = s_mgmt_last_page;
+    out->last_uid_len = s_mgmt_last_uid_len;
+    if (s_mgmt_last_uid_len > 0u)
+    {
+        memcpy(out->last_uid, s_mgmt_last_uid, s_mgmt_last_uid_len);
+    }
 }
 
 int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
@@ -716,6 +723,8 @@ int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, ui
     s_mgmt_stage = 1u; /* 等待贴卡 */
     s_mgmt_user = user_id;
     s_mgmt_deadline = s_last_now + integ_admin_timeout(timeout_ms);
+    memset(s_mgmt_last_uid, 0, sizeof(s_mgmt_last_uid));
+    s_mgmt_last_uid_len = 0u;
     return 0;
 }
 
@@ -1158,6 +1167,16 @@ static void integ_rfid(uint32_t now)
                 }
             }
             lock_access_admin_set_online(&s_access, 0);
+            if ((rc == LOCK_ACCESS_OK) && (uid_len >= 4u) && (uid_len <= sizeof(s_mgmt_last_uid)))
+            {
+                memcpy(s_mgmt_last_uid, uid, uid_len);
+                s_mgmt_last_uid_len = uid_len;
+            }
+            else
+            {
+                memset(s_mgmt_last_uid, 0, sizeof(s_mgmt_last_uid));
+                s_mgmt_last_uid_len = 0u;
+            }
             integ_mgmt_finish((int)rc);
             return;
         }
@@ -1395,6 +1414,8 @@ static void integ_init(uint32_t now)
     s_mgmt_deadline = 0u;
     s_mgmt_page = (uint16_t)FP_AUTH_PAGE_NONE;
     s_mgmt_last_page = (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE;
+    memset(s_mgmt_last_uid, 0, sizeof(s_mgmt_last_uid));
+    s_mgmt_last_uid_len = 0u;
 
     g_integ_inited = 1u;
     {
@@ -1761,5 +1782,70 @@ void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
     {
         integ_report_status();
     }
+}
+/* ---- 联网层只读快照 / 事件窗口 / 事件号预留（板端 v6 链路接线） ---- */
+
+int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out)
+{
+    if (out == NULL)
+    {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if ((g_integ_inited == 0u) || (s_access_ok == 0u))
+    {
+        return -1; /* 业务尚未初始化或凭据加载失败：不得当作就绪 */
+    }
+    out->state = (uint8_t)lock_auth_state(&s_auth);
+    out->cards = lock_access_card_count(&s_access);
+    out->fps = lock_access_fp_count(&s_access);
+    out->pin_bound_user = lock_access_pin_bound_user(&s_access);
+    return 0;
+}
+
+lock_event_window_t *lock_integ_event_window(void)
+{
+    return &s_evwin;
+}
+
+int lock_integ_event_reserve(uint64_t *id_out)
+{
+    uint64_t next;
+
+    if ((id_out == NULL) || (g_integ_inited == 0u))
+    {
+        return -1;
+    }
+    if (s_evwin.last_id >= LOCK_EVENT_ID_MAX)
+    {
+        return -1;
+    }
+    next = s_evwin.last_id + 1u;
+    s_evwin.last_id = next;
+    /* 与认证事件一致：持久化就绪时推进高水位，避免重启后事件号复用；未就绪不写 Flash。 */
+    if (lock_integ_store_ready() != 0)
+    {
+        lock_event_window_state_t st;
+        uint64_t old_last;
+        uint64_t old_ev;
+
+        lock_event_window_export_state(&s_evwin, &st);
+        lock_access_event_high_water_get(&s_access, &old_last, &old_ev);
+        if (lock_access_event_high_water_set(&s_access, st.last_id, st.evicted_through) != LOCK_ACCESS_OK)
+        {
+            s_evwin.last_id = next - 1u;
+            g_integ_ev_persist_err++;
+            return -1;
+        }
+        if (lock_access_flush(&s_access) != LOCK_ACCESS_OK)
+        {
+            (void)lock_access_event_high_water_set(&s_access, old_last, old_ev);
+            s_evwin.last_id = next - 1u;
+            g_integ_ev_persist_err++;
+            return -1;
+        }
+    }
+    *id_out = next;
+    return 0;
 }
 #endif /* LOCK_INTEG */

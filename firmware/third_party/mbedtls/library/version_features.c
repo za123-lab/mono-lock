@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Version feature information
  *
@@ -854,3 +855,5 @@ int mbedtls_version_check_feature(const char *feature)
 }
 
 #endif /* MBEDTLS_VERSION_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

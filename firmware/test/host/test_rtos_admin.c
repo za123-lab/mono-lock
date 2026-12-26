@@ -109,6 +109,12 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out)
     out->stage = 0u;
     out->last_rc = g_async_last_rc;
     out->last_page = g_async_last_page;
+    out->last_uid_len = g_last_uid_len;
+    memset(out->last_uid, 0, sizeof(out->last_uid));
+    if (g_last_uid_len <= sizeof(out->last_uid))
+    {
+        memcpy(out->last_uid, g_last_uid, g_last_uid_len);
+    }
 }
 
 int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
@@ -404,15 +410,18 @@ static void test_async_terminal_only(void)
     rtos_admin_input_poll(10u);
     CHECK(rtos_admin_take_result(&res) == 0);
 
-    /* 终态成功才回报 FINAL rc=0（受理不等于完成）。 */
+    /* 终态成功才回报 FINAL rc=0（受理不等于完成），并回传真实 UID。 */
     g_async_active = 0u;
     g_async_last_rc = 0;
     g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    g_last_uid[0] = 1u; g_last_uid[1] = 2u; g_last_uid[2] = 3u; g_last_uid[3] = 4u;
+    g_last_uid_len = 4u;
     rtos_admin_input_poll(20u);
     CHECK(rtos_admin_take_result(&res) == 1);
     CHECK(res.req_id == 31u && res.op == LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
     CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0);
     CHECK(res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
+    CHECK(res.uid_len == 4u && res.uid[0] == 1u && res.uid[3] == 4u);
 
     /* 录指纹终态超时：必须回报 FINAL -21，不能报成功。 */
     make_req(&req, 32u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);

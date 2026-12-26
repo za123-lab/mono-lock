@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA RSA layer on top of Mbed TLS crypto
  */
@@ -724,3 +725,5 @@ rsa_exit:
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

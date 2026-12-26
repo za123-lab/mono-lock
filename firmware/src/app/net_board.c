@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_HOST_TEST)
 /*
  * net_board —— 板端 v6 协议会话引擎（纯 C，无 HAL/RTOS/mbedtls 依赖）。
  *
@@ -1177,6 +1178,13 @@ static unsigned fp_terminal_code(int32_t rc)
     return 5u;
 }
 
+static unsigned map_unlock_rc(int32_t rc)
+{
+    if (rc == -8) { return 8u; }
+    if (rc == -1) { return 7u; }
+    return 1u; /* -23 BUSY 及其他未列错误 */
+}
+
 static int start_pending(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
                          uint8_t op, uint8_t reply_sent, int submit_rc,
                          const char *req_payload, uint16_t req_payload_len)
@@ -1347,13 +1355,9 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         req.user_id = (fr->nfields >= 1u) ? (uint32_t)fr->f[0].num : 0u;
         req.timeout_ms = NET_BOARD_ADMIN_TIMEOUT_MS;
         rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
-        if (start_pending(nb, fr, now_ms, NET_BOARD_OP_CARD_ENROLL, 1u, rc,
-                          req_payload, req_payload_len) == 0)
-        {
-            touch_admin(nb, now_ms);
-            respond_reply(nb, fr->id, fr->op, req_payload, req_payload_len,
-                          "{\"status\":\"WAIT\"}");
-        }
+        /* WAIT 仅在 Input 受理（ACCEPTED）后回包；立即拒绝直接回 error，不先报 WAIT。 */
+        (void)start_pending(nb, fr, now_ms, NET_BOARD_OP_CARD_ENROLL, 0u, rc,
+                            req_payload, req_payload_len);
         return;
     }
     if (strcmp(fr->op, "FPADD") == 0)
@@ -1361,36 +1365,18 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         req.op = NET_BOARD_OP_FP_ENROLL;
         req.timeout_ms = NET_BOARD_ADMIN_TIMEOUT_MS;
         rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
-        if (start_pending(nb, fr, now_ms, NET_BOARD_OP_FP_ENROLL, 1u, rc,
-                          req_payload, req_payload_len) == 0)
-        {
-            touch_admin(nb, now_ms);
-            respond_reply(nb, fr->id, fr->op, req_payload, req_payload_len,
-                          "{\"status\":\"WAIT\"}");
-        }
+        (void)start_pending(nb, fr, now_ms, NET_BOARD_OP_FP_ENROLL, 0u, rc,
+                            req_payload, req_payload_len);
         return;
     }
     if (strcmp(fr->op, "UNLOCK") == 0)
     {
-        rc = (nb->ops.remote_unlock != NULL)
-                 ? nb->ops.remote_unlock(nb->ops.user, nb->admin_session)
-                 : -1;
-        if (rc == 0)
-        {
-            touch_admin(nb, now_ms);
-            nb->stat_admin_ok++;
-            respond_reply(nb, fr->id, fr->op, req_payload, req_payload_len, "{}");
-        }
-        else
-        {
-            unsigned code = (rc == -8) ? 8u : ((rc == -23) ? 1u : ((rc == -1) ? 7u : 1u));
-            if (rc == -8)
-            {
-                close_admin_session(nb);
-            }
-            nb->stat_admin_fail++;
-            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, code);
-        }
+        /* op=7 经 01 rtos_admin_submit 由 Input 串行调用 lock_integ_admin_remote_unlock；
+         * 等 FINAL 后回包，不把入队当成功；真实开锁以事件窗口 UNLOCK U 为准。 */
+        req.op = NET_BOARD_OP_REMOTE_UNLOCK;
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, NET_BOARD_OP_REMOTE_UNLOCK, 0u, rc,
+                            req_payload, req_payload_len);
         return;
     }
     respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
@@ -1646,21 +1632,26 @@ static void handle_reply_or_error(net_board_t *nb, const frame_t *fr, uint32_t n
 
 /* ---- 异步结果处理 ---- */
 
+static const char *pending_op_name(uint8_t op)
+{
+    if (op == NET_BOARD_OP_PIN_SET) { return "SETPW"; }
+    if (op == NET_BOARD_OP_CARD_REVOKE) { return "CARDDEL"; }
+    if (op == NET_BOARD_OP_FP_DELETE) { return "FPDEL"; }
+    if (op == NET_BOARD_OP_CARD_ENROLL) { return "CARDADD"; }
+    if (op == NET_BOARD_OP_FP_ENROLL) { return "FPADD"; }
+    if (op == NET_BOARD_OP_REMOTE_UNLOCK) { return "UNLOCK"; }
+    return "";
+}
+
 static void finish_pending_response(net_board_t *nb, int ok, unsigned code, uint32_t now_ms)
 {
-    const char *op = "";
+    const char *op = pending_op_name(nb->pending_op);
     char errbuf[24];
     sb_t sb;
 
-    if (nb->pending_op == NET_BOARD_OP_PIN_SET) { op = "SETPW"; }
-    else if (nb->pending_op == NET_BOARD_OP_CARD_REVOKE) { op = "CARDDEL"; }
-    else if (nb->pending_op == NET_BOARD_OP_FP_DELETE) { op = "FPDEL"; }
-    else if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL) { op = "CARDADD"; }
-    else if (nb->pending_op == NET_BOARD_OP_FP_ENROLL) { op = "FPADD"; }
-
     if (nb->pending_reply_sent != 0u)
     {
-        /* CARDADD/FPADD 已回 WAIT：以同名终态事件报告结果。 */
+        /* CARDADD/FPADD 已回 WAIT：以同名终态事件报告结果（成功终态必须带真实 UID/页号）。 */
         if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL)
         {
             if (ok != 0)
@@ -1687,6 +1678,14 @@ static void finish_pending_response(net_board_t *nb, int ok, unsigned code, uint
         if (ok != 0)
         {
             touch_admin(nb, now_ms);
+        }
+        else
+        {
+            nb->stat_admin_fail++;
+        }
+        if (code == 8u)
+        {
+            close_admin_session(nb);
         }
         return;
     }
@@ -1719,10 +1718,28 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
 {
     int ok = (res->rc == 0) ? 1 : 0;
     unsigned code = 1u;
+    const char *opname = pending_op_name(nb->pending_op);
 
     if ((nb->pending_valid == 0u) || (res->req_id != nb->pending_req_id) ||
         (res->op != nb->pending_op))
     {
+        return;
+    }
+
+    /* ACCEPTED 只表示 Input 已受理异步录入（_begin 返回 0），不是终态：
+     * CARDADD/FPADD 此时才回 WAIT；FPDEL/SETPW/CARDDEL/UNLOCK 等 FINAL。 */
+    if (res->kind == NET_BOARD_RES_ACCEPTED)
+    {
+        if (((nb->pending_op == NET_BOARD_OP_CARD_ENROLL) ||
+             (nb->pending_op == NET_BOARD_OP_FP_ENROLL)) &&
+            (ok != 0) && (nb->pending_reply_sent == 0u))
+        {
+            touch_admin(nb, now_ms);
+            nb->pending_reply_sent = 1u;
+            respond_reply(nb, (uint64_t)nb->pending_seq, opname,
+                          nb->pending_payload, nb->pending_payload_len,
+                          "{\"status\":\"WAIT\"}");
+        }
         return;
     }
 
@@ -1737,6 +1754,10 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
     else if (nb->pending_op == NET_BOARD_OP_FP_DELETE)
     {
         code = map_fp_del_rc(res->rc);
+    }
+    else if (nb->pending_op == NET_BOARD_OP_REMOTE_UNLOCK)
+    {
+        code = map_unlock_rc(res->rc);
     }
     else if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL)
     {
@@ -1758,6 +1779,14 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
                     uidhex[i * 2u + 1u] = hex[res->uid[i] & 0x0Fu];
                 }
                 uidhex[res->uid_len * 2u] = '\0';
+                if (nb->pending_reply_sent == 0u)
+                {
+                    /* 极端情况：未收到 ACCEPTED 直接 FINAL 成功；仍先回 WAIT 再发终态事件。 */
+                    nb->pending_reply_sent = 1u;
+                    respond_reply(nb, (uint64_t)nb->pending_seq, "CARDADD",
+                                  nb->pending_payload, nb->pending_payload_len,
+                                  "{\"status\":\"WAIT\"}");
+                }
                 nb->pending_valid = 0u;
                 touch_admin(nb, now_ms);
                 nb->stat_admin_ok++;
@@ -1769,6 +1798,9 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
         {
             code = card_terminal_code(res->rc);
         }
+        nb->pending_valid = 0u;
+        finish_pending_response(nb, ok, code, now_ms);
+        return;
     }
     else if (nb->pending_op == NET_BOARD_OP_FP_ENROLL)
     {
@@ -1785,6 +1817,13 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
             {
                 sb_init(&sb, pagebuf, sizeof(pagebuf));
                 sb_u64(&sb, (uint64_t)res->page);
+                if (nb->pending_reply_sent == 0u)
+                {
+                    nb->pending_reply_sent = 1u;
+                    respond_reply(nb, (uint64_t)nb->pending_seq, "FPADD",
+                                  nb->pending_payload, nb->pending_payload_len,
+                                  "{\"status\":\"WAIT\"}");
+                }
                 nb->pending_valid = 0u;
                 touch_admin(nb, now_ms);
                 nb->stat_admin_ok++;
@@ -1796,26 +1835,8 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
         {
             code = fp_terminal_code(res->rc);
         }
-    }
-
-    if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL)
-    {
         nb->pending_valid = 0u;
-        if (ok == 0)
-        {
-            nb->stat_admin_fail++;
-            (void)terminal_event(nb, "CARDADD", 0, "", code, now_ms);
-        }
-        return;
-    }
-    if (nb->pending_op == NET_BOARD_OP_FP_ENROLL)
-    {
-        nb->pending_valid = 0u;
-        if (ok == 0)
-        {
-            nb->stat_admin_fail++;
-            (void)terminal_event(nb, "FPADD", 0, "", code, now_ms);
-        }
+        finish_pending_response(nb, ok, code, now_ms);
         return;
     }
 
@@ -2141,13 +2162,13 @@ void net_board_loop(net_board_t *nb, uint32_t now_ms)
         {
             uint8_t was_reply_sent = nb->pending_reply_sent;
             uint8_t op = nb->pending_op;
-            if (nb->ops.admin_cancel != NULL)
-            {
-                nb->ops.admin_cancel(nb->ops.user);
-            }
+            /* 超时兜底：关闭会话（由 rtos_admin 置取消待处理，Input 任务取消），
+             * 不把超时当成功，也不留下本地会话与守卫不一致。 */
+            close_admin_session(nb);
             nb->pending_valid = 0u;
             if (was_reply_sent != 0u)
             {
+                nb->stat_admin_fail++;
                 (void)terminal_event(nb, (op == NET_BOARD_OP_CARD_ENROLL) ? "CARDADD" : "FPADD",
                                      0, "", (op == NET_BOARD_OP_CARD_ENROLL) ? 2u : 5u, now_ms);
             }
@@ -2169,6 +2190,7 @@ void net_board_loop(net_board_t *nb, uint32_t now_ms)
             nb->pending_valid = 0u;
             if (was_reply_sent != 0u)
             {
+                nb->stat_admin_fail++;
                 (void)terminal_event(nb, (op == NET_BOARD_OP_CARD_ENROLL) ? "CARDADD" : "FPADD",
                                      0, "", 8u, now_ms);
             }
@@ -2209,3 +2231,5 @@ void net_board_note_time(const net_board_t *nb)
 {
     (void)nb;
 }
+
+#endif /* LOCK_INTEG || NET_HOST_TEST */

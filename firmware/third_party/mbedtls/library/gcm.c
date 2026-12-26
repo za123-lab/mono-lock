@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  NIST SP800-38D compliant GCM implementation
  *
@@ -1360,3 +1361,5 @@ exit:
 #endif /* MBEDTLS_SELF_TEST && MBEDTLS_AES_C */
 
 #endif /* MBEDTLS_GCM_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

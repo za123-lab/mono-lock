@@ -147,7 +147,26 @@ typedef struct
     uint8_t  stage;      /* 进度：卡片=1等待贴卡；指纹=2找空闲页 3采集1 4抬指 5采集2 6合并 7保存 8核对 9删除 10删后核对 */
     int      last_rc;    /* 最近一次已结束管理操作的最终结果：0=成功，负值=失败/取消/超时 */
     uint16_t last_page;  /* 最近一次指纹录入/删除操作的目标页号；无则 LOCK_INTEG_ADMIN_PAGE_NONE */
+    uint8_t  last_uid[10]; /* 最近一次录卡成功捕获的真实 UID（失败/未录卡时 last_uid_len=0） */
+    uint8_t  last_uid_len; /* 4/7/10；0=无 */
 } lock_integ_admin_status_t;
+
+/* 联网层只读快照（STAT/PWINFO/CARDS/FPCNT 单一来源；不改变任何裁决/权限状态）。
+ * 返回 0=业务已初始化；-1=lock_integ 尚未完成初始化（调用方不得把未就绪当就绪）。 */
+typedef struct
+{
+    uint8_t  state;          /* lock_auth_state（0..8） */
+    uint16_t cards;          /* 已登记卡数 */
+    uint16_t fps;            /* 已登记指纹数 */
+    uint32_t pin_bound_user; /* 普通 PIN 归属用户，0=未绑定 */
+} lock_integ_net_snapshot_t;
+int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out);
+
+/* 05 认证事件窗口实例（板端 SYNC 回放/实时推送共用同一窗口；不复制、不另存）。 */
+lock_event_window_t *lock_integ_event_window(void);
+/* 为非认证事件（CARDADD/FPADD 终态事件）预留递增事件号；返回 0 成功，-1 未初始化/耗尽/落盘失败。
+ * 与认证事件共用 s_evwin.last_id 高水位，避免事件号冲突/重启复用；不写入认证事件窗口。 */
+int lock_integ_event_reserve(uint64_t *id_out);
 
 void lock_integ_admin_status(lock_integ_admin_status_t *out);
 

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Generic SSL/TLS messaging layer functions
  *  (record layer + retransmission state machine)
@@ -6617,3 +6618,5 @@ void mbedtls_ssl_pend_fatal_alert(mbedtls_ssl_context *ssl,
 }
 
 #endif /* MBEDTLS_SSL_TLS_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

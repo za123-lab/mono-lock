@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA persistent key storage
  */
@@ -479,3 +480,5 @@ psa_status_t mbedtls_psa_storage_inject_entropy(const unsigned char *seed,
 /****************************************************************/
 
 #endif /* MBEDTLS_PSA_CRYPTO_STORAGE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

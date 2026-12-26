@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Public Key layer for writing key files and structures
  *
@@ -629,3 +630,5 @@ cleanup:
 #endif /* MBEDTLS_PEM_WRITE_C */
 
 #endif /* MBEDTLS_PK_WRITE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Core bignum functions
  *
@@ -1238,3 +1239,5 @@ void mbedtls_mpi_core_gcd_modinv_odd(mbedtls_mpi_uint *G,
 }
 
 #endif /* MBEDTLS_BIGNUM_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

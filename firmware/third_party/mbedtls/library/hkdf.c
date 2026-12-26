@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  HKDF implementation -- RFC 5869
  *
@@ -159,3 +160,5 @@ exit:
 }
 
 #endif /* MBEDTLS_HKDF_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

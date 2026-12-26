@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA crypto layer on top of Mbed TLS crypto
  */
@@ -9530,3 +9531,5 @@ psa_status_t psa_crypto_local_output_free(psa_crypto_local_output_t *local_outpu
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

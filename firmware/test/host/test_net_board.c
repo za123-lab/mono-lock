@@ -18,8 +18,6 @@ typedef struct
     int session_close_count;
     uint32_t last_sid;
     uint32_t last_mask;
-    int unlock_rc;
-    int unlock_calls;
 
     int submit_rc;
     int submit_count;
@@ -141,13 +139,6 @@ static void op_cancel(void *u)
     fake_t *f = (fake_t *)u;
     f->cancel_count++;
 }
-static int op_unlock(void *u, uint32_t sid)
-{
-    fake_t *f = (fake_t *)u;
-    (void)sid;
-    f->unlock_calls++;
-    return f->unlock_rc;
-}
 static int op_sync_plan(void *u, uint64_t after, uint32_t *count, int *conflict)
 {
     fake_t *f = (fake_t *)u;
@@ -235,7 +226,6 @@ static void setup(fake_t *f, net_board_ops_t *ops)
     ops->admin_submit = op_submit;
     ops->admin_poll = op_poll;
     ops->admin_cancel = op_cancel;
-    ops->remote_unlock = op_unlock;
     ops->sync_plan = op_sync_plan;
     ops->sync_next = op_sync_next;
     ops->event_reserve = op_event_reserve;
@@ -351,7 +341,7 @@ int main(void)
         CHECK(f.session_open_count == 0);
     }
 
-    /* 9. 锁定到期后正确口令登录成功，会话打开（掩码 0x7E）。 */
+    /* 9. 锁定到期后正确口令登录成功，会话打开（掩码 0xFE：含 op7 远程开锁）。 */
     now += NET_BOARD_LOCKOUT_MS + 1u;
     f.unix_ms += (uint64_t)(NET_BOARD_LOCKOUT_MS + 1u);
     seq++;
@@ -401,51 +391,88 @@ int main(void)
     HAS(&f, "\"code\":13");
     CHECK(nb.stat_admin_fail == 1u);
 
-    /* 12. CARDADD：立即 WAIT；录入期间其他指令 BUSY；终态成功发 CARDADD OK 事件。 */
-    seq++;
-    snprintf(line, sizeof(line),
-             "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"CARDADD\",\"payload\":{\"userId\":7}}\n",
-             (unsigned)seq);
-    feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
-    CHECK(nb.pending_valid == 1u);
-    CHECK(f.last_req.op == NET_BOARD_OP_CARD_ENROLL);
-    seq++;
-    snprintf(line, sizeof(line),
-             "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"111111\"}}\n",
-             (unsigned)seq);
-    feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
-    CHECK(f.submit_count == 3); /* 仅前两次 SETPW + 本次 CARDADD，不因 BUSY 再提交 */
-    memset(&f.poll_res, 0, sizeof(f.poll_res));
-    f.poll_res.req_id = f.last_req.req_id;
-    f.poll_res.op = NET_BOARD_OP_CARD_ENROLL;
-    f.poll_res.rc = 0;
-    f.poll_res.uid[0] = 0xA1u; f.poll_res.uid[1] = 0xB2u;
-    f.poll_res.uid[2] = 0xC3u; f.poll_res.uid[3] = 0xD4u;
-    f.poll_res.uid_len = 4u;
-    f.poll_has = 1;
-    net_board_loop(&nb, now);
-    EXPECT(&f,
-           "\x1e{\"v\":6,\"id\":3,\"kind\":\"event\",\"op\":\"CARDADD\",\"payload\":{\"status\":\"OK\",\"uid\":\"A1B2C3D4\"},\"ts\":1798296300001}\n");
-    CHECK(nb.pending_valid == 0u);
+    /* 12. CARDADD：提交后等 ACCEPTED 才回 WAIT；录入期间其他指令 BUSY；FINAL 带真实 UID 发终态事件。 */
+    {
+        uint32_t cardadd_seq;
+        char exp[256];
+        seq++;
+        cardadd_seq = seq;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"CARDADD\",\"payload\":{\"userId\":7}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, ""); /* 入队≠受理：ACCEPTED 前不回 WAIT */
+        CHECK(nb.pending_valid == 1u);
+        CHECK(f.last_req.op == NET_BOARD_OP_CARD_ENROLL);
+        /* ACCEPTED：回 WAIT，仍等待终态 */
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_CARD_ENROLL;
+        f.poll_res.kind = NET_BOARD_RES_ACCEPTED;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"CARDADD\",\"payload\":{\"status\":\"WAIT\"}}\n",
+                 (unsigned)cardadd_seq);
+        EXPECT(&f, exp);
+        CHECK(nb.pending_valid == 1u);
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"111111\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        HAS(&f, "\"v\":6");
+        CHECK(f.submit_count == 3); /* 仅前两次 SETPW + 本次 CARDADD，不因 BUSY 再提交 */
+        /* FINAL：真实 UID → 终态事件 OK（不再回 WAIT） */
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_CARD_ENROLL;
+        f.poll_res.kind = NET_BOARD_RES_FINAL;
+        f.poll_res.rc = 0;
+        f.poll_res.uid[0] = 0xA1u; f.poll_res.uid[1] = 0xB2u;
+        f.poll_res.uid[2] = 0xC3u; f.poll_res.uid[3] = 0xD4u;
+        f.poll_res.uid_len = 4u;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        EXPECT(&f,
+               "\x1e{\"v\":6,\"id\":3,\"kind\":\"event\",\"op\":\"CARDADD\",\"payload\":{\"status\":\"OK\",\"uid\":\"A1B2C3D4\"},\"ts\":1798296300001}\n");
+        CHECK(nb.pending_valid == 0u);
+    }
 
-    /* 13. FPADD：WAIT + 终态事件 OK page 3。 */
-    seq++;
-    snprintf(line, sizeof(line),
-             "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPADD\",\"payload\":{}}\n",
-             (unsigned)seq);
-    feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
-    CHECK(nb.pending_valid == 1u);
-    f.poll_res.req_id = f.last_req.req_id;
-    f.poll_res.op = NET_BOARD_OP_FP_ENROLL;
-    f.poll_res.rc = 0;
-    f.poll_res.page = 3u;
-    f.poll_has = 1;
-    net_board_loop(&nb, now);
-    EXPECT(&f,
-           "\x1e{\"v\":6,\"id\":4,\"kind\":\"event\",\"op\":\"FPADD\",\"payload\":{\"status\":\"OK\",\"page\":3},\"ts\":1798296300001}\n");
+    /* 13. FPADD：ACCEPTED → WAIT；FINAL → 终态事件 OK page 3。 */
+    {
+        uint32_t fpadd_seq;
+        char exp[256];
+        seq++;
+        fpadd_seq = seq;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPADD\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(nb.pending_valid == 1u);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_FP_ENROLL;
+        f.poll_res.kind = NET_BOARD_RES_ACCEPTED;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"FPADD\",\"payload\":{\"status\":\"WAIT\"}}\n",
+                 (unsigned)fpadd_seq);
+        EXPECT(&f, exp);
+        f.poll_res.kind = NET_BOARD_RES_FINAL;
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_FP_ENROLL;
+        f.poll_res.rc = 0;
+        f.poll_res.page = 3u;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        EXPECT(&f,
+               "\x1e{\"v\":6,\"id\":4,\"kind\":\"event\",\"op\":\"FPADD\",\"payload\":{\"status\":\"OK\",\"page\":3},\"ts\":1798296300001}\n");
+    }
 
     /* 14. FPDEL：等真实删除终态才回包；失败 -3 → code 5。 */
     seq++;
@@ -495,23 +522,46 @@ int main(void)
     HAS(&f, "\"v\":6");
     CHECK(nb.stat_admin_ok == 5u);
 
-    /* 16. UNLOCK：转共享入口；-23 → BUSY 1。 */
+    /* 16. UNLOCK：经 rtos_admin op=7；ACCEPTED 忽略，FINAL 成功回 {}，-23 → BUSY 1。 */
     seq++;
     snprintf(line, sizeof(line),
              "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"UNLOCK\",\"payload\":{}}\n",
              (unsigned)seq);
-    f.unlock_rc = 0;
     feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
-    CHECK(f.unlock_calls == 1);
+    EXPECT(&f, "");
+    CHECK(f.last_req.op == NET_BOARD_OP_REMOTE_UNLOCK);
+    memset(&f.poll_res, 0, sizeof(f.poll_res));
+    f.poll_res.req_id = f.last_req.req_id;
+    f.poll_res.op = NET_BOARD_OP_REMOTE_UNLOCK;
+    f.poll_res.kind = NET_BOARD_RES_ACCEPTED;
+    f.poll_res.rc = 0;
+    f.poll_has = 1;
+    net_board_loop(&nb, now);
+    EXPECT(&f, ""); /* ACCEPTED 不提前回包 */
+    CHECK(nb.pending_valid == 1u);
+    f.poll_res.kind = NET_BOARD_RES_FINAL;
+    f.poll_res.req_id = f.last_req.req_id;
+    f.poll_res.op = NET_BOARD_OP_REMOTE_UNLOCK;
+    f.poll_res.rc = 0;
+    f.poll_has = 1;
+    net_board_loop(&nb, now);
+    HAS(&f, "\"op\":\"UNLOCK\"");
+    CHECK(nb.pending_valid == 0u);
     seq++;
     snprintf(line, sizeof(line),
              "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"UNLOCK\",\"payload\":{}}\n",
              (unsigned)seq);
-    f.unlock_rc = -23;
     feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
-    CHECK(f.unlock_calls == 2);
+    EXPECT(&f, "");
+    CHECK(f.last_req.op == NET_BOARD_OP_REMOTE_UNLOCK);
+    memset(&f.poll_res, 0, sizeof(f.poll_res));
+    f.poll_res.req_id = f.last_req.req_id;
+    f.poll_res.op = NET_BOARD_OP_REMOTE_UNLOCK;
+    f.poll_res.kind = NET_BOARD_RES_FINAL;
+    f.poll_res.rc = -23;
+    f.poll_has = 1;
+    net_board_loop(&nb, now);
+    HAS(&f, "\"code\":1");
 
     /* 17. TIME 请求：校时并回 {}。 */
     seq++;
@@ -544,7 +594,7 @@ int main(void)
              "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"CARDADD\",\"payload\":{}}\n",
              (unsigned)seq);
     feed(&nb, &f, line, now);
-    HAS(&f, "\"v\":6");
+    EXPECT(&f, "");
     CHECK(nb.pending_valid == 1u);
     {
         int closes = f.session_close_count;

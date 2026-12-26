@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  * Common and shared functions used by multiple modules in the Mbed TLS
  * library.
@@ -256,3 +257,5 @@ mbedtls_ms_time_t mbedtls_ms_time(void)
 #error "No mbedtls_ms_time available"
 #endif
 #endif /* MBEDTLS_HAVE_TIME && !MBEDTLS_PLATFORM_MS_TIME_ALT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  FIPS-197 compliant AES implementation
  *
@@ -2354,3 +2355,5 @@ exit:
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_AES_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

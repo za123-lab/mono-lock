@@ -328,6 +328,39 @@ function resolveDirs(args) {
   return { outDir, headerPath, certDir };
 }
 
+/**
+ * 生成 01 net_link 的本地联网配置头（firmware/include/net_link.local.h，*.local.h 已忽略）。
+ * 与配对头同源，避免 WiFi/网关地址出现两份不一致配置；口令绝不写日志。
+ */
+export function writeNetLinkHeader(linkHeaderPath, state) {
+  const content = `/*
+ * 本文件由 tools/net-provision.mjs 自动生成，含现场 WiFi 口令；禁止提交/外传。
+ * 生成时间：${state.generatedAt}
+ * 设备：${state.deviceId}  网关：${state.gatewayHost}:${state.gatewayPort}
+ */
+#ifndef NET_LINK_LOCAL_H
+#define NET_LINK_LOCAL_H
+#define NET_LINK_SSID "${cEscape(state.ssid)}"
+#define NET_LINK_PWD "${cEscape(state.wifiPassword)}"
+#define NET_LINK_HOST "${cEscape(state.gatewayHost)}"
+#define NET_LINK_PORT ${Number(state.gatewayPort)}u
+#define NET_LINK_RETRY_MIN_MS 3000u
+#define NET_LINK_RETRY_MAX_MS 30000u
+#endif /* NET_LINK_LOCAL_H */
+`;
+  fs.mkdirSync(path.dirname(linkHeaderPath), { recursive: true });
+  fs.writeFileSync(linkHeaderPath, content, { mode: 0o600 });
+}
+
+function netLinkHeaderPath(headerPath) {
+  const realProvision = path.resolve(ROOT, "firmware", "config", "net_provision.local.h");
+  if (path.resolve(headerPath) === realProvision) {
+    return path.join(ROOT, "firmware", "include", "net_link.local.h");
+  }
+  // 测试/自定义 --header 时写到同目录，避免污染工程内的本地联网配置。
+  return path.join(path.dirname(path.resolve(headerPath)), "net_link.local.h");
+}
+
 export function cmdInit(args) {
   const { outDir, headerPath, certDir } = resolveDirs(args);
   const prev = loadState(outDir) ?? {};
@@ -383,6 +416,7 @@ export function cmdInit(args) {
   };
   saveState(outDir, state);
   writeProvisionHeader(headerPath, state, certDir);
+  writeNetLinkHeader(netLinkHeaderPath(headerPath), state);
   writeGatewayEnv(path.join(outDir, "gateway.env"), state, certDir);
   printSummary(state, outDir, headerPath, certDir);
 }
@@ -407,6 +441,7 @@ export function cmdWifi(args) {
   assert(fs.existsSync(path.join(certDir, "device.crt")), "证书不存在，请先 init");
   saveState(outDir, state);
   writeProvisionHeader(headerPath, state, certDir);
+  writeNetLinkHeader(netLinkHeaderPath(headerPath), state);
   writeGatewayEnv(path.join(outDir, "gateway.env"), state, certDir);
   printSummary(state, outDir, headerPath, certDir);
 }

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Error message information
  *
@@ -876,3 +877,5 @@ void mbedtls_strerror(int ret, char *buf, size_t buflen)
 #endif /* MBEDTLS_ERROR_C */
 
 #endif /* MBEDTLS_ERROR_C || MBEDTLS_ERROR_STRERROR_DUMMY */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

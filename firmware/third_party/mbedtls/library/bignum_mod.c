@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /**
  *  Modular bignum functions
  *
@@ -392,3 +393,5 @@ cleanup:
 }
 
 #endif /* MBEDTLS_BIGNUM_C && MBEDTLS_ECP_WITH_MPI_UINT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

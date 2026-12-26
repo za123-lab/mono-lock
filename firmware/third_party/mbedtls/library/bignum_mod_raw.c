@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Low-level modular bignum functions
  *
@@ -274,3 +275,5 @@ void mbedtls_mpi_mod_raw_neg(mbedtls_mpi_uint *X,
 }
 
 #endif /* MBEDTLS_BIGNUM_C && MBEDTLS_ECP_WITH_MPI_UINT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

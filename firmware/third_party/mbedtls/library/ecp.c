@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Elliptic curves over GF(p): generic functions
  *
@@ -3672,3 +3673,5 @@ cleanup:
 #endif /* !MBEDTLS_ECP_ALT */
 
 #endif /* MBEDTLS_ECP_LIGHT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

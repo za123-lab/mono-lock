@@ -57,4 +57,15 @@ library/: aes asn1parse asn1write base64 bignum bignum_core bignum_mod bignum_mo
   重新用 ARMCC 5 编译全部 `library/*.c` 与 `net_tls.c/net_auth.c` → 跑
   `bash tools/run-net-v6-tests.sh`（真实 Node 网关 TLS 1.3 双向认证 + v6 链路）→ 记录新版本资源表。
 - 禁止在本目录写入任何站点 WiFi 口令、设备私钥、管理口令或本地证书；配对产物只写入
-  `.security/net/` 与 `firmware/config/net_provision.local.h`（均已 gitignore）。
+  `.security/net/`、`firmware/config/net_provision.local.h` 与 `firmware/include/net_link.local.h`（均已 gitignore）。
+
+## 第 42 轮整机集成适配（勿在升级时丢失）
+
+- 每个 `library/*.c` 顶部/底部加了编译门控 `#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)`：
+  默认 Keil 构建不编译 Mbed TLS（保持默认 HEX 零回归），`LOCK_INTEG` 整机联网构建才编译；
+  主机测试脚本用 `-DNET_MBEDTLS_BUILD`。升级覆盖 vendor 源后需重新加门控。
+- `include/mbedtls/mbedtls_config.h` 已替换为转发到 `firmware/include/net_mbedtls_config.h` 的入口
+  （Keil 无需字符串宏 `MBEDTLS_CONFIG_FILE`）。
+- `net_mbedtls_config.h` 出站分片 `MBEDTLS_SSL_OUT_CONTENT_LEN=1536`（记录不超过 ESP CIPSEND 2048）；
+  `MBEDTLS_PLATFORM_STD_TIME/STD_EXIT=0` + `MBEDTLS_PLATFORM_EXIT_ALT`，由 `net_tls_init()` 注入
+  可信时间与停机回调，不依赖 MicroLIB `time()/exit()`。

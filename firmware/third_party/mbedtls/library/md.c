@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /**
  * \file md.c
  *
@@ -1106,3 +1107,5 @@ cleanup:
 #endif /* MBEDTLS_MD_C */
 
 #endif /* MBEDTLS_MD_LIGHT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -361,7 +361,7 @@
               <MiscControls />
               <Define>STM32F40_41xxx,STM32F407xx,HSE_VALUE=8000000,USE_HAL_DRIVER</Define>
               <Undefine />
-              <IncludePath>..\third_party\stm32cubef4\Drivers\CMSIS\Device\ST\STM32F4xx\Include;..\third_party\stm32cubef4\Drivers\CMSIS\Include;..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Inc;..\third_party\freertos\include;..\third_party\freertos\port;..\include;.\RTE\Device\STM32F407ZE</IncludePath>
+              <IncludePath>..\third_party\stm32cubef4\Drivers\CMSIS\Device\ST\STM32F4xx\Include;..\third_party\stm32cubef4\Drivers\CMSIS\Include;..\third_party\stm32cubef4\Drivers\STM32F4xx_HAL_Driver\Inc;..\third_party\freertos\include;..\third_party\freertos\port;..\include;..\config;..\third_party\mbedtls\include;.\RTE\Device\STM32F407ZE</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -472,6 +472,12 @@
             <File><FileName>lock_store_w25q.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_store_w25q.c</FilePath></File>
             <File><FileName>rtos_admin.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_admin.c</FilePath></File>
             <File><FileName>rtos_store.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_store.c</FilePath></File>
+            <File><FileName>net_time.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_time.c</FilePath></File>
+            <File><FileName>net_tls.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_tls.c</FilePath></File>
+            <File><FileName>net_auth.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_auth.c</FilePath></File>
+            <File><FileName>net_board.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_board.c</FilePath></File>
+            <File><FileName>net_board_port.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_board_port.c</FilePath></File>
+            <File><FileName>net_task.c</FileName><FileType>1</FileType><FilePath>..\src\app\net_task.c</FilePath></File>
           </Files></Group>
         <Group><GroupName>FreeRTOS</GroupName><Files>
             <File><FileName>tasks.c</FileName><FileType>1</FileType><FilePath>..\third_party\freertos\tasks.c</FilePath></File>
@@ -506,7 +512,67 @@
             <File><FileName>RTE_Device.h</FileName><FileType>5</FileType><FilePath>RTE\Device\STM32F407ZE\RTE_Device.h</FilePath></File>
             <File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>RTE\Device\STM32F407ZE\system_stm32f4xx.c</FilePath></File>
             <File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>RTE\Device\STM32F407ZE\startup_stm32f40_41xxx.s</FilePath></File>
-          </Files></Group></Groups>
+          </Files></Group>
+        <Group><GroupName>MbedTLS</GroupName><Files>
+            <File><FileName>aes.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\aes.c</FilePath></File>
+            <File><FileName>asn1parse.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\asn1parse.c</FilePath></File>
+            <File><FileName>asn1write.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\asn1write.c</FilePath></File>
+            <File><FileName>base64.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\base64.c</FilePath></File>
+            <File><FileName>bignum.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\bignum.c</FilePath></File>
+            <File><FileName>bignum_core.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\bignum_core.c</FilePath></File>
+            <File><FileName>bignum_mod.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\bignum_mod.c</FilePath></File>
+            <File><FileName>bignum_mod_raw.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\bignum_mod_raw.c</FilePath></File>
+            <File><FileName>block_cipher.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\block_cipher.c</FilePath></File>
+            <File><FileName>cipher.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\cipher.c</FilePath></File>
+            <File><FileName>cipher_wrap.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\cipher_wrap.c</FilePath></File>
+            <File><FileName>constant_time.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\constant_time.c</FilePath></File>
+            <File><FileName>ecdh.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ecdh.c</FilePath></File>
+            <File><FileName>ecdsa.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ecdsa.c</FilePath></File>
+            <File><FileName>ecp.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ecp.c</FilePath></File>
+            <File><FileName>ecp_curves.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ecp_curves.c</FilePath></File>
+            <File><FileName>error.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\error.c</FilePath></File>
+            <File><FileName>gcm.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\gcm.c</FilePath></File>
+            <File><FileName>hkdf.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\hkdf.c</FilePath></File>
+            <File><FileName>md.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\md.c</FilePath></File>
+            <File><FileName>memory_buffer_alloc.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\memory_buffer_alloc.c</FilePath></File>
+            <File><FileName>oid.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\oid.c</FilePath></File>
+            <File><FileName>pem.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pem.c</FilePath></File>
+            <File><FileName>pk.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pk.c</FilePath></File>
+            <File><FileName>pk_ecc.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pk_ecc.c</FilePath></File>
+            <File><FileName>pk_wrap.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pk_wrap.c</FilePath></File>
+            <File><FileName>pkcs5.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pkcs5.c</FilePath></File>
+            <File><FileName>pkparse.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pkparse.c</FilePath></File>
+            <File><FileName>pkwrite.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\pkwrite.c</FilePath></File>
+            <File><FileName>platform.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\platform.c</FilePath></File>
+            <File><FileName>platform_util.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\platform_util.c</FilePath></File>
+            <File><FileName>psa_crypto.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto.c</FilePath></File>
+            <File><FileName>psa_crypto_aead.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_aead.c</FilePath></File>
+            <File><FileName>psa_crypto_cipher.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_cipher.c</FilePath></File>
+            <File><FileName>psa_crypto_client.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_client.c</FilePath></File>
+            <File><FileName>psa_crypto_driver_wrappers_no_static.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_driver_wrappers_no_static.c</FilePath></File>
+            <File><FileName>psa_crypto_ecp.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_ecp.c</FilePath></File>
+            <File><FileName>psa_crypto_hash.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_hash.c</FilePath></File>
+            <File><FileName>psa_crypto_mac.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_mac.c</FilePath></File>
+            <File><FileName>psa_crypto_random.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_random.c</FilePath></File>
+            <File><FileName>psa_crypto_rsa.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_rsa.c</FilePath></File>
+            <File><FileName>psa_crypto_slot_management.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_slot_management.c</FilePath></File>
+            <File><FileName>psa_crypto_storage.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_crypto_storage.c</FilePath></File>
+            <File><FileName>psa_util.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\psa_util.c</FilePath></File>
+            <File><FileName>sha256.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\sha256.c</FilePath></File>
+            <File><FileName>ssl_ciphersuites.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_ciphersuites.c</FilePath></File>
+            <File><FileName>ssl_client.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_client.c</FilePath></File>
+            <File><FileName>ssl_msg.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_msg.c</FilePath></File>
+            <File><FileName>ssl_ticket.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_ticket.c</FilePath></File>
+            <File><FileName>ssl_tls.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_tls.c</FilePath></File>
+            <File><FileName>ssl_tls13_client.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_tls13_client.c</FilePath></File>
+            <File><FileName>ssl_tls13_generic.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_tls13_generic.c</FilePath></File>
+            <File><FileName>ssl_tls13_keys.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\ssl_tls13_keys.c</FilePath></File>
+            <File><FileName>version.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\version.c</FilePath></File>
+            <File><FileName>version_features.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\version_features.c</FilePath></File>
+            <File><FileName>x509.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\x509.c</FilePath></File>
+            <File><FileName>x509_crt.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\x509_crt.c</FilePath></File>
+          </Files></Group>
+      </Groups>
     </Target>
     </Targets>
 

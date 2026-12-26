@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  * ASN.1 buffer writing functionality
  *
@@ -438,3 +439,5 @@ mbedtls_asn1_named_data *mbedtls_asn1_store_named_data(
     return cur;
 }
 #endif /* MBEDTLS_ASN1_WRITE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

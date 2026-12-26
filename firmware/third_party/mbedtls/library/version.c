@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Version information
  *
@@ -30,3 +31,5 @@ void mbedtls_version_get_string_full(char *string)
 }
 
 #endif /* MBEDTLS_VERSION_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

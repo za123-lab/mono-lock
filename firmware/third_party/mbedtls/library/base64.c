@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  RFC 1521 base64 encoding/decoding
  *
@@ -320,3 +321,5 @@ int mbedtls_base64_self_test(int verbose)
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_BASE64_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

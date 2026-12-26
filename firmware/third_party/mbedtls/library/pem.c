@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Privacy Enhanced Mail (PEM) decoding
  *
@@ -552,3 +553,5 @@ int mbedtls_pem_write_buffer(const char *header, const char *footer,
 }
 #endif /* MBEDTLS_PEM_WRITE_C */
 #endif /* MBEDTLS_PEM_PARSE_C || MBEDTLS_PEM_WRITE_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

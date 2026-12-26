@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /**
  * \file block_cipher.c
  *
@@ -205,3 +206,5 @@ int mbedtls_block_cipher_encrypt(mbedtls_block_cipher_context_t *ctx,
 }
 
 #endif /* MBEDTLS_BLOCK_CIPHER_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Elliptic curve Diffie-Hellman
  *
@@ -694,3 +695,5 @@ int mbedtls_ecdh_calc_secret(mbedtls_ecdh_context *ctx, size_t *olen,
 #endif
 }
 #endif /* MBEDTLS_ECDH_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

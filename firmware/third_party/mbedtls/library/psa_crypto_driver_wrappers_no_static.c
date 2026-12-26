@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Functions to delegate cryptographic operations to an available
  *  and appropriate accelerator.
@@ -254,3 +255,5 @@ psa_status_t psa_driver_wrapper_get_builtin_key(
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

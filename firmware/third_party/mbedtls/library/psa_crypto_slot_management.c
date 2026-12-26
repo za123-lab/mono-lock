@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA crypto layer on top of Mbed TLS crypto
  */
@@ -1135,3 +1136,5 @@ void mbedtls_psa_get_stats(mbedtls_psa_stats_t *stats)
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

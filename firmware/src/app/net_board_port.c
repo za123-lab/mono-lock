@@ -1,9 +1,21 @@
+#ifdef LOCK_INTEG
 /*
- * net_board_port —— 板端联网链路总装（目标固件胶水层；主机测试不编译本文件）。
+ * net_board_port —— 板端联网链路总装（第 42 轮整机集成）。
  *
- * 依据：docs/04、docs/07、docs/39、docs/40。
- * 说明：本文件包含本地配对头（含 WiFi 口令/设备私钥），仅在 NET_PROVISION_LOCAL
- *       构建中启用；未配对构建为占位实现，不发起联网。
+ * 所有权统一（docs/38 §8、docs/40 §5）：
+ *   - USART3 + ESP-01 STA 状态机由 01 的 net_link.c 独占（net_link_start/net_link_loop/
+ *     net_link_tcp_send/net_link_tcp_up）；本文件不再直接碰 bsp_usart3/net_esp_sta，
+ *     只注册 net_link_tls_t 回调（on_tcp/on_rx/on_tx_done）作为 TLS 字节流上层；
+ *   - 本文件负责 net_time（bsp_rtc + BKP DR1 可信标记）、net_tls（Mbed TLS 3.6.8
+ *     TLS 1.3 双向认证）、net_board（v6 会话）与 net_auth（管理口令 PBKDF2）；
+ *   - 业务数据/事件/管理操作全部经 lock_integ 只读快照/事件窗口与 rtos_admin_*，
+ *     不复制第二套认证或权限状态；
+ *   - 仅由独立 Net 任务调用 net_board_port_loop()（非阻塞，10ms）；Input 任务不再泵
+ *     net_link，也不在 2 KiB 栈上执行 TLS 握手。
+ *
+ * 本地配对配置来自未入库的 firmware/config/net_provision.local.h（NET_PROVISION_LOCAL）；
+ * 联网配置来自未入库的 firmware/include/net_link.local.h（NET_LINK_HAVE_LOCAL_CFG）。
+ * 未配对构建为空翻译单元（默认构建/未配对镜像零回归）。
  */
 #include <string.h>
 
@@ -12,9 +24,9 @@
 #include "net_tls.h"
 #include "net_board.h"
 #include "net_auth.h"
-#include "net_esp_sta.h"
+#include "net_link.h"
+#include "net_link_cfg.h"
 #include "bsp_rtc.h"
-#include "bsp_usart3.h"
 #include "lock_integ.h"
 #include "rtos_admin.h"
 #include "stm32f4xx_hal.h"
@@ -31,25 +43,21 @@
 #define PORT_LOCKOUT_DR          RTC_BKP_DR2
 #define PORT_LOCKOUT_MAGIC       0x4C4B0000u
 
-static net_time_t       s_time;
-static net_esp_sta_t    s_sta;
-static net_esp_sta_cfg_t s_esp_cfg;
-static net_esp_sta_cb_t s_esp_cb;
-static net_tls_t        s_tls;
-static net_board_t      s_board;
-static net_board_port_hooks_t s_hooks;
-static net_auth_cfg_t   s_auth;
-static uint8_t          s_salt[NET_AUTH_SALT_MAX];
-static uint8_t          s_hash[NET_AUTH_HASH_MAX];
+static net_time_t        s_time;
+static net_tls_t         s_tls;
+static net_board_t       s_board;
+static net_auth_cfg_t    s_auth;
+static uint8_t           s_salt[NET_AUTH_SALT_MAX];
+static uint8_t           s_hash[NET_AUTH_HASH_MAX];
+static net_esp_sta_cfg_t s_link_cfg;
+static net_link_tls_t    s_link_tls;
 
 static RTC_HandleTypeDef s_bkp;
 static uint8_t  s_inited;
-static uint8_t  s_esp_inited;
-static uint8_t  s_own_usart3;
-static uint8_t  s_tcp_up;
-static uint8_t  s_need_tls;
 static uint8_t  s_tls_started;
 static uint8_t  s_board_started;
+static uint8_t  s_need_tls;
+static uint8_t  s_link_restart_pending;
 static uint32_t s_reconnect_at_ms;
 static uint32_t s_last_now_ms;
 static uint32_t s_last_error;
@@ -170,19 +178,24 @@ static int rng_hw(void *ctx, uint8_t *out, size_t len)
     return 0;
 }
 
-/* ---- TLS 发送回调（经 net_esp_sta 异步 CIPSEND） ---- */
+/* ---- TLS 发送回调（经 01 net_link TCP 通道异步 CIPSEND） ---- */
 
 static int port_tls_tx(void *io, const uint8_t *data, size_t len)
 {
     int rc;
     (void)io;
 
-    if (net_esp_sta_state(&s_sta) != NET_ESP_STA_ONLINE)
+    if (net_link_tcp_up() == 0)
     {
         return -1;
     }
-    rc = net_esp_sta_send(&s_sta, data, len, s_last_now_ms, 2000u);
-    return (rc == 0) ? 0 : NET_TLS_IO_BUSY;
+    rc = net_link_tcp_send(data, len, 2000u);
+    if (rc == 0)
+    {
+        return 0;
+    }
+    /* TCP 仍在线时发送失败按“暂时忙”处理，由 net_tls 下一拍重试；链路断开会回调 on_tcp(0)。 */
+    return (net_link_tcp_up() != 0) ? NET_TLS_IO_BUSY : -1;
 }
 
 /* ---- 管理口令验证（PBKDF2-HMAC-SHA256 加盐哈希） ---- */
@@ -223,27 +236,35 @@ static int port_lockout_save(void *user, uint8_t fails, uint32_t until_unix)
     return 0;
 }
 
-/* ---- net_board ops 绑定 01 接口 ---- */
+/* ---- net_board ops 绑定 01 lock_integ/rtos_admin ---- */
 
 static int port_stat(void *user, uint8_t *state, uint16_t *cards, uint16_t *fps)
 {
+    lock_integ_net_snapshot_t snap;
     (void)user;
-    if ((s_hooks.stat == NULL) || (s_hooks.stat(s_hooks.ctx, state, cards, fps) != 0))
+
+    /* 业务就绪判断：lock_integ 未完成初始化前 STAT 返回 BUSY，不把未就绪当就绪。 */
+    if (lock_integ_net_snapshot(&snap) != 0)
     {
         return -1;
     }
+    *state = snap.state;
+    *cards = snap.cards;
+    *fps = snap.fps;
     return 0;
 }
 
 static int port_session_open(void *user, uint32_t session_id, uint32_t op_mask)
 {
     (void)user;
-    return rtos_admin_session_open(session_id, op_mask);
+    /* AUTH 成功：绑定 op1..op7（含远程开锁）守卫。 */
+    return rtos_admin_auth_open(session_id);
 }
 
 static void port_session_close(void *user, uint32_t session_id)
 {
     (void)user;
+    /* 只在 Input 上下文取消进行中的异步操作（rtos_admin 置 cancel_pending）。 */
     rtos_admin_session_close(session_id);
 }
 
@@ -277,17 +298,17 @@ static int port_admin_poll(void *user, net_board_admin_result_t *res)
     {
         return 0;
     }
+    memset(res, 0, sizeof(*res));
     res->req_id = rr.req_id;
     res->op = rr.op;
     res->rc = rr.rc;
     res->page = rr.page;
-    res->uid_len = 0u;
-    if ((rr.op == NET_BOARD_OP_CARD_ENROLL) && (rr.rc == 0) && (s_hooks.last_uid != NULL))
+    res->kind = (rr.kind == RTOS_ADMIN_RES_ACCEPTED) ? NET_BOARD_RES_ACCEPTED
+                                                      : NET_BOARD_RES_FINAL;
+    if (rr.uid_len <= sizeof(res->uid))
     {
-        if (s_hooks.last_uid(s_hooks.ctx, res->uid, &res->uid_len) != 0)
-        {
-            res->uid_len = 0u;
-        }
+        memcpy(res->uid, rr.uid, rr.uid_len);
+        res->uid_len = rr.uid_len;
     }
     return 1;
 }
@@ -295,62 +316,61 @@ static int port_admin_poll(void *user, net_board_admin_result_t *res)
 static void port_admin_cancel(void *user)
 {
     (void)user;
-    lock_integ_admin_cancel();
-}
-
-static int port_remote_unlock(void *user, uint32_t session_id)
-{
-    (void)user;
-    if (s_hooks.remote_unlock == NULL)
-    {
-        return -1;
-    }
-    return s_hooks.remote_unlock(s_hooks.ctx, session_id);
+    /* 不在 Net 任务直接进 lock_integ 静态状态：只置取消待处理，由 Input 任务取消。 */
+    rtos_admin_session_close(0u);
 }
 
 static int port_pw_info(void *user, uint32_t *user_id)
 {
+    lock_integ_net_snapshot_t snap;
     (void)user;
-    if (s_hooks.pw_info == NULL)
+    if (lock_integ_net_snapshot(&snap) != 0)
     {
         return -1;
     }
-    return s_hooks.pw_info(s_hooks.ctx, user_id);
+    *user_id = snap.pin_bound_user;
+    return 0;
 }
 
 static int port_cards_count(void *user, uint16_t *count)
 {
+    lock_integ_net_snapshot_t snap;
     (void)user;
-    if (s_hooks.cards_count == NULL)
+    if (lock_integ_net_snapshot(&snap) != 0)
     {
         return -1;
     }
-    return s_hooks.cards_count(s_hooks.ctx, count);
+    *count = snap.cards;
+    return 0;
 }
 
 static int port_fpcnt(void *user, uint16_t *count)
 {
+    lock_integ_net_snapshot_t snap;
     (void)user;
-    if (s_hooks.fpcnt == NULL)
+    if (lock_integ_net_snapshot(&snap) != 0)
     {
         return -1;
     }
-    return s_hooks.fpcnt(s_hooks.ctx, count);
+    *count = snap.fps;
+    return 0;
 }
 
 static int port_sync_plan(void *user, uint64_t after_id, uint32_t *count, int *conflict)
 {
     lock_event_sync_plan_t plan;
+    lock_event_window_t *w;
     int rc;
     (void)user;
 
     *count = 0u;
     *conflict = 0;
-    if (s_hooks.evwin == NULL)
+    w = lock_integ_event_window();
+    if (w == NULL)
     {
         return 0;
     }
-    rc = lock_event_window_sync_plan(s_hooks.evwin, (lock_sequence_t)after_id, &plan);
+    rc = lock_event_window_sync_plan(w, (lock_sequence_t)after_id, &plan);
     if (rc == LOCK_EVENT_CONFLICT)
     {
         *conflict = 1;
@@ -387,15 +407,17 @@ static void map_event(const lock_event_t *src, net_board_event_t *dst)
 static int port_sync_next(void *user, uint64_t after_id, uint32_t *index_io, net_board_event_t *ev)
 {
     lock_event_t lev;
+    lock_event_window_t *w;
     int rc;
     (void)user;
 
-    if (s_hooks.evwin == NULL)
+    w = lock_integ_event_window();
+    if (w == NULL)
     {
         return 0;
     }
     memset(&lev, 0, sizeof(lev));
-    rc = lock_event_window_sync_next(s_hooks.evwin, (lock_sequence_t)after_id, index_io, &lev);
+    rc = lock_event_window_sync_next(w, (lock_sequence_t)after_id, index_io, &lev);
     if (rc == 1)
     {
         map_event(&lev, ev);
@@ -407,16 +429,18 @@ static int port_sync_next(void *user, uint64_t after_id, uint32_t *index_io, net
 static int port_live_poll(void *user, uint64_t after_cursor, net_board_event_t *ev)
 {
     lock_event_t lev;
+    lock_event_window_t *w;
     uint32_t idx = 0u;
     int rc;
     (void)user;
 
-    if (s_hooks.evwin == NULL)
+    w = lock_integ_event_window();
+    if (w == NULL)
     {
         return 0;
     }
     memset(&lev, 0, sizeof(lev));
-    rc = lock_event_window_sync_next(s_hooks.evwin, (lock_sequence_t)after_cursor, &idx, &lev);
+    rc = lock_event_window_sync_next(w, (lock_sequence_t)after_cursor, &idx, &lev);
     if (rc == 1)
     {
         map_event(&lev, ev);
@@ -427,21 +451,8 @@ static int port_live_poll(void *user, uint64_t after_cursor, net_board_event_t *
 
 static int port_event_reserve(void *user, uint64_t *id)
 {
-    uint64_t next;
     (void)user;
-
-    if (s_hooks.evwin == NULL)
-    {
-        return -1;
-    }
-    next = s_hooks.evwin->last_id + 1u;
-    if (next > LOCK_EVENT_ID_MAX)
-    {
-        return -1;
-    }
-    s_hooks.evwin->last_id = next;
-    *id = next;
-    return 0;
+    return lock_integ_event_reserve(id);
 }
 
 static int port_time_set(void *user, uint32_t unix_sec)
@@ -492,65 +503,50 @@ static int port_board_write(void *user, const uint8_t *data, size_t len)
     return -1;
 }
 
-/* ---- ESP-01 回调 ---- */
+/* ---- 01 net_link 上层回调（TLS 字节流） ---- */
 
-static int esp_write(void *user, const uint8_t *data, size_t len)
-{
-    (void)user;
-    return (bsp_usart3_send(data, (uint32_t)len, 20u) == 0) ? 0 : -1;
-}
+static void port_close_upper(void);
 
-static void esp_on_state(void *user, net_esp_sta_state_t state)
-{
-    (void)user;
-    (void)state;
-}
-
-static void esp_on_ip(void *user, const char *ip)
-{
-    (void)user;
-    (void)ip;
-}
-
-static void esp_on_tcp(void *user, int connected)
+static void port_link_on_tcp(void *user, int connected)
 {
     (void)user;
     if (connected != 0)
     {
-        s_tcp_up = 1u;
         s_need_tls = 1u;
     }
     else
     {
-        s_tcp_up = 0u;
-        s_need_tls = 0u;
-        if (s_tls_started != 0u)
-        {
-            net_tls_close(&s_tls);
-            s_tls_started = 0u;
-        }
-        if (s_board_started != 0u)
-        {
-            net_board_connection_down(&s_board);
-            s_board_started = 0u;
-        }
+        port_close_upper();
     }
 }
 
-static size_t esp_on_rx(void *user, const uint8_t *data, size_t len)
+static size_t port_link_on_rx(void *user, const uint8_t *data, size_t len)
 {
     int rc;
     (void)user;
 
-    if ((s_tcp_up == 0u) || (s_tls_started == 0u))
+    if (s_tls_started == 0u)
     {
-        return len; /* 尚未进入 TLS 的明文/噪声丢弃，不送业务层 */
+        return len; /* TLS 尚未建立：密文/噪声丢弃，不送 v6 业务层 */
     }
     rc = net_tls_feed(&s_tls, data, len);
-    return (rc > 0) ? (size_t)rc : 0u;
+    if (rc < 0)
+    {
+        /* 接收环溢出/失步：断开并延迟重启链路，不解析半截数据。 */
+        s_last_error = (uint32_t)NET_TLS_ERR_OVERFLOW;
+        port_close_upper();
+        s_link_restart_pending = 1u;
+        s_reconnect_at_ms = s_last_now_ms + PORT_RECONNECT_DELAY_MS;
+        if (s_reconnect_at_ms == 0u)
+        {
+            s_reconnect_at_ms = 1u;
+        }
+        return len;
+    }
+    return (size_t)rc;
 }
 
-static void esp_on_tx_done(void *user, int ok)
+static void port_link_on_tx_done(void *user, int ok)
 {
     (void)user;
     if (s_tls_started != 0u)
@@ -561,9 +557,8 @@ static void esp_on_tx_done(void *user, int ok)
 
 /* ---- 连接管理 ---- */
 
-static void port_link_fail(uint32_t now_ms, uint32_t err)
+static void port_close_upper(void)
 {
-    s_last_error = err;
     if (s_tls_started != 0u)
     {
         net_tls_close(&s_tls);
@@ -575,12 +570,14 @@ static void port_link_fail(uint32_t now_ms, uint32_t err)
         s_board_started = 0u;
     }
     s_need_tls = 0u;
-    s_tcp_up = 0u;
-    if (s_esp_inited != 0u)
-    {
-        net_esp_sta_stop(&s_sta, now_ms);
-        s_esp_inited = 0u;
-    }
+}
+
+static void port_link_fail(uint32_t now_ms, uint32_t err)
+{
+    s_last_error = err;
+    port_close_upper();
+    /* TLS 失败/超时后 TCP 可能仍在，延迟 5 s 重启 01 net_link 状态机（重新 CWJAP/CIPSTART）。 */
+    s_link_restart_pending = 1u;
     s_reconnect_at_ms = now_ms + PORT_RECONNECT_DELAY_MS;
     if (s_reconnect_at_ms == 0u)
     {
@@ -588,9 +585,23 @@ static void port_link_fail(uint32_t now_ms, uint32_t err)
     }
 }
 
+static int port_business_ready(void)
+{
+    lock_integ_net_snapshot_t snap;
+    return (lock_integ_net_snapshot(&snap) == 0) ? 1 : 0;
+}
+
 static void port_start_tls(uint32_t now_ms)
 {
     net_tls_cfg_t cfg;
+
+    s_need_tls = 0u;
+    /* 业务就绪判断：lock_integ 初始化完成前不发起握手/管理链路（STAT 也拒绝未就绪）。 */
+    if (port_business_ready() == 0)
+    {
+        s_need_tls = 1u; /* 下一拍再试，不把未就绪当就绪 */
+        return;
+    }
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.ca_pem = NET_CFG_CA_PEM;
@@ -603,25 +614,12 @@ static void port_start_tls(uint32_t now_ms)
     cfg.time_now = port_time_now;
     cfg.handshake_timeout_ms = NET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS;
 
-    s_need_tls = 0u;
     if (net_tls_init(&s_tls, &cfg) != 0)
     {
         port_link_fail(now_ms, (uint32_t)NET_TLS_ERR_CERT);
         return;
     }
     s_tls_started = 1u;
-}
-
-void net_board_port_set_hooks(const net_board_port_hooks_t *hooks)
-{
-    if (hooks == NULL)
-    {
-        memset(&s_hooks, 0, sizeof(s_hooks));
-    }
-    else
-    {
-        s_hooks = *hooks;
-    }
 }
 
 int net_board_port_init(void)
@@ -633,19 +631,18 @@ int net_board_port_init(void)
     uint32_t sec;
 
     memset(&s_time, 0, sizeof(s_time));
-    memset(&s_sta, 0, sizeof(s_sta));
     memset(&s_tls, 0, sizeof(s_tls));
     memset(&s_board, 0, sizeof(s_board));
+    memset(&s_link_cfg, 0, sizeof(s_link_cfg));
+    memset(&s_link_tls, 0, sizeof(s_link_tls));
     s_inited = 0u;
-    s_esp_inited = 0u;
-    s_tcp_up = 0u;
-    s_need_tls = 0u;
     s_tls_started = 0u;
     s_board_started = 0u;
+    s_need_tls = 0u;
+    s_link_restart_pending = 0u;
     s_reconnect_at_ms = 0u;
     s_last_now_ms = 0u;
     s_last_error = 0u;
-    s_own_usart3 = 1u;
 
     if ((hex_parse(NET_CFG_ADMIN_SALT_HEX, s_salt, sizeof(s_salt), &slen) != 0) ||
         (hex_parse(NET_CFG_ADMIN_HASH_HEX, s_hash, sizeof(s_hash), &hlen) != 0) ||
@@ -692,7 +689,6 @@ int net_board_port_init(void)
     bops.admin_submit = port_admin_submit;
     bops.admin_poll = port_admin_poll;
     bops.admin_cancel = port_admin_cancel;
-    bops.remote_unlock = port_remote_unlock;
     bops.pw_info = port_pw_info;
     bops.cards_count = port_cards_count;
     bops.fpcnt = port_fpcnt;
@@ -709,88 +705,66 @@ int net_board_port_init(void)
         return -1;
     }
 
-    s_esp_cfg.ssid = NET_CFG_WIFI_SSID;
-    s_esp_cfg.password = NET_CFG_WIFI_PASSWORD;
-    s_esp_cfg.gateway_host = NET_CFG_GATEWAY_HOST;
-    s_esp_cfg.gateway_port = (uint16_t)NET_CFG_GATEWAY_PORT;
-    s_esp_cfg.retry_min_ms = 3000u;
-    s_esp_cfg.retry_max_ms = 30000u;
-    memset(&s_esp_cb, 0, sizeof(s_esp_cb));
-    s_esp_cb.write = esp_write;
-    s_esp_cb.on_state = esp_on_state;
-    s_esp_cb.on_ip = esp_on_ip;
-    s_esp_cb.on_tcp = esp_on_tcp;
-    s_esp_cb.on_rx = esp_on_rx;
-    s_esp_cb.on_tx_done = esp_on_tx_done;
-    if (net_esp_sta_init(&s_sta, &s_esp_cfg, &s_esp_cb) != 0)
+    /* 统一所有权：USART3/ESP 状态机由 01 net_link 独占；本层只挂 TLS 字节流回调。 */
+    s_link_tls.user = &s_tls;
+    s_link_tls.on_tcp = port_link_on_tcp;
+    s_link_tls.on_rx = port_link_on_rx;
+    s_link_tls.on_state = NULL;
+    s_link_tls.on_tx_done = port_link_on_tx_done;
+
+    s_link_cfg.ssid = NET_LINK_SSID;
+    s_link_cfg.password = NET_LINK_PWD;
+    s_link_cfg.gateway_host = NET_LINK_HOST;
+    s_link_cfg.gateway_port = (uint16_t)NET_LINK_PORT;
+    s_link_cfg.retry_min_ms = (uint32_t)NET_LINK_RETRY_MIN_MS;
+    s_link_cfg.retry_max_ms = (uint32_t)NET_LINK_RETRY_MAX_MS;
+    if (net_link_start(&s_link_cfg, &s_link_tls) != 0)
     {
-        s_last_error = (uint32_t)NET_BOARD_WIRE_MAX;
+        s_last_error = 0x4E4C0001u; /* 本地联网配置非法/空：不联网、不报成功 */
         return -1;
     }
-    s_esp_inited = 1u;
     s_inited = 1u;
     return 0;
 }
 
-void net_board_port_feed_esp(const uint8_t *data, size_t len, uint32_t now_ms)
-{
-    if (s_inited != 0u)
-    {
-        net_esp_sta_feed(&s_sta, data, len, now_ms);
-    }
-}
-
 void net_board_port_loop(uint32_t now_ms)
 {
+    uint32_t sec;
+
     if (s_inited == 0u)
     {
         return;
     }
     s_last_now_ms = now_ms;
 
-    if (s_own_usart3 != 0u)
-    {
-        uint8_t buf[256];
-        uint32_t n;
-        uint8_t rounds;
+    /* 1) 01 独占的 USART3/ESP 状态机泵（唯一所有者）。 */
+    net_link_loop(now_ms);
 
-        bsp_usart3_service();
-        for (rounds = 0u; rounds < 4u; rounds++)
-        {
-            n = bsp_usart3_read(buf, (uint32_t)sizeof(buf));
-            if (n == 0u)
-            {
-                break;
-            }
-            net_esp_sta_feed(&s_sta, buf, (size_t)n, now_ms);
-        }
+    /* 2) 可信时间同步到 lock_integ（集成 init 会清时钟，因此每拍按可信 RTC 续上）。 */
+    sec = net_time_now(&s_time);
+    if (sec != 0u)
+    {
+        lock_integ_set_clock(sec, 1u);
     }
 
-    if ((s_esp_inited == 0u) && (s_reconnect_at_ms != 0u) &&
+    /* 3) TLS 失败后的延迟重启（重新走 01 net_link_start，不绕过其状态机）。 */
+    if ((s_link_restart_pending != 0u) &&
         ((int32_t)(now_ms - s_reconnect_at_ms) >= 0))
     {
-        s_reconnect_at_ms = 0u;
-        if (net_esp_sta_init(&s_sta, &s_esp_cfg, &s_esp_cb) == 0)
+        s_link_restart_pending = 0u;
+        if (net_link_start(&s_link_cfg, &s_link_tls) != 0)
         {
-            s_esp_inited = 1u;
-        }
-        else
-        {
-            s_reconnect_at_ms = now_ms + PORT_RECONNECT_DELAY_MS;
+            s_last_error = 0x4E4C0002u;
         }
     }
 
-    if (s_esp_inited != 0u)
-    {
-        net_esp_sta_loop(&s_sta, now_ms);
-    }
-
-    if ((s_need_tls != 0u) && (s_esp_inited != 0u) &&
-        (net_esp_sta_state(&s_sta) == NET_ESP_STA_ONLINE))
+    /* 4) TCP 已通 → 业务就绪后启动 TLS 1.3 双向认证。 */
+    if ((s_need_tls != 0u) && (net_link_tcp_up() != 0))
     {
         port_start_tls(now_ms);
     }
 
+    /* 5) 推进 TLS 握手/收发；成功后把解密字节交 v6 会话引擎。 */
     if (s_tls_started != 0u)
     {
         int ts = net_tls_loop(&s_tls, now_ms);
@@ -853,28 +827,13 @@ int net_board_port_time_calibrate_local(uint32_t unix_sec)
 
 void net_board_port_stop(uint32_t now_ms)
 {
+    (void)now_ms;
     if (s_inited == 0u)
     {
         return;
     }
-    if (s_tls_started != 0u)
-    {
-        net_tls_close(&s_tls);
-        s_tls_started = 0u;
-    }
-    if (s_board_started != 0u)
-    {
-        net_board_connection_down(&s_board);
-        s_board_started = 0u;
-    }
-    if (s_esp_inited != 0u)
-    {
-        net_esp_sta_stop(&s_sta, now_ms);
-        s_esp_inited = 0u;
-    }
-    s_need_tls = 0u;
-    s_tcp_up = 0u;
-    s_reconnect_at_ms = 0u;
+    port_close_upper();
+    s_link_restart_pending = 0u;
     s_inited = 0u;
 }
 
@@ -885,7 +844,9 @@ int net_board_port_online(void)
 
 int net_board_port_ready(void)
 {
-    return ((net_board_hello_done(&s_board) != 0) && (net_board_synced(&s_board) != 0) &&
+    return ((port_business_ready() != 0) &&
+            (net_board_hello_done(&s_board) != 0) &&
+            (net_board_synced(&s_board) != 0) &&
             (s_board.stat_sent != 0u)) ? 1 : 0;
 }
 
@@ -894,15 +855,10 @@ uint32_t net_board_port_last_error(void)
     return s_last_error;
 }
 
-#else /* 未配对占位构建 */
+#else /* 未配对构建 */
 
-void net_board_port_set_hooks(const net_board_port_hooks_t *hooks) { (void)hooks; }
 int net_board_port_init(void) { return -1; }
 void net_board_port_loop(uint32_t now_ms) { (void)now_ms; }
-void net_board_port_feed_esp(const uint8_t *data, size_t len, uint32_t now_ms)
-{
-    (void)data; (void)len; (void)now_ms;
-}
 int net_board_port_time_calibrate_local(uint32_t unix_sec) { (void)unix_sec; return -1; }
 void net_board_port_stop(uint32_t now_ms) { (void)now_ms; }
 int net_board_port_online(void) { return 0; }
@@ -910,3 +866,4 @@ int net_board_port_ready(void) { return 0; }
 uint32_t net_board_port_last_error(void) { return 0xFFFFFFFFu; }
 
 #endif
+#endif /* LOCK_INTEG */

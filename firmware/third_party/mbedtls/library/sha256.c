@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  FIPS-180-2 compliant SHA-256 implementation
  *
@@ -985,3 +986,5 @@ int mbedtls_sha224_self_test(int verbose)
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_SHA256_C || MBEDTLS_SHA224_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

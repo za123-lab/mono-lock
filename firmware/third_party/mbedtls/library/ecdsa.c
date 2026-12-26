@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Elliptic curve DSA
  *
@@ -961,3 +962,5 @@ void mbedtls_ecdsa_restart_free(mbedtls_ecdsa_restart_ctx *ctx)
 #endif /* MBEDTLS_ECP_RESTARTABLE */
 
 #endif /* MBEDTLS_ECDSA_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

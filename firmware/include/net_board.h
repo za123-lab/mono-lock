@@ -33,7 +33,7 @@
 #define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
 #define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
 #define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
-#define NET_BOARD_ADMIN_OP_MASK   0x7Eu   /* bit1..bit6：改密/解绑/录卡/删卡/录指纹/删指纹 */
+#define NET_BOARD_ADMIN_OP_MASK   0xFEu  /* bit1..bit7：改密/解绑/录卡/删卡/录指纹/删指纹/远程开锁 */
 
 /* 管理操作号（与 lock_integ_admin_op_t 一致；本头不引入 lock_integ.h）。 */
 #define NET_BOARD_OP_PIN_SET      1u
@@ -41,6 +41,11 @@
 #define NET_BOARD_OP_CARD_REVOKE  4u
 #define NET_BOARD_OP_FP_ENROLL    5u
 #define NET_BOARD_OP_FP_DELETE    6u
+#define NET_BOARD_OP_REMOTE_UNLOCK 7u
+
+/* 01 rtos_admin 结果类别（与 rtos_admin.h 数值一致）。 */
+#define NET_BOARD_RES_FINAL       0u
+#define NET_BOARD_RES_ACCEPTED    1u
 
 /* 事件窗口事件（由 ops.sync_next/live_poll 提供，与 lock_event_t 字段对应）。 */
 #define NET_BOARD_EV_UNLOCK       0u
@@ -77,7 +82,8 @@ typedef struct
     uint8_t  op;
     int32_t  rc;         /* 0=成功；负值同 lock_integ 错误码 */
     uint16_t page;
-    uint8_t  uid[10];    /* CARDADD 成功终态 UID（01 接口补充后填入；无则 uid_len=0） */
+    uint8_t  kind;       /* NET_BOARD_RES_FINAL / NET_BOARD_RES_ACCEPTED */
+    uint8_t  uid[10];    /* CARDADD 成功终态真实 UID（无则 uid_len=0） */
     uint8_t  uid_len;
 } net_board_admin_result_t;
 
@@ -103,11 +109,8 @@ typedef struct
     int (*admin_submit)(void *user, const net_board_admin_req_t *req);
     /* 结果轮询（01 rtos_admin_take_result）：1=取到，0=无。 */
     int (*admin_poll)(void *user, net_board_admin_result_t *res);
-    /* 断线取消进行中的异步管理操作（01 lock_integ_admin_cancel）。 */
+    /* 断线取消进行中的异步管理操作（01 接线：rtos_admin_session_close 后由 Input 取消）。 */
     void (*admin_cancel)(void *user);
-
-    /* 远程开锁共享入口（01 接线）：0=已受理，负值错误（-8 未授权/-23 忙/-1 参数）。 */
-    int (*remote_unlock)(void *user, uint32_t session_id);
 
     /* 可选只读查询（NULL → 返回 BUSY 1）。 */
     int (*pw_info)(void *user, uint32_t *user_id); /* 0=成功，*user_id=0 表示未绑定 */

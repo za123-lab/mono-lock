@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Public Key abstraction layer
  *
@@ -1600,3 +1601,5 @@ mbedtls_pk_type_t mbedtls_pk_get_type(const mbedtls_pk_context *ctx)
 }
 
 #endif /* MBEDTLS_PK_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Buffer-based memory allocator
  *
@@ -749,3 +750,5 @@ cleanup:
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_MEMORY_BUFFER_ALLOC_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

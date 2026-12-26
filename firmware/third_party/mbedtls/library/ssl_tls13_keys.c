@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  TLS 1.3 key schedule
  *
@@ -2018,3 +2019,5 @@ exit:
 #endif /* defined(MBEDTLS_SSL_KEYING_MATERIAL_EXPORT) */
 
 #endif /* MBEDTLS_SSL_PROTO_TLS1_3 */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

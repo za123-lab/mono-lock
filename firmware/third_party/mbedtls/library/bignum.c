@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Multi-precision integer library
  *
@@ -2556,3 +2557,5 @@ cleanup:
 #endif /* MBEDTLS_SELF_TEST */
 
 #endif /* MBEDTLS_BIGNUM_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

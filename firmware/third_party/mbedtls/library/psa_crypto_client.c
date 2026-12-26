@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  PSA crypto client code
  */
@@ -20,3 +21,5 @@ void psa_reset_key_attributes(psa_key_attributes_t *attributes)
 }
 
 #endif /* MBEDTLS_PSA_CRYPTO_CLIENT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  ECC setters for PK.
  *
@@ -259,3 +260,5 @@ int mbedtls_pk_ecc_set_pubkey(mbedtls_pk_context *pk, const unsigned char *pub, 
 }
 
 #endif /* MBEDTLS_PK_C && MBEDTLS_PK_HAVE_ECC_KEYS */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

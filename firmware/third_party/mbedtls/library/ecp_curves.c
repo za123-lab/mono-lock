@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  Elliptic curves over GF(p): curve-specific data and functions
  *
@@ -6123,3 +6124,5 @@ int mbedtls_ecp_modulus_setup(mbedtls_mpi_mod_modulus *N,
 
 #endif /* !MBEDTLS_ECP_ALT */
 #endif /* MBEDTLS_ECP_LIGHT */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

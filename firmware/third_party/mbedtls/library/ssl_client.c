@@ -1,3 +1,4 @@
+#if defined(LOCK_INTEG) || defined(NET_MBEDTLS_BUILD)
 /*
  *  TLS 1.2 and 1.3 client-side functions
  *
@@ -1021,3 +1022,5 @@ cleanup:
 
 #endif /* MBEDTLS_SSL_PROTO_TLS1_3 || MBEDTLS_SSL_PROTO_TLS1_2 */
 #endif /* MBEDTLS_SSL_CLI_C */
+
+#endif /* LOCK_INTEG || NET_MBEDTLS_BUILD */

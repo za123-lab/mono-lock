@@ -40,12 +40,12 @@ MB_INC=(
 )
 
 echo "[net-v6] building unit tests..."
-"${CC_BIN}" -std=c11 -Wall -Wextra -Werror -O1 \
+"${CC_BIN}" -std=c11 -Wall -Wextra -Werror -O1 -DNET_HOST_TEST \
     -I"${ROOT}/firmware/include" \
     "${ROOT}/firmware/src/app/net_time.c" \
     "${ROOT}/firmware/test/host/test_net_time.c" \
     -o "${BUILD_DIR}/test_net_time${EXE_SUFFIX}"
-"${CC_BIN}" -std=c11 -Wall -Wextra -Werror -O1 \
+"${CC_BIN}" -std=c11 -Wall -Wextra -Werror -O1 -DNET_HOST_TEST \
     -I"${ROOT}/firmware/include" \
     "${ROOT}/firmware/src/app/net_board.c" \
     "${ROOT}/firmware/test/host/test_net_board.c" \
@@ -57,7 +57,7 @@ echo "[net-v6] building Mbed TLS 3.6.8 subset (host)..."
 for f in "${ROOT}"/firmware/third_party/mbedtls/library/*.c; do
     b="$(basename "${f}" .c)"
     if [ ! -f "${MB_DIR}/${b}.o" ] || [ "${f}" -nt "${MB_DIR}/${b}.o" ]; then
-        "${CC_BIN}" -std=c11 -O1 "${MB_INC[@]}" -c "${f}" -o "${MB_DIR}/${b}.o"
+        "${CC_BIN}" -std=c11 -O1 -DNET_MBEDTLS_BUILD "${MB_INC[@]}" -c "${f}" -o "${MB_DIR}/${b}.o"
     fi
 done
 
@@ -68,7 +68,7 @@ CLIENT_SRC=(
     "${ROOT}/firmware/src/app/net_auth.c"
     "${ROOT}/firmware/test/host/net_host_client.c"
 )
-"${CC_BIN}" -std=c11 -Wall -Wextra -O1 "${MB_INC[@]}" \
+"${CC_BIN}" -std=c11 -Wall -Wextra -O1 -DNET_HOST_TEST "${MB_INC[@]}" \
     "${CLIENT_SRC[@]}" "${MB_DIR}"/*.o \
     -o "${BUILD_DIR}/net_host_client${EXE_SUFFIX}" ${PLAT_LIBS}
 echo "[net-v6] client: ${BUILD_DIR}/net_host_client${EXE_SUFFIX}"
