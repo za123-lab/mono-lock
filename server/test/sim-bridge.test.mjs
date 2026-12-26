@@ -30,7 +30,7 @@ test("接受合法本机模拟命令", () => {
     "finger none",
     "door far",
     "door near",
-    "advance 5000",
+
     "status",
     "reset",
   ];
@@ -49,7 +49,7 @@ test("拒绝空命令与纯空白", () => {
 });
 
 test("拒绝非白名单前缀（含大小写与近似词）", () => {
-  for (const line of ["unlock", "UNLOCK X", "hello", "keyboard 1", "x", "clear"]) {
+  for (const line of ["unlock", "UNLOCK X", "hello", "keyboard 1", "x", "clear", "advance 5000"]) {
     assert.equal(validateCmdLine(line).ok, false, `应拒绝：${line}`);
   }
 });

@@ -32,8 +32,9 @@ export const ROOT = path.resolve(here, "..", "..");
 /** 模拟器本机通道的 WebSocket 路径（与 v6 的 /v6/ws 隔离）。 */
 export const SIM_WS_PATH = "/sim/ws";
 
-/** 允许浏览器转发的 SIM-1 命令前缀白名单（严格本机模拟，不含任何解锁直写）。 */
-const CMD_WHITELIST = /^(key|press|release|card|finger|door|advance|status|reset)\b/;
+/** 允许浏览器转发的 SIM-1 命令前缀白名单（严格本机模拟，不含任何解锁直写）。
+ *  注意：不含 advance —— 时钟由桥统一推进，客户端发 advance 会被拒，杜绝多页面叠加。 */
+const CMD_WHITELIST = /^(key|press|release|card|finger|door|status|reset)\b/;
 
 /** 命令只允许字母数字、空格和键盘符号，禁止 shell 元字符（; | & $ ` 换行等）。 */
 const CMD_CHARSET = /^[A-Za-z0-9 .#*_-]+$/;
@@ -124,6 +125,10 @@ export class SimBridge {
     this.simError = null;
     this.wss = null;
     this.building = false;
+    /** true = 暂停自动推进模拟时钟（所有观看者共享）。 */
+    this.paused = false;
+    this.tickTimer = null;
+    this._lastTick = 0;
   }
 
   attach(httpServer) {
@@ -171,6 +176,8 @@ export class SimBridge {
     child.stderr.on("data", (chunk) => this._onStderr(chunk));
     child.on("spawn", () => {
       this.alive = true;
+      this.paused = false;
+      this._startTick();
       this._broadcast({ type: "hello", source: "firmware-host", wsPath: SIM_WS_PATH, simAlive: true, simError: null });
     });
     child.on("error", (err) => {
@@ -179,6 +186,7 @@ export class SimBridge {
       this._broadcast({ type: "simdown", code: null, signal: null, error: this.simError });
     });
     child.on("exit", (code, signal) => {
+      this._stopTick();
       this.alive = false;
       this.child = null;
       this._broadcast({ type: "simdown", code, signal, error: this.simError });
@@ -261,6 +269,18 @@ export class SimBridge {
       this._restart();
       return;
     }
+    if (msg.type === "pause") {
+      this.paused = Boolean(msg.paused);
+      return this._send(ws, { type: "paused", paused: this.paused });
+    }
+    if (msg.type === "skip") {
+      const ms = Number(msg.ms);
+      if (!Number.isFinite(ms) || ms <= 0 || ms > 600000) {
+        return this._send(ws, { type: "error", msg: "非法的加速时长" });
+      }
+      if (!this._write(`advance ${Math.round(ms)}`)) this._send(ws, { type: "error", msg: "模拟器未运行" });
+      return;
+    }
     if (msg.type === "ping") {
       return this._send(ws, { type: "pong", t: Date.now(), simAlive: this.alive });
     }
@@ -301,7 +321,29 @@ export class SimBridge {
     }
   }
 
+  /** 桥统一推进被模拟的设备时钟：按真实经过时间步进（补偿定时器抖动），多页面共享不叠加。 */
+  _startTick() {
+    this._stopTick();
+    this._lastTick = Date.now();
+    this.tickTimer = setInterval(() => {
+      const now = Date.now();
+      const dt = now - this._lastTick;
+      this._lastTick = now;
+      if (this.paused || !this.alive || this.clients.size === 0) return;
+      if (dt <= 0) return;
+      this._write(`advance ${Math.min(dt, 500)}`);
+    }, 100);
+  }
+
+  _stopTick() {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+
   stop() {
+    this._stopTick();
     if (this.child) {
       try {
         this.child.kill();

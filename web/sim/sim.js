@@ -76,13 +76,21 @@ function toast(text) {
 /* ── WebSocket ────────────────────────────────────── */
 const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/sim/ws`;
 let ws = null;
+let retry = 0;
+let closedByUser = false;
 
 function connect() {
   setConn(false, "连接中…");
-  ws = new WebSocket(wsUrl);
+  try {
+    ws = new WebSocket(wsUrl);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
   ws.addEventListener("open", () => {
+    retry = 0;
     setConn(true, "已连接");
-    send("status");
+    ws.send(JSON.stringify({ type: "cmd", line: "status" }));
   });
   ws.addEventListener("message", (ev) => {
     let m;
@@ -94,10 +102,28 @@ function connect() {
     onMessage(m);
   });
   ws.addEventListener("close", () => {
-    setConn(false, "已断开");
     setAlive(false);
+    if (closedByUser) {
+      setConn(false, "已断开");
+      return;
+    }
+    scheduleReconnect();
   });
-  ws.addEventListener("error", () => setConn(false, "连接失败"));
+  ws.addEventListener("error", () => {
+    // close 事件会跟随，统一在 close 里重连
+  });
+}
+
+function scheduleReconnect() {
+  retry += 1;
+  const delay = Math.min(500 * 2 ** Math.min(retry, 4), 5000);
+  setConn(false, `连接已断开，正在重连…（${Math.round(delay / 1000)}s）`);
+  if (retry === 3) {
+    toast(`连不上本机桥。若内置浏览器受限，请用系统浏览器打开 ${location.origin}/sim/index.html`);
+  }
+  setTimeout(() => {
+    if (!closedByUser) connect();
+  }, delay);
 }
 
 function onMessage(m) {
@@ -293,12 +319,18 @@ document.querySelectorAll("[data-door]").forEach((btn) => {
 });
 
 document.querySelectorAll("[data-adv]").forEach((btn) => {
-  btn.addEventListener("click", () => send(`advance ${btn.dataset.adv}`));
+  btn.addEventListener("click", () => {
+    const ms = Number(btn.dataset.adv);
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "skip", ms }));
+  });
 });
 
 els.pauseBtn.addEventListener("click", () => {
   state.paused = !state.paused;
   els.pauseBtn.textContent = state.paused ? "继续计时" : "暂停计时";
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "pause", paused: state.paused }));
+  }
   if (!state.paused && state.last) applySnapshot({ ...state.last, event: "snapshot" });
 });
 
@@ -326,4 +358,6 @@ els.restartBtn.addEventListener("click", () => {
   toast("正在重新启动模拟器…");
 });
 
+// 时钟推进由本机桥统一负责（每 200ms 一次 advance），多个页面共享同一子进程时不会叠加。
+// 页面只观察桥推来的快照；开锁/拒绝/回锁仍由固件 C 裁决。
 connect();
