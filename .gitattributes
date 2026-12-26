@@ -5,4 +5,6 @@ tools/run-lock_access.sh text eol=lf
 tools/run-lock_pin_policy.sh text eol=lf
 tools/run-lock_alert.sh text eol=lf
 tools/run-lock_event_window.sh text eol=lf
+tools/run-lock_alert_port.sh text eol=lf
 tools/run-lock_access_fault.sh text eol=lf
+tools/run-lock-pin-bridge.sh text eol=lf

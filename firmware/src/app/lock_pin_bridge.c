@@ -1,0 +1,315 @@
+#if defined(LOCK_INTEG) || defined(LOCK_PIN_BRIDGE_HOST_TEST)
+/*
+ * lock_pin_bridge.c — Agent 03「L2 密码策略接入」策略适配层实现。
+ * 见 lock_pin_bridge.h。仅做 02 lock_access × 03 lock_pin_policy 的编排与字段桥接：
+ *   - 密码/虚位/临时码判定一律调 03，不复制匹配逻辑；
+ *   - 有限次扣次与整份策略快照落盘一律调 02，不自行落盘、不维护第二套计数；
+ *   - 本地锁定/开锁窗口仍由 01 lock_auth 负责，本层只给 granted / count_failure 指示。
+ */
+#include <string.h>
+
+#include "lock_pin_bridge.h"
+
+/* ---------------- 03 校验器：复用 02 的 PIN 加盐摘要（不落盘明文） ---------------- */
+
+/* 临时码校验值固定盐；普通码校验值用 02 的 pin_salt。
+ * verify 从 verifier 前 4 字节取盐再摘要比对，故两者用同一算法即可互认。 */
+static const uint8_t s_temp_salt[LOCK_ACCESS_PIN_SALT_LEN] = { 1u, 2u, 3u, 4u };
+
+static int br_vgen(void *ctx, const uint8_t *digits, uint8_t len, lock_pin_verifier_t *out)
+{
+    (void)ctx;
+    if ((digits == NULL) || (out == NULL)) { return 0; }
+    memset(out, 0, sizeof(*out));
+    memcpy(out->bytes, s_temp_salt, LOCK_ACCESS_PIN_SALT_LEN);
+    lock_access_pin_digest(s_temp_salt, digits, len, &out->bytes[LOCK_ACCESS_PIN_SALT_LEN]);
+    return 1;
+}
+
+static int br_vver(void *ctx, const lock_pin_verifier_t *verifier,
+                   const uint8_t *digits, uint8_t len)
+{
+    lock_pin_verifier_t t;
+    uint8_t salt[LOCK_ACCESS_PIN_SALT_LEN];
+
+    (void)ctx;
+    if ((verifier == NULL) || (digits == NULL)) { return 0; }
+    memcpy(salt, verifier->bytes, LOCK_ACCESS_PIN_SALT_LEN);
+    memset(&t, 0, sizeof(t));
+    memcpy(t.bytes, salt, LOCK_ACCESS_PIN_SALT_LEN);
+    lock_access_pin_digest(salt, digits, len, &t.bytes[LOCK_ACCESS_PIN_SALT_LEN]);
+    return (memcmp(t.bytes, verifier->bytes, sizeof(t.bytes)) == 0) ? 1 : 0;
+}
+
+/* ---------------- 内部确定性随机源（演示/主机；生产由 01 注入真随机） ---------------- */
+
+static int br_fill(void *ctx, uint8_t *out, uint32_t len)
+{
+    uint32_t *seq = (uint32_t *)ctx;
+    uint32_t i;
+
+    if ((seq == NULL) || (out == NULL)) { return 0; }
+    for (i = 0u; i < len; i++)
+    {
+        *seq += 1u;
+        out[i] = (uint8_t)(((*seq) * 131u + 0x9Eu + i * 7u) & 0xFFu);
+    }
+    return 1;
+}
+
+/* ---------------- 02 普通码校验值 → 03 verifier ---------------- */
+
+/* 当 02 已配置普通码时，用其 selsalt+digest 构造 verifier；否则返回 0（全 0，不匹配任何码）。 */
+static int br_normal_verifier(const lock_access_t *acc, lock_pin_verifier_t *out)
+{
+    if (out == NULL) { return 0; }
+    memset(out, 0, sizeof(*out));
+    if ((acc == NULL) || (acc->pin_set == 0u)) { return 0; }
+    memcpy(out->bytes, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
+    memcpy(&out->bytes[LOCK_ACCESS_PIN_SALT_LEN], acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN);
+    return 1;
+}
+
+/* ---------------- 03 ↔ 02 完整策略快照字段桥接（字段一一对应） ---------------- */
+
+static void br_to_access(const lock_pin_policy_snapshot_t *in, lock_access_policy_snapshot_t *out)
+{
+    uint8_t i;
+
+    memset(out, 0, sizeof(*out));
+    out->peek_enabled = (uint8_t)((in->peek_enabled != 0u) ? 1u : 0u);
+    out->count = in->count;
+    for (i = 0u; i < in->count; i++)
+    {
+        memcpy(out->items[i].ref, in->items[i].ref, sizeof(out->items[i].ref));
+        out->items[i].expire_sec = in->items[i].expire_sec;
+        out->items[i].max_uses = in->items[i].max_uses;
+        out->items[i].left = in->items[i].left;
+        memcpy(out->items[i].verifier, in->items[i].verifier.bytes, LOCK_ACCESS_VERIFIER_BYTES);
+    }
+}
+
+static void br_from_access(const lock_access_policy_snapshot_t *in, lock_pin_policy_snapshot_t *out)
+{
+    uint8_t i;
+
+    memset(out, 0, sizeof(*out));
+    out->peek_enabled = (uint8_t)((in->peek_enabled != 0u) ? 1u : 0u);
+    out->count = in->count;
+    for (i = 0u; i < in->count; i++)
+    {
+        memcpy(out->items[i].ref, in->items[i].ref, sizeof(out->items[i].ref));
+        out->items[i].expire_sec = in->items[i].expire_sec;
+        out->items[i].max_uses = in->items[i].max_uses;
+        out->items[i].left = in->items[i].left;
+        memcpy(out->items[i].verifier.bytes, in->items[i].verifier, LOCK_PIN_POLICY_VERIFIER_BYTES);
+    }
+}
+
+/* ---------------- 绑定与初始化 ---------------- */
+
+void lock_pin_bridge_init(lock_pin_bridge_t *b, lock_pin_policy_t *pin, lock_access_t *access)
+{
+    lock_pin_verifier_if_t vif;
+    lock_pin_random_if_t rif;
+
+    if (b == NULL) { return; }
+    memset(b, 0, sizeof(*b));
+    b->pin = pin;
+    b->access = access;
+    b->rand_seq = 0u;
+
+    vif.ctx = NULL;
+    vif.generate = br_vgen;
+    vif.verify = br_vver;
+    rif.ctx = &b->rand_seq;
+    rif.fill = br_fill;
+    lock_pin_policy_bind_ifaces(pin, &vif, &rif);
+}
+
+void lock_pin_bridge_bind_random(lock_pin_bridge_t *b, const lock_pin_random_if_t *random)
+{
+    lock_pin_verifier_if_t vif;
+
+    if ((b == NULL) || (b->pin == NULL) || (random == NULL)) { return; }
+    vif.ctx = NULL;
+    vif.generate = br_vgen;
+    vif.verify = br_vver;
+    lock_pin_policy_bind_ifaces(b->pin, &vif, random);
+}
+
+/* ---------------- 启动恢复与落盘同步 ---------------- */
+
+int lock_pin_bridge_load(lock_pin_bridge_t *b)
+{
+    lock_access_policy_snapshot_t as;
+    lock_pin_policy_snapshot_t ps;
+    lock_access_rc_t rc;
+
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return (int)LOCK_ACCESS_ERR_ARG; }
+    rc = lock_access_policy_load(b->access, &as);
+    if (rc != LOCK_ACCESS_OK) { return (int)rc; }
+    br_from_access(&as, &ps);
+    if (lock_pin_policy_import(b->pin, &ps) != 1) { return (int)LOCK_ACCESS_ERR_FORMAT; }
+    return 0;
+}
+
+lock_access_rc_t lock_pin_bridge_sync_store(lock_pin_bridge_t *b,
+                                            const lock_pin_auth_result_t *pending)
+{
+    lock_pin_policy_snapshot_t ps;
+    lock_access_policy_snapshot_t as;
+
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_ACCESS_ERR_ARG; }
+    if (lock_pin_policy_export(b->pin, pending, &ps) != 1) { return LOCK_ACCESS_ERR_STATE; }
+    br_to_access(&ps, &as);
+    return lock_access_policy_store(b->access, &as);
+}
+
+/* ---------------- 认证一次提交（先落盘核销、成功才授权） ---------------- */
+
+lock_pin_auth_decision_t lock_pin_bridge_authenticate(
+    lock_pin_bridge_t *b,
+    const uint8_t *digits, uint8_t len,
+    const lock_pin_clock_t *clock,
+    const lock_auth_t *auth,
+    uint32_t now_ms,
+    lock_pin_bridge_result_t *out)
+{
+    lock_pin_verifier_t nv;
+    const lock_pin_verifier_t *nvp = NULL;
+    lock_pin_auth_result_t r;
+    lock_access_rc_t crc;
+
+    if (out != NULL) { memset(out, 0, sizeof(*out)); }
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL) || (out == NULL))
+    {
+        if (out != NULL) { out->decision = LOCK_PIN_AUTH_DENIED; }
+        return LOCK_PIN_AUTH_DENIED;
+    }
+
+    if (br_normal_verifier(b->access, &nv) != 0) { nvp = &nv; }
+
+    out->decision = lock_pin_policy_authorize(b->pin, digits, len, nvp, clock, auth, now_ms, &r);
+    out->deny_reason = r.deny_reason;
+    memcpy(out->ref, r.ref, sizeof(out->ref));
+    out->left_before = r.left_before;
+    out->left_after = r.left_after;
+
+    switch (out->decision)
+    {
+    case LOCK_PIN_AUTH_NORMAL:
+    case LOCK_PIN_AUTH_TEMP_UNLIMITED:
+        out->granted = 1u;
+        break;
+
+    case LOCK_PIN_AUTH_TEMP_FINITE:
+        /* 先 02 真实落盘核销（不依赖管理员在线），成功才 confirm 与授权。 */
+        crc = lock_access_temp_consume(b->access, r.ref, r.left_before, r.left_after);
+        if (crc != LOCK_ACCESS_OK)
+        {
+            out->granted = 0u;
+            out->store_error = 1u; /* 未知/失败写入结果：不放行、不 confirm、不计密码失败 */
+            break;
+        }
+        if (lock_pin_policy_confirm_use(b->pin, &r) != 1)
+        {
+            /* 落盘已扣但内存确认失败（理论并发）：保守不放行，仍需 01 核对余量。 */
+            out->granted = 0u;
+            out->store_error = 1u;
+            break;
+        }
+        out->granted = 1u;
+        break;
+
+    case LOCK_PIN_AUTH_DENIED:
+        out->count_failure = 1u; /* 一次提交只记一次失败，由 01 调 lock_auth_attempt(...,0) */
+        break;
+
+    case LOCK_PIN_AUTH_IGNORED_LOCKED:
+    case LOCK_PIN_AUTH_IGNORED_UNLOCKED:
+    default:
+        out->count_failure = 0u; /* 锁定中/开锁窗口内：不匹配、不续期、不计失败 */
+        break;
+    }
+    return out->decision;
+}
+
+/* ---------------- 管理便捷：增删/防窥（变更后整份快照落盘，失败回滚） ---------------- */
+
+lock_pin_temp_status_t lock_pin_bridge_temp_add(
+    lock_pin_bridge_t *b,
+    const uint8_t *pin_digits, uint8_t pin_len,
+    uint32_t expire_sec, uint16_t max_uses,
+    const lock_pin_clock_t *clock,
+    lock_pin_temp_view_t *created,
+    lock_access_rc_t *store_rc)
+{
+    lock_pin_verifier_t nv;
+    lock_pin_temp_view_t local;
+    lock_pin_temp_status_t st;
+    lock_access_rc_t rc;
+
+    if (store_rc != NULL) { *store_rc = LOCK_ACCESS_OK; }
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_PIN_TEMP_ERR_PARAM; }
+
+    (void)br_normal_verifier(b->access, &nv); /* 未设普通码时为全 0，不误判重复 */
+    st = lock_pin_policy_temp_add(b->pin, pin_digits, pin_len, expire_sec, max_uses,
+                                  clock, &nv, &local);
+    if (st != LOCK_PIN_TEMP_OK)
+    {
+        return st;
+    }
+    rc = lock_pin_bridge_sync_store(b, NULL);
+    if (rc != LOCK_ACCESS_OK)
+    {
+        (void)lock_pin_policy_temp_del(b->pin, local.ref); /* 回滚内存新增项 */
+        if (store_rc != NULL) { *store_rc = rc; }
+        return st;
+    }
+    if (created != NULL) { *created = local; }
+    return st;
+}
+
+lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char *ref,
+                                                lock_access_rc_t *store_rc)
+{
+    lock_pin_policy_snapshot_t backup;
+    lock_pin_temp_status_t st;
+    lock_access_rc_t rc;
+
+    if (store_rc != NULL) { *store_rc = LOCK_ACCESS_OK; }
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_PIN_TEMP_ERR_PARAM; }
+    if (lock_pin_policy_export(b->pin, NULL, &backup) != 1) { return LOCK_PIN_TEMP_ERR_PARAM; }
+
+    st = lock_pin_policy_temp_del(b->pin, ref);
+    if (st != LOCK_PIN_TEMP_OK) { return st; }
+
+    rc = lock_pin_bridge_sync_store(b, NULL);
+    if (rc != LOCK_ACCESS_OK)
+    {
+        (void)lock_pin_policy_import(b->pin, &backup); /* 落盘失败：回滚内存删除 */
+        if (store_rc != NULL) { *store_rc = rc; }
+    }
+    return st;
+}
+
+int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled)
+{
+    lock_pin_policy_snapshot_t backup;
+    lock_access_rc_t rc;
+
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return (int)LOCK_ACCESS_ERR_ARG; }
+    if (lock_pin_policy_export(b->pin, NULL, &backup) != 1) { return (int)LOCK_ACCESS_ERR_STATE; }
+
+    if (lock_pin_policy_set_peek(b->pin, enabled) != 0) { return (int)LOCK_ACCESS_ERR_ARG; }
+    rc = lock_pin_bridge_sync_store(b, NULL);
+    if (rc != LOCK_ACCESS_OK)
+    {
+        (void)lock_pin_policy_import(b->pin, &backup); /* 落盘失败：回滚防窥设置 */
+        return (int)rc;
+    }
+    return 0;
+}
+
+#endif /* LOCK_INTEG || LOCK_PIN_BRIDGE_HOST_TEST */
