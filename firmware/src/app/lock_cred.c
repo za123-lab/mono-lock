@@ -1,69 +1,130 @@
 #if defined(LOCK_INTEG) || defined(LOCK_CRED_HOST_TEST)
 /*
- * 本地凭据比对实现（纯 C）。说明见 lock_cred.h。
+ * 本地凭据比对与运行时凭据表实现（纯 C）。说明见 lock_cred.h。
  *
- * ===== 如何修改默认 PIN =====
- *   改下面的 s_default_pin[LOCK_PIN_LEN]：每个元素是一位 0..9（不是 ASCII 字符）。
- *   例：想改成 654321 → {6,5,4,3,2,1}。改后必须同步 docs/05 演示说明并重跑
- *   test_lock_cred。禁止在串口/日志中回显 PIN 明文。
- *
- * ===== 如何批量增加 / 删除已登记 RFID 卡 =====
- *   每张卡在 s_cards[][LOCK_CARD_UID_LEN] 里占一行，按 log 里 uid=XXXXXXXX 的字节顺序填，
- *   例如读卡日志 uid=936A6516 → {0x93,0x6A,0x65,0x16}。
- *   增加：在数组末尾加一行；删除：删掉对应整行。LOCK_CARD_COUNT 用 sizeof 自动推导，
- *   增删行无需手改计数。仅支持 4 字节 UID；7/10 字节级联卡本版不支持（匹配一律拒绝）。
+ * 演示初始 PIN / 卡已隔离到 lock_demo_config.c（批量增删说明也在那里）。
+ * 02 组可在运行时用 lock_cred_set_table() 注入动态凭据表覆盖演示配置，
+ * 传 NULL 则回落演示初始配置。匹配只遍历当前生效表，不访问硬件与持久化。
  */
 #include <stddef.h>
+#include <string.h>
 #include "lock_cred.h"
+#include "lock_demo_config.h"
 
-/* 演示默认 PIN "123456"（6 位，保留前导零语义）。改法见文件顶部注释。 */
-static const uint8_t s_default_pin[LOCK_PIN_LEN] = { 1u, 2u, 3u, 4u, 5u, 6u };
+static lock_cred_table_t s_table;   /* 当前生效凭据表 */
+static uint8_t           s_loaded;  /* 0=尚未加载（或清除注入后待回落演示配置） */
 
-/* 已登记卡 UID 白名单（4 字节）；来自 2026-12-25 现场读到的四张卡。批量增删见顶部注释。 */
-static const uint8_t s_cards[][LOCK_CARD_UID_LEN] =
+static void cred_ensure_loaded(void)
 {
-    { 0x93u, 0x6Au, 0x65u, 0x16u }, /* A: uid=936A6516 */
-    { 0x53u, 0x3Au, 0x58u, 0x16u }, /* B: uid=533A5816 */
-    { 0x43u, 0x1Fu, 0x64u, 0x16u }, /* C: uid=431F6416 */
-    { 0x43u, 0xC0u, 0x56u, 0x16u }  /* D: uid=43C05616 */
-};
+    if (s_loaded == 0u)
+    {
+        lock_cred_table_from_demo(&s_table);
+        s_loaded = 1u;
+    }
+}
 
-#define LOCK_CARD_COUNT ((uint32_t)(sizeof(s_cards) / sizeof(s_cards[0])))
+void lock_cred_table_init_empty(lock_cred_table_t *t)
+{
+    if (t == NULL)
+    {
+        return;
+    }
+    memset(t, 0, sizeof(*t));
+}
+
+void lock_cred_table_from_demo(lock_cred_table_t *t)
+{
+    if (t == NULL)
+    {
+        return;
+    }
+    lock_demo_config_load(t);
+}
+
+void lock_cred_set_table(const lock_cred_table_t *t)
+{
+    if (t == NULL)
+    {
+        s_loaded = 0u; /* 清除注入：下次比对回落到演示初始配置 */
+        return;
+    }
+    s_table = *t;
+    s_loaded = 1u;
+}
+
+const lock_cred_table_t *lock_cred_get_table(void)
+{
+    cred_ensure_loaded();
+    return &s_table;
+}
 
 int lock_cred_pin_match(const uint8_t *digits, uint8_t len)
 {
     uint8_t i;
+    uint8_t j;
+    uint8_t n;
 
     if ((digits == NULL) || (len != (uint8_t)LOCK_PIN_LEN))
     {
         return 0;
     }
-    for (i = 0u; i < (uint8_t)LOCK_PIN_LEN; i++)
+    cred_ensure_loaded();
+    n = s_table.pin_count;
+    if (n > (uint8_t)LOCK_CRED_MAX_PINS)
     {
-        if (digits[i] != s_default_pin[i])
+        n = (uint8_t)LOCK_CRED_MAX_PINS;
+    }
+    for (i = 0u; i < n; i++)
+    {
+        int match = 1;
+
+        if (s_table.pins[i].valid == 0u)
         {
-            return 0;
+            continue;
+        }
+        for (j = 0u; j < (uint8_t)LOCK_PIN_LEN; j++)
+        {
+            if (digits[j] != s_table.pins[i].digits[j])
+            {
+                match = 0;
+                break;
+            }
+        }
+        if (match != 0)
+        {
+            return 1;
         }
     }
-    return 1;
+    return 0;
 }
 
 int lock_cred_card_match(const uint8_t *uid, uint8_t uid_len)
 {
-    uint32_t c;
     uint8_t i;
+    uint8_t j;
+    uint8_t n;
 
     if ((uid == NULL) || (uid_len != (uint8_t)LOCK_CARD_UID_LEN))
     {
         return 0;
     }
-    for (c = 0u; c < LOCK_CARD_COUNT; c++)
+    cred_ensure_loaded();
+    n = s_table.card_count;
+    if (n > (uint8_t)LOCK_CRED_MAX_CARDS)
+    {
+        n = (uint8_t)LOCK_CRED_MAX_CARDS;
+    }
+    for (i = 0u; i < n; i++)
     {
         int match = 1;
 
-        for (i = 0u; i < (uint8_t)LOCK_CARD_UID_LEN; i++)
+        if (s_table.cards[i].valid == 0u)
         {
-            if (uid[i] != s_cards[c][i])
+            continue;
+        }
+        for (j = 0u; j < (uint8_t)LOCK_CARD_UID_LEN; j++)
+        {
+            if (uid[j] != s_table.cards[i].uid[j])
             {
                 match = 0;
                 break;
@@ -82,3 +143,4 @@ const char *lock_cred_pin_hint(void)
     return "PIN=6 digits (default see docs)";
 }
 #endif
+

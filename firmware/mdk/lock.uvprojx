@@ -457,6 +457,7 @@
             <File><FileName>m2_esp.c</FileName><FileType>1</FileType><FilePath>..\src\app\m2_esp.c</FilePath></File>
             <File><FileName>lock_auth.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_auth.c</FilePath></File>
             <File><FileName>lock_cred.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_cred.c</FilePath></File>
+            <File><FileName>lock_demo_config.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_demo_config.c</FilePath></File>
             <File><FileName>fp_auth.c</FileName><FileType>1</FileType><FilePath>..\src\app\fp_auth.c</FilePath></File>
             <File><FileName>lock_integ.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_integ.c</FilePath></File>
           </Files></Group>

@@ -51,6 +51,7 @@ static rfid_card_t      s_card;
 static rgb_indicator_t  s_rgb;
 static hall_sensor_t    s_hall;
 static beep_timer_t     s_beep;
+static uint16_t         s_last_fp_page;  /* 最近一次指纹命中页号（FP_AUTH_PAGE_NONE=无） */
 
 /* ---------------- 串口脱敏报告（不引入 stdio） ---------------- */
 
@@ -233,10 +234,13 @@ static void integ_keypad(uint32_t now)
 
 static void integ_finger(uint32_t now)
 {
-    int fr = fp_auth_poll(now);
+    uint16_t page = FP_AUTH_PAGE_NONE;
+    int fr = fp_auth_poll_page(now, &page);
 
     if (fr == (int)FP_AUTH_OK)
     {
+        /* 记录命中页号，供上层按页号查询人员权限（02 lock_access 接入前按「命中即合法」演示）。*/
+        s_last_fp_page = page;
         integ_attempt(LOCK_AUTH_METHOD_FINGER, 1, now);
     }
     else if (fr == (int)FP_AUTH_FAIL)
@@ -351,6 +355,7 @@ static void integ_init(uint32_t now)
 
     bsp_usart6_tx_init();
     fp_auth_init();
+    s_last_fp_page = FP_AUTH_PAGE_NONE;
 
     rfid_card_init(&s_card, 2u, now);
     rfid_card_set_debounce(&s_card, 1u, 3u); /* 有卡 1 帧确认，离卡 3 帧防误离 */
@@ -371,6 +376,11 @@ void lock_integ_debug_snapshot(lock_auth_t *auth_out, hall_sensor_t *hall_out)
 {
     if (auth_out != NULL) { *auth_out = s_auth; }
     if (hall_out != NULL) { *hall_out = s_hall; }
+}
+
+uint16_t lock_integ_last_finger_page(void)
+{
+    return s_last_fp_page;
 }
 
 void lock_integ_loop(uint32_t loopn, uint32_t now_ms)

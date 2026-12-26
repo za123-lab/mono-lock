@@ -29,6 +29,7 @@ typedef struct
     int beep_on;             /* 1=蜂鸣中 */
     uint8_t rgb_bits;        /* 当前逻辑颜色位 bit0=R,bit1=G,bit2=B */
     int last_voice;          /* 最近一次 TTS 提示编号，-1=无 */
+    int last_fp_page;        /* 最近一次指纹命中页号，-1=无（供按页号查询权限演示） */
 } sim_snapshot_t;
 
 /* 重置引擎并推进到 READY（约 200 ms，完成 lock_integ 初始化）。 */
@@ -55,6 +56,7 @@ void sim_press_hash(void);
 void sim_card_present(const uint8_t *uid, uint8_t len);
 void sim_card_remove(void);
 void sim_finger(int result);          /* FP_AUTH_OK/FAIL/NONE 一次性待取结论 */
+void sim_finger_page(int result, uint16_t page); /* 同上，并指定命中页号（FP_AUTH_OK 时生效） */
 void sim_door_raw(uint8_t raw);       /* 0=near(关) 1=far(开) */
 
 /* 日志包含性检查（用于断言日志不含 PIN 明文）。 */

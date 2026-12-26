@@ -33,4 +33,10 @@ extern volatile uint32_t g_integ_deny;     /* 拒绝次数（含锁定期） */
  */
 void lock_integ_debug_snapshot(lock_auth_t *auth_out, hall_sensor_t *hall_out);
 
+/*
+ * 最近一次指纹命中的库内页号（0..999）；无命中或未初始化时为 FP_AUTH_PAGE_NONE。
+ * 供上层按指纹页号查询人员权限，或供主机模拟器只读观测（不改变任何裁决逻辑）。
+ */
+uint16_t lock_integ_last_finger_page(void);
+
 #endif /* LOCK_INTEG_H */

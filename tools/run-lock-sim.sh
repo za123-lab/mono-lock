@@ -35,6 +35,7 @@ SRC=(
     "${ROOT}/firmware/src/app/lock_integ.c"
     "${ROOT}/firmware/src/app/lock_auth.c"
     "${ROOT}/firmware/src/app/lock_cred.c"
+    "${ROOT}/firmware/src/app/lock_demo_config.c"
     "${ROOT}/firmware/src/app/key_input.c"
     "${ROOT}/firmware/src/app/keypad_matrix.c"
     "${ROOT}/firmware/src/app/rfid_card.c"

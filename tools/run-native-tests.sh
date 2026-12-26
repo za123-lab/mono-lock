@@ -42,10 +42,11 @@ run_case test_lock_auth \
     "${ROOT}/firmware/src/app/lock_auth.c" \
     "${ROOT}/firmware/test/host/test_lock_auth.c"
 
-# P0 集成认证：本地凭据比对（默认 PIN / 已登记卡白名单 / 未登记或非 4 字节拒绝）
+# P0 集成认证：本地凭据比对（演示配置 / 运行时凭据表注入 / 未登记或非 4 字节拒绝）
 run_case test_lock_cred \
     -DLOCK_CRED_HOST_TEST \
     "${ROOT}/firmware/src/app/lock_cred.c" \
+    "${ROOT}/firmware/src/app/lock_demo_config.c" \
     "${ROOT}/firmware/test/host/test_lock_cred.c"
 
 # beep_timer：截止值为零/回绕/普通到期/重设/清除（含旧哨兵逻辑的对照）
@@ -170,6 +171,10 @@ run_case test_fp_auth -DLOCK_INTEG \
     "${ROOT}/firmware/src/drivers/fpm10a.c" \
     "${ROOT}/firmware/src/app/fp_auth.c" \
     "${ROOT}/firmware/test/host/test_fp_auth.c"
+
+# 公共接口契约(lock_iface.h)：02~05 调用顺序最小可编译示例（内存替身，非业务实现）
+run_case test_lock_iface \
+    "${ROOT}/firmware/test/host/test_lock_iface.c"
 
 # M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
 run_case test_rc522 \

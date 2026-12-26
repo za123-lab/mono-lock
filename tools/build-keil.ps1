@@ -39,6 +39,12 @@ $arguments = "$mode `"$projectFile`" -t `"$Target`" -j0 -o `"$logFile`""
 
 $projectBackup = $null
 if ($ExtraDefines) {
+    # 整机 LOCK_INTEG 构建需统一启用各业务模块的实现宏，避免模块源文件静默未编入（QA23 教训，docs/27 §8）。
+    # 说明：03 lock_pin_policy.c 用 LOCK_INTEG 即可；02 lock_access.c 另需 LOCK_ACCESS_INTEG。
+    if (($ExtraDefines.Split(',')) -contains 'LOCK_INTEG') {
+        $ExtraDefines = "$ExtraDefines,LOCK_ACCESS_INTEG,LOCK_PIN_POLICY_INTEG"
+        Write-Host "LOCK_INTEG 构建追加业务模块宏: $ExtraDefines"
+    }
     $projectBackup = [System.IO.File]::ReadAllText($projectFile)
     $defineTag = '<Define>STM32F40_41xxx,STM32F407xx,HSE_VALUE=8000000,USE_HAL_DRIVER</Define>'
     if (-not $projectBackup.Contains($defineTag)) {

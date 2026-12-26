@@ -1,2 +1,3 @@
 tools/run-native-tests.sh text eol=lf
 tools/run-lock-sim.sh text eol=lf
+tools/run-lock-joint.sh text eol=lf

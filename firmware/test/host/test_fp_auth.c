@@ -8,6 +8,7 @@
 
 static uint8_t rx[64], image, feature, search;
 static uint32_t pending, now, images, features, searches, ok, fail;
+static uint16_t last_page = FP_AUTH_PAGE_NONE; /* 最近一次 FP_AUTH_OK 命中的页号 */
 static int offline;
 
 void bsp_usart2_init(void) { pending = 0; }
@@ -61,7 +62,9 @@ static void run(uint8_t ack, unsigned ms)
     image = ack;
     for (; ms; ms -= 10, now += 10)
     {
-        int result = fp_auth_poll(now);
+        uint16_t pg = FP_AUTH_PAGE_NONE;
+        int result = fp_auth_poll_page(now, &pg);
+        if (result == FP_AUTH_OK) { last_page = pg; }
         ok += result == FP_AUTH_OK;
         fail += result == FP_AUTH_FAIL;
     }
@@ -80,6 +83,7 @@ int main(void)
     search = FPM10A_ACK_NOT_FOUND;
     run(FPM10A_ACK_OK, 12000);
     assert(searches == 1 && fail == 1 && !ok);
+    assert(last_page == FP_AUTH_PAGE_NONE); /* 未命中：不产生有效页号 */
     /* One empty sample, then a held finger and UART interruption. */
     {
         uint32_t before = images;
@@ -96,6 +100,7 @@ int main(void)
     search = FPM10A_ACK_OK;
     run(FPM10A_ACK_OK, 12000);
     assert(searches == 2 && fail == 1 && ok == 1);
+    assert(last_page == 3u); /* Search 应答 page=3：命中页号正确向上层传递 */
     puts("test_fp_auth: PASS");
     return 0;
 }

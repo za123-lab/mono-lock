@@ -364,7 +364,7 @@ static void repl(void)
                 "  press <键> / release  仅注入按下 / 释放（配合 advance 手动控制）\n"
                 "  card present [A|B|C|D|<hex>]  贴卡（默认 A），随后推进 120ms\n"
                 "  card remove           移卡，随后推进 300ms\n"
-                "  finger match|miss|none 注入一次指纹结论，随后推进 50ms\n"
+                "  finger match [页号]|miss|none  注入一次指纹结论（match 可指定命中页号，默认 1），随后推进 50ms\n"
                 "  door near|far         注入霍尔电平（near=关，far=开），随后推进 60ms\n"
                 "  advance <毫秒>        逐 10ms 推进模拟时间\n"
                 "  status                打印当前快照\n"
@@ -414,7 +414,16 @@ static void repl(void)
         }
         else if (strcmp(cmd, "finger") == 0 && arg1 != NULL)
         {
-            if (strcmp(arg1, "match") == 0) { sim_finger(FP_AUTH_OK); }
+            if (strcmp(arg1, "match") == 0)
+            {
+                uint16_t page = 1u; /* 默认演示命中页号 1（仅演示口径；按页号查权限待 02 接入） */
+                if (arg2 != NULL)
+                {
+                    long pv = strtol(arg2, NULL, 10);
+                    if ((pv >= 0) && (pv <= 999)) { page = (uint16_t)pv; }
+                }
+                sim_finger_page(FP_AUTH_OK, page);
+            }
             else if (strcmp(arg1, "miss") == 0) { sim_finger(FP_AUTH_FAIL); }
             else { sim_finger(FP_AUTH_NONE); }
             sim_advance_ms(50u);

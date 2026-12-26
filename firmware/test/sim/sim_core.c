@@ -44,6 +44,7 @@ static uint8_t  g_rgb_last_color = 0u; /* 最近一次非零颜色（用于去�
 static int      g_last_voice = -1; /* 最近 TTS 提示号 */
 static uint32_t g_unlock_notify = 0u; /* rtos_app_notify_unlock 次数 */
 static int      g_fp_pending = 0;  /* 指纹替身一次性结论 */
+static uint16_t g_fp_page = FP_AUTH_PAGE_NONE; /* 指纹替身一次性命中页号 */
 
 static uint8_t  g_card_present = 0u;
 static uint8_t  g_card_uid[10];
@@ -130,6 +131,10 @@ void sim_snapshot(sim_snapshot_t *out)
     out->beep_on = g_beep_on;
     out->rgb_bits = g_rgb_bits;
     out->last_voice = g_last_voice;
+    {
+        uint16_t pg = lock_integ_last_finger_page();
+        out->last_fp_page = (pg == (uint16_t)FP_AUTH_PAGE_NONE) ? -1 : (int)pg;
+    }
 }
 
 uint32_t sim_now_ms(void)
@@ -151,14 +156,14 @@ static void sim_print_line(const char *cmd, const char *event, const char *detai
            "\"authState\":\"%s\",\"authCode\":%lu,\"failCount\":%lu,"
            "\"unlockCount\":%lu,\"attempts\":%lu,\"denyCount\":%lu,\"okCount\":%lu,"
            "\"deadlineMs\":%lu,\"door\":\"%s\",\"beep\":\"%s\","
-           "\"rgb\":\"%s\",\"rgbBits\":%u,\"voice\":%d}\n",
+           "\"rgb\":\"%s\",\"rgbBits\":%u,\"voice\":%d,\"lastFpPage\":%d}\n",
            (unsigned long)sid, (unsigned long)s->now_ms, cmd, event, detail,
            auth_name(s->auth_state), (unsigned long)s->auth_state,
            (unsigned long)s->fail_count, (unsigned long)s->unlock_notify,
            (unsigned long)s->attempts, (unsigned long)s->deny, (unsigned long)s->ok,
            (unsigned long)s->deadline_ms, door_name(s->door),
            s->beep_on ? "on" : "off", color_name(s->rgb_bits),
-           (unsigned)s->rgb_bits, s->last_voice);
+           (unsigned)s->rgb_bits, s->last_voice, s->last_fp_page);
 }
 
 void sim_print_status(void)
@@ -309,7 +314,13 @@ void sim_card_remove(void)
 
 void sim_finger(int result)
 {
+    sim_finger_page(result, FP_AUTH_PAGE_NONE);
+}
+
+void sim_finger_page(int result, uint16_t page)
+{
     g_fp_pending = result;
+    g_fp_page = (result == FP_AUTH_OK) ? page : (uint16_t)FP_AUTH_PAGE_NONE;
 }
 
 void sim_door_raw(uint8_t raw)
@@ -362,21 +373,32 @@ int rtos_app_notify_unlock(uint32_t src)
     return 1;
 }
 
-/* 指纹替身：一次性结论，取走即清。 */
+/* 指纹替身：一次性结论 + 命中页号，取走即清。 */
 volatile uint32_t g_fp_auth_capacity;
 
 void fp_auth_init(void)
 {
     g_fp_pending = FP_AUTH_NONE;
+    g_fp_page = FP_AUTH_PAGE_NONE;
     g_fp_auth_capacity = 300u; /* 演示容量，与 FPM10A 常见值一致；不参与裁决 */
+}
+
+int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out)
+{
+    int r = g_fp_pending;
+    (void)now_ms;
+    if (page_out != NULL)
+    {
+        *page_out = (r == FP_AUTH_OK) ? g_fp_page : (uint16_t)FP_AUTH_PAGE_NONE;
+    }
+    g_fp_pending = FP_AUTH_NONE;
+    g_fp_page = FP_AUTH_PAGE_NONE;
+    return r;
 }
 
 int fp_auth_poll(uint32_t now_ms)
 {
-    int r = g_fp_pending;
-    (void)now_ms;
-    g_fp_pending = FP_AUTH_NONE;
-    return r;
+    return fp_auth_poll_page(now_ms, NULL);
 }
 
 /* 总线替身：仅实现读卡 UID。 */
@@ -492,6 +514,7 @@ void sim_reset(void)
     g_last_voice = -1;
     g_unlock_notify = 0u;
     g_fp_pending = FP_AUTH_NONE;
+    g_fp_page = FP_AUTH_PAGE_NONE;
     g_card_present = 0u;
     g_card_len = 0u;
     memset(g_card_uid, 0, sizeof(g_card_uid));

@@ -11,8 +11,10 @@
 #define FP_AUTH_NONE 0
 #define FP_AUTH_OK   1
 #define FP_AUTH_FAIL 2
+#define FP_AUTH_PAGE_NONE 0xFFFFu
 
 void fp_auth_init(void);
+int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out);
 int fp_auth_poll(uint32_t now_ms);
 
 /* 与真实头文件同名的诊断计数（lock_integ 的 IS 状态行读取该值）。 */

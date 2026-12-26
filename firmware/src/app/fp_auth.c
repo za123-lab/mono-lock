@@ -46,6 +46,7 @@ static uint16_t s_capacity;
 static uint8_t  s_wait_release;
 static uint8_t  s_empty_samples;
 static uint8_t  s_result;     /* 待返回结论 FP_AUTH_* */
+static uint16_t s_page;       /* 本次命中页号（FP_AUTH_OK 时有效，见 fp_auth.h） */
 static uint32_t s_deadline;
 static uint32_t s_retry_at;
 static uint32_t s_sent_at;
@@ -73,13 +74,15 @@ static void fa_enter(uint8_t step, uint32_t now)
     }
 }
 
-/* 结束本轮并设定结论（result 为 FP_AUTH_OK / FP_AUTH_FAIL）与冷却。 */
-static void fa_finish(uint32_t now, uint8_t result)
+/* 结束本轮并设定结论（result 为 FP_AUTH_OK / FP_AUTH_FAIL）与冷却。
+ * page 仅在 FP_AUTH_OK 时记录（FPM10A 库内页号），其余结论填哨兵值。 */
+static void fa_finish(uint32_t now, uint8_t result, uint16_t page)
 {
     s_step = (uint8_t)FP_ST_IDLE;
     s_awaiting = 0u;
     s_pending = 0u;
     s_result = result;
+    s_page = (result == (uint8_t)FP_AUTH_OK) ? page : (uint16_t)FP_AUTH_PAGE_NONE;
     s_wait_release = 1u;
     s_empty_samples = 0u;
     s_gap_until = now + FP_AUTH_GEN_RETRY_MS;
@@ -250,11 +253,11 @@ static void fa_handle_frame(uint32_t now)
         }
         else if (a2 == (uint8_t)FPM10A_ACK_OK)
         {
-            fa_finish(now, (uint8_t)FP_AUTH_OK);
+            fa_finish(now, (uint8_t)FP_AUTH_OK, page); /* 命中页号向上层传递 */
         }
         else if ((a2 == (uint8_t)FPM10A_ACK_NOT_FOUND) || (a2 == (uint8_t)FPM10A_ACK_MISMATCH))
         {
-            fa_finish(now, (uint8_t)FP_AUTH_FAIL);
+            fa_finish(now, (uint8_t)FP_AUTH_FAIL, (uint16_t)FP_AUTH_PAGE_NONE);
         }
         else
         {
@@ -348,6 +351,7 @@ void fp_auth_init(void)
     s_wait_release = 0u;
     s_empty_samples = 0u;
     s_result = (uint8_t)FP_AUTH_NONE;
+    s_page = (uint16_t)FP_AUTH_PAGE_NONE;
     s_deadline = 0u;
     s_retry_at = 0u;
     s_sent_at = 0u;
@@ -355,9 +359,15 @@ void fp_auth_init(void)
     s_gap_until = 0u;
 }
 
-int fp_auth_poll(uint32_t now_ms)
+int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out)
 {
     uint8_t result;
+    uint16_t page;
+
+    if (page_out != NULL)
+    {
+        *page_out = (uint16_t)FP_AUTH_PAGE_NONE; /* 默认无有效页号 */
+    }
 
     if (s_step == (uint8_t)FP_ST_IDLE)
     {
@@ -378,7 +388,18 @@ int fp_auth_poll(uint32_t now_ms)
     fa_try_send(now_ms);
 
     result = s_result;
+    page = s_page;
     s_result = (uint8_t)FP_AUTH_NONE;
+    s_page = (uint16_t)FP_AUTH_PAGE_NONE;
+    if ((result == (uint8_t)FP_AUTH_OK) && (page_out != NULL))
+    {
+        *page_out = page;
+    }
     return (int)result;
+}
+
+int fp_auth_poll(uint32_t now_ms)
+{
+    return fp_auth_poll_page(now_ms, NULL);
 }
 #endif /* LOCK_INTEG */

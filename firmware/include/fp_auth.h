@@ -24,7 +24,24 @@
 #define FP_AUTH_OK   1
 #define FP_AUTH_FAIL 2
 
+/*
+ * 指纹命中页号：FP_AUTH_OK 时有效（0..999，对应 FPM10A 库内页号，见 docs/04 §2 page）；
+ * FP_AUTH_FAIL/FP_AUTH_NONE 时无意义，统一用此哨兵值，便于上层「未取得页号只展示模块识别、
+ * 不声称已验证人员权限」（docs/27 §3）。
+ */
+#define FP_AUTH_PAGE_NONE 0xFFFFu
+
 void fp_auth_init(void);
+
+/*
+ * 轮询指纹认证，返回 FP_AUTH_NONE/OK/FAIL（语义见上）。
+ * 当返回 FP_AUTH_OK 且 page_out 非空时，*page_out 写入本次命中的指纹库页号（0..999），
+ * 供上层按页号查询人员权限、并在 UNLOCK 事件中携带 F,page。其余结论不写有效页号。
+ * page_out 可为 NULL（等价只取结论）。单任务上下文每 tick 调用，非阻塞。
+ */
+int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out);
+
+/* 兼容旧调用：等价于 fp_auth_poll_page(now_ms, NULL)。 */
 int fp_auth_poll(uint32_t now_ms);
 
 /* J-Link / 串口诊断可观测计数。 */
