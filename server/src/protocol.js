@@ -104,7 +104,7 @@ export class Protocol {
     log.info("PROTO", "开锁方式 " + (METHOD_TEXT[method] ?? method));
 
     this.broadcast({ type: "event", name: "UNLOCK", args, ts });
-    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }), live: true });
   }
 
   /** EVT DENY <P|R|F> [userID] */
@@ -116,7 +116,7 @@ export class Protocol {
     if (status !== "ok") log.warn("PROTO", `失败事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
     log.info("PROTO", `验证失败 ${METHOD_TEXT[method] ?? method}`);
     this.broadcast({ type: "event", name: "DENY", args, ts });
-    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }) });
+    this.broadcast({ type: "records", items: this.store.queryRecords({ limit: 1 }), live: true });
   }
 
   /** EVT STATE <n>：只推送不落盘（协议 §7）。 */
@@ -139,6 +139,7 @@ export class Protocol {
       log.warn("PROTO", `录卡失败 code=${detail}`);
     }
     this.broadcast({ type: "event", name: "CARDADD", args, ts });
+    if (verdict === "OK") this._recalibrate();
   }
 
   /** EVT FPADD OK <id> | FAIL <code> */
@@ -150,6 +151,15 @@ export class Protocol {
       log.warn("PROTO", `指纹录入失败 code=${detail}`);
     }
     this.broadcast({ type: "event", name: "FPADD", args, ts });
+    if (verdict === "OK") this._recalibrate();
+  }
+
+  /** 录卡/录指纹终态成功后重取 STAT，避免用本地推断更新卡片/指纹数。 */
+  _recalibrate() {
+    if (!this.device.ready) return;
+    this.device.send("STAT", [], { silent: true }).then((res) => {
+      if (res?.ok) this.applyStat(res.args);
+    }).catch(() => {});
   }
 
   /**

@@ -5,11 +5,15 @@ import { EventEmitter } from "node:events";
 import { LineSplitter, decode, encode, ERR_NAMES, replyMatchesRequest } from "./frame.js";
 import { log } from "./log.js";
 
+/** 握手/校准阶段也允许的指令；其余管理指令必须等 STAT 校准完成（ready）。 */
+const READY_FREE_CMDS = new Set(["HELLO", "SYNC", "STAT", "TIME", "PING"]);
+
 export class DeviceLink extends EventEmitter {
   constructor(cfg) {
     super();
     this.cfg = cfg;
     this.seq = 1;
+    this.connGen = 0;
     this.splitter = new LineSplitter();
     this.online = this.handshaken = false;
     this.lastSeen = this.adminSessionAt = 0;
@@ -72,6 +76,7 @@ export class DeviceLink extends EventEmitter {
     socket.once("close", () => clearTimeout(helloDeadline));
     this.helloDeadline = helloDeadline;
     this.socket = socket;
+    this.connGen += 1;
     this.splitter.reset();
     this.online = true;
     this.handshaken = false;
@@ -226,6 +231,8 @@ export class DeviceLink extends EventEmitter {
           this.lastConflictAfter = Number(after);
           this.lastConflictAt = Date.now();
           log.error("NET", `SYNC 游标缺口（afterId=${after}），需人工核对后从 0 重新拉取`);
+          // 缺口必须推给网页：保持连接但不就绪，页面显示 syncError 并禁止管理操作。
+          this.emit("state", this.state());
         } else {
           this.socket?.destroy();
           this.syncError = res.msg ?? "SYNC_FAIL";
@@ -237,6 +244,7 @@ export class DeviceLink extends EventEmitter {
       if (!Number.isSafeInteger(count) || count < 0) {
         this.syncError = "PARAM";
         log.warn("NET", "SYNC 应答无法解析");
+        this.emit("state", this.state());
         return;
       }
       if (this.syncDone) return;
@@ -288,6 +296,9 @@ export class DeviceLink extends EventEmitter {
 
   async send(cmd,args = [],opts = {}) {
     if (!this.handshaken || !this.socket || this.socket.destroyed)
+      return {ok:false,code:6,msg:"设备未就绪"};
+    // 未完成 SYNC + STAT 校准前，任何管理/写入指令都不得下发（04 §6、07 §4.3）。
+    if (!this.ready && !READY_FREE_CMDS.has(cmd))
       return {ok:false,code:6,msg:"设备未就绪"};
     if (cmd === "HELLO") return {ok:false,code:7,msg:"PARAM"};
     if (this.pending.length >= 16) return {ok:false,code:1,msg:"BUSY"};

@@ -164,7 +164,12 @@ export class BrowserHub {
 
     this._send(ws, {
       type: "hello",
-      device: {online: this.device.online, ready: this.device.ready},
+      device: {
+        online: this.device.online,
+        ready: this.device.ready,
+        synced: Boolean(this.device.synced),
+        syncError: this.device.syncError ?? null,
+      },
       protocol: { version: "6.0", lineBytes: 2048 },
       auth: { ttl: this.sessionMs, resume: true },
       serverTime: Date.now(),
@@ -229,12 +234,12 @@ export class BrowserHub {
     if (ws.authed && !this._isSessionValid(ws)) {
       this._clearWsSession(ws);
       if (!openTypes.has(msg.type) && !isPreloginCmd && !isRecovery) {
-        this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
+        this._reject(ws, msg, 8, "会话已失效，请重新登录");
         return;
       }
     }
     if (!ws.authed && !openTypes.has(msg.type) && !isPreloginCmd && !isRecovery) {
-      this._send(ws, { type: "error", code: 8, msg: "未登录" });
+      this._reject(ws, msg, 8, "未登录");
       return;
     }
 
@@ -394,6 +399,21 @@ export class BrowserHub {
     return false;
   }
 
+  /** 拒绝请求：cmd 同时收到 reply（结束网页等待）与 error（触发页面撤销/重登）。 */
+  _reject(ws, msg, code, text) {
+    if (msg?.type === "cmd" && Number.isSafeInteger(msg.id) && msg.id >= 1) {
+      this._send(ws, { type: "reply", id: msg.id, ok: false, code, msg: text });
+    }
+    this._send(ws, { type: "error", code, msg: text });
+  }
+
+  /** 请求在途期间会话/链路已失效：同时结束该请求的等待并撤销本地授权。 */
+  _staleReply(ws, id) {
+    this._clearWsSession(ws);
+    this._send(ws, { type: "reply", id, ok: false, code: 8, msg: "会话已失效，请重新登录" });
+    this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
+  }
+
   /** 管理动作 → 续期。只读查询不续期（04 §6.3）。 */
   _touch(ws, cmd) {
     if (cmd === "PING" || cmd === "STAT") return;
@@ -431,6 +451,8 @@ export class BrowserHub {
       this._send(ws, { type: "reply", id, ok: false, code: 6, msg: "设备离线" });
       return;
     }
+    const prelogin = PRELOGIN_CMDS.has(cmd);
+    if (!prelogin && !this._isSessionValid(ws)) return this._staleReply(ws, id);
 
     let userId;
     if (cmd === "USER" && args[0] === "ADD") {
@@ -444,11 +466,21 @@ export class BrowserHub {
         log.error("STORE", err.message);
         return this._send(ws, { type: "reply", id, ok: false, code: 13, msg: "分配用户编号失败" });
       }
-      if (ws.session !== session || !this._authValid(ws)) return;
+      if (ws.session !== session || !this._isSessionValid(ws)) {
+        return this._staleReply(ws, id);
+      }
       args.splice(1, 0, String(userId));
     }
+    // 下发前记录会话与链路代号：等待设备回包期间若会话失效或设备重连，结果不得落地/续期。
+    const gen = this.device.connGen;
+    const activeSession = ws.session;
     const res = await this.device.send(cmd, args);
     const ms = Date.now() - t0;
+
+    if (!prelogin && (ws.session !== activeSession || this.device.connGen !== gen || !this._isSessionValid(ws))) {
+      log.warn("WS", `${cmd} 返回时会话或链路已变更，丢弃结果`);
+      return this._staleReply(ws, id);
+    }
 
     // 只记操作名、结果、时延；不记原始参数（可能含 PIN）
     log.info("CMD", `${cmd} → ${res.ok ? "OK" : `ERR ${res.code}`} ${ms}ms`);
@@ -673,7 +705,13 @@ export class BrowserHub {
     const text = JSON.stringify(msg);
     const isState = msg.type === "state";
     const publicText = isState
-      ? JSON.stringify({ type: "state", online: Boolean(msg.online), ready: Boolean(msg.ready) })
+      ? JSON.stringify({
+        type: "state",
+        online: Boolean(msg.online),
+        ready: Boolean(msg.ready),
+        synced: Boolean(msg.synced),
+        syncError: msg.syncError ?? null,
+      })
       : null;
     for (const ws of this.clients) {
       if (ws.readyState !== 1) continue;
