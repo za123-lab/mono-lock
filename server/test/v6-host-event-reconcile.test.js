@@ -34,6 +34,10 @@ function fixturePath() {
   const name = process.platform === "win32" ? "net_admin_fixture.exe" : "net_admin_fixture";
   return path.join(ROOT, "firmware", "build", "sim", name);
 }
+const FIXTURE_EXE = fixturePath();
+/* 干净 CI（GitHub Actions server job）不构建 C fixture：缺失时明确跳过，不把缺夹具误报为失败。 */
+const FIXTURE_SKIP = fs.existsSync(FIXTURE_EXE)
+  ? false : "net_admin_fixture 未构建；先运行 bash tools/run-net-admin-fixture.sh";
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -204,8 +208,8 @@ async function queryRecords(ui, expectedCount) {
   return msg.items;
 }
 
-test("v0.4.0 N2 主机：真实事件窗口入库、补传、去重与管理台记录", async (t) => {
-  const exe = fixturePath();
+test("v0.4.0 N2 主机：真实事件窗口入库、补传、去重与管理台记录", { skip: FIXTURE_SKIP }, async (t) => {
+  const exe = FIXTURE_EXE;
   assert.ok(fs.existsSync(exe), `缺少主机 fixture：${exe}（先运行 bash tools/run-net-admin-fixture.sh）`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lock-v6-n2-"));
@@ -451,8 +455,8 @@ test("v0.4.0 N2 主机：真实事件窗口入库、补传、去重与管理台�
   }
 });
 
-test("v0.4.0 N2 主机：旧游标早于已淘汰事件返回 CONFLICT，网关不就绪并报告缺口", async () => {
-  const exe = fixturePath();
+test("v0.4.0 N2 主机：旧游标早于已淘汰事件返回 CONFLICT，网关不就绪并报告缺口", { skip: FIXTURE_SKIP }, async () => {
+  const exe = FIXTURE_EXE;
   assert.ok(fs.existsSync(exe), `缺少主机 fixture：${exe}`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lock-v6-conflict-"));
   const certs = makeCerts(tmp);

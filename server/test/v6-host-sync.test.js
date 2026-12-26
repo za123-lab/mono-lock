@@ -13,6 +13,11 @@ import { NetAdminFixture, HostV6Device } from "../../tools/v6-host-device.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FIXTURE_EXE = path.join(ROOT, "firmware", "build", "sim",
+  process.platform === "win32" ? "net_admin_fixture.exe" : "net_admin_fixture");
+/* 干净 CI（GitHub Actions server job）不构建 C fixture：缺失时明确跳过，不把缺夹具误报为失败。 */
+const FIXTURE_SKIP = fs.existsSync(FIXTURE_EXE)
+  ? false : "net_admin_fixture 未构建；先运行 bash tools/run-net-admin-fixture.sh";
 
 class FakeSocket extends EventEmitter {
   constructor() {
@@ -47,9 +52,8 @@ async function waitFor(fn, ms = 3000, step = 20) {
   }
 }
 
-test("HostV6Device：首次 SYNC 前不发事件，重复 SYNC(0) 数量与实际发送一致", async () => {
-  const name = process.platform === "win32" ? "net_admin_fixture.exe" : "net_admin_fixture";
-  const exe = path.join(ROOT, "firmware", "build", "sim", name);
+test("HostV6Device：首次 SYNC 前不发事件，重复 SYNC(0) 数量与实际发送一致", { skip: FIXTURE_SKIP }, async () => {
+  const exe = FIXTURE_EXE;
   assert.ok(fs.existsSync(exe), `缺少主机 fixture：${exe}`);
 
   const fixture = new NetAdminFixture(exe, { LOCK_TEST_ADMIN_PASSWORD: "host-net-admin-2026" });
