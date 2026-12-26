@@ -60,7 +60,7 @@ static size_t kp_append_u32(char *buf, size_t cap, size_t pos, uint32_t value)
 
 static size_t kp_append_hex(char *buf, size_t cap, size_t pos, uint32_t value, uint32_t digits)
 {
-    static const char hex[16] = "0123456789ABCDEF";
+    static const char hex[] = "0123456789ABCDEF";
     uint32_t i;
 
     for (i = 0U; i < digits; i++)

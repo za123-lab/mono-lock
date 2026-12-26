@@ -92,7 +92,7 @@ static size_t m1_append_i32(char *buf, size_t cap, size_t pos, int32_t value)
 
 static size_t m1_append_hex6(char *buf, size_t cap, size_t pos, uint32_t value)
 {
-    static const char hex[16] = "0123456789ABCDEF";
+    static const char hex[] = "0123456789ABCDEF";
     int shift;
 
     for (shift = 20; shift >= 0; shift -= 4)
