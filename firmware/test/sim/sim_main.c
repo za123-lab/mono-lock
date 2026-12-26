@@ -459,6 +459,10 @@ int main(int argc, char **argv)
 {
     const char *mode = (argc > 1) ? argv[1] : "--interactive";
 
+    /* stdout 走管道给 Node 桥时默认全缓冲，会导致 JSON 成块到达、模拟时钟跳秒。
+       设为行缓冲，保证每条快照/事件立即送达（host-only，不影响目标固件）。 */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
     if (strcmp(mode, "--test") == 0)
     {
         return run_tests();

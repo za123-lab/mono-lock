@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>门锁实验台 · 固件模拟</title>
+    <meta name="description" content="二周目联网电子锁 · 固件模拟器界面：按键、刷卡、指纹、门磁与时间推进，结果来自实际固件 C。" />
+    <link rel="stylesheet" href="./sim.css" />
+    <!-- 零依赖：只用系统字体，不引入外部字体/图片；锁体为本地内联 SVG。 -->
+  </head>
+  <body class="sim">
+    <header class="topbar">
+      <div class="topbar__left">
+        <span class="brand">门锁实验台</span>
+        <span class="topbar__sep">01 / 入户门</span>
+      </div>
+      <div class="topbar__right">
+        <span class="tag tag--sim" id="mode-tag" data-on="0">固件模拟</span>
+        <span class="conn"><span class="dot" id="conn-dot" data-on="0"></span><span id="conn-text">连接中…</span></span>
+        <a class="topbar__link" href="/index.html">管理台 ↗</a>
+      </div>
+    </header>
+
+    <main class="stage">
+      <!-- 左：状态 + 锁面与键盘 + 状态行 -->
+      <section class="left">
+        <div class="headline">
+          <h1 class="headline__state" id="state-word" data-state="idle">待机</h1>
+          <p class="headline__count mono" id="countdown">—</p>
+          <p class="headline__door" id="door-word">门态未知</p>
+        </div>
+
+        <div class="lockrow">
+        <div class="lockface" id="lockface" data-state="idle" data-door="unknown">
+          <svg xmlns="http://www.w3.org/2000/svg" class="lockfig m4-sim m4-hardware" viewBox="0 0 404 500" role="img" aria-label="联网电子锁模拟输出">
+          <defs>
+          <linearGradient id="m4-sim-case" x2="0.82" y2="1"><stop offset="0.000" stop-color="#969b9c"/><stop offset="0.250" stop-color="#444849"/><stop offset="0.500" stop-color="#1e2223"/><stop offset="0.750" stop-color="#0e1011"/><stop offset="1.000" stop-color="#080909"/></linearGradient>
+          <linearGradient id="m4-sim-rim" x2="0.65" y2="1"><stop offset="0.000" stop-color="#e7e9e7"/><stop offset="0.167" stop-color="#6b7073"/><stop offset="0.333" stop-color="#343637"/><stop offset="0.500" stop-color="#a7a9a5"/><stop offset="0.667" stop-color="#53575a"/><stop offset="0.833" stop-color="#141515"/><stop offset="1.000" stop-color="#717575"/></linearGradient>
+          <linearGradient id="m4-sim-edge" x2="1" y2="0"><stop offset="0.000" stop-color="#424547"/><stop offset="0.333" stop-color="#292c2e"/><stop offset="0.667" stop-color="#101113"/><stop offset="1.000" stop-color="#46494a"/></linearGradient>
+          <linearGradient id="m4-sim-glass" x2="0.65" y2="1"><stop offset="0.000" stop-color="#34383b"/><stop offset="0.250" stop-color="#1e2023"/><stop offset="0.500" stop-color="#101113"/><stop offset="0.750" stop-color="#0a0b0c"/><stop offset="1.000" stop-color="#161719"/></linearGradient>
+          <linearGradient id="m4-sim-lever" x2="0" y2="1"><stop offset="0.000" stop-color="#a4a6a4"/><stop offset="0.143" stop-color="#595e60"/><stop offset="0.286" stop-color="#43484b"/><stop offset="0.429" stop-color="#35393b"/><stop offset="0.571" stop-color="#272b2d"/><stop offset="0.714" stop-color="#191c1e"/><stop offset="0.857" stop-color="#101213"/><stop offset="1.000" stop-color="#050606"/></linearGradient>
+          <linearGradient id="m4-sim-bar" x2="0" y2="1"><stop offset="0.000" stop-color="#888987"/><stop offset="0.167" stop-color="#e7e5dc"/><stop offset="0.333" stop-color="#fffffb"/><stop offset="0.500" stop-color="#c1c1bc"/><stop offset="0.667" stop-color="#a2a4a2"/><stop offset="0.833" stop-color="#686a68"/><stop offset="1.000" stop-color="#484946"/></linearGradient>
+          <linearGradient id="m4-sim-disc" x2="0.9" y2="0.75"><stop offset="0.000" stop-color="#eeeae0"/><stop offset="0.167" stop-color="#717676"/><stop offset="0.333" stop-color="#262829"/><stop offset="0.500" stop-color="#85898b"/><stop offset="0.667" stop-color="#d3d4cb"/><stop offset="0.833" stop-color="#565c5d"/><stop offset="1.000" stop-color="#171819"/></linearGradient>
+          <linearGradient id="m4-sim-sensor" x2="0.8" y2="1"><stop offset="0.000" stop-color="#373a3d"/><stop offset="0.500" stop-color="#181a1c"/><stop offset="1.000" stop-color="#0b0d0f"/></linearGradient>
+          <filter id="m4-sim-shadow" x="-40%" y="-40%" width="190%" height="210%"><feGaussianBlur stdDeviation="8"/></filter>
+          </defs>
+          <g class="m4-jamb" fill="none" stroke="#878581">
+          <path d="M367 18V479" stroke-opacity=".52"/><path d="M373 18V479" stroke-opacity=".24"/>
+          <rect x="358" y="265" width="21" height="119" rx="6" fill="#dedcd6"/>
+          <rect x="358" y="302" width="13" height="45" rx="3" fill="#252729" stroke="#575855"/>
+          <circle cx="368.5" cy="280" r="3.6"/><path d="M366 282l5 -4"/><circle cx="368.5" cy="368" r="3.6"/><path d="M366 370l5 -4"/>
+          </g>
+          <g class="m4-bolt" id="bolt"><path d="M295 309H361L367 314V335L361 340H295Z" fill="url(#m4-sim-bar)" stroke="#5c5b58"/><path d="M359 311V338" stroke="#fff" stroke-opacity=".6"/></g>
+          <rect x="148" y="29" width="188" height="451" rx="31" fill="#070807" opacity=".23" filter="url(#m4-sim-shadow)"/>
+          <rect x="141" y="17" width="194" height="458" rx="32" fill="url(#m4-sim-edge)" stroke="#686b6b"/>
+          <path d="M329 47V446" stroke="#a7a9aa" opacity=".36"/>
+          <rect x="138" y="14" width="188" height="460" rx="32" fill="url(#m4-sim-case)" stroke="url(#m4-sim-rim)" stroke-width="2.8"/>
+          <rect x="143" y="19" width="178" height="450" rx="28" fill="#111315" stroke="#060707" stroke-width="2"/>
+          <rect x="145" y="21" width="174" height="446" rx="26" fill="url(#m4-sim-glass)" stroke="#fff" stroke-opacity=".2"/>
+          <path d="M146 234V48Q146 22 173 22H292Q314 22 318 44Z" fill="#fff" opacity=".028"/>
+          <rect x="208" y="42" width="48" height="6" rx="3" fill="#060709"/>
+          <rect class="m4-light" x="211" y="43.5" width="42" height="3" rx="1.5" fill="#ff883f"/>
+          <g class="m4-detail" text-anchor="middle" font-family="Arial,sans-serif" font-weight="500">
+          <g transform="translate(175 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">1</text></g>
+          <g transform="translate(213 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">2</text></g>
+          <g transform="translate(251 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">3</text></g>
+          <g transform="translate(289 89)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">A</text></g>
+          <g transform="translate(175 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">4</text></g>
+          <g transform="translate(213 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">5</text></g>
+          <g transform="translate(251 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">6</text></g>
+          <g transform="translate(289 128)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">B</text></g>
+          <g transform="translate(175 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">7</text></g>
+          <g transform="translate(213 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">8</text></g>
+          <g transform="translate(251 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">9</text></g>
+          <g transform="translate(289 167)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">C</text></g>
+          <g transform="translate(175 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="9" fill="#f4f3ee" font-size="22">*</text></g>
+          <g transform="translate(213 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">0</text></g>
+          <g transform="translate(251 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#f4f3ee" font-size="16">#</text></g>
+          <g transform="translate(289 206)"><rect x="-15" y="-15" width="30" height="30" rx="8" fill="#fff" fill-opacity=".026" stroke="#fff" stroke-opacity=".115"/><text y="5.5" fill="#bfc3c4" font-size="16">D</text></g>
+          <path d="M165 239H299" stroke="#777b7c" opacity=".42"/>
+          <g transform="translate(230 264) rotate(-9)" fill="none" stroke="#bbbdbb" stroke-width="2.2" stroke-linecap="round">
+          <path d="M-10 -3Q-8 0 -10 3 M-5 -6Q-1 0 -5 6 M0 -9Q6 0 0 9 M6 -12Q14 0 6 12"/></g>
+          <text x="233" y="438" letter-spacing="3" font-weight="600" font-size="12" fill="#989a9c">GEC-M4</text>
+          </g>
+          <g fill="none" stroke="#a5a8a9" opacity=".38"><path d="M161 54V43Q161 35 169 35H180M284 454H295Q303 454 303 446V435"/></g>
+          <g transform="translate(232 349)">
+          <circle r="57" cy="8" opacity=".6" filter="url(#m4-sim-shadow)"/>
+          <circle r="56" fill="#08090a" stroke="#383a3c" stroke-width="2"/>
+          <circle r="52" fill="url(#m4-sim-disc)"/><circle r="49" fill="#151719"/>
+          <path d="M-190 -23L-14 -34V36L-190 31Q-207 30 -207 13V-5Q-207 -23 -190 -23" transform="translate(0 8)" opacity=".3" filter="url(#m4-sim-shadow)"/>
+          <path d="M-198 -24L-16 -36A40 40 0 1 1 -16 36L-198 25Q-210 24 -210 12V-11Q-210 -23 -198 -24Z" fill="url(#m4-sim-lever)" stroke="#17191a" stroke-width="1.5"/>
+          <path d="M-209 -7Q-209 -22 -197 -22L-17 -34" stroke="#d5d8d6" stroke-width="1.5" opacity=".66" fill="none"/>
+          <path d="M-201 20L-26 31" stroke="#797c7d" opacity=".56"/>
+          <path d="M-190 -11V11" stroke="#151719" stroke-width="2"/><path d="M-187 -11V11" stroke="#aeb3b4" opacity=".4"/>
+          <circle r="42" fill="url(#m4-sim-disc)" stroke="#141516"/>
+          <circle r="39" fill="#111213"/>
+          <circle class="m4-ring" r="34" fill="url(#m4-sim-sensor)" stroke="#ff883f" stroke-width="3.2"/>
+          <g stroke="#e4e3dc" stroke-width="2.1" stroke-linecap="round" fill="none">
+          <path d="M-17 -6C-12 -24 12 -24 17 -7M-20 3Q-19 9 -21 13M19 0Q20 7 23 10"/>
+          <path d="M-15 1C-15 -17 12 -19 14 -2Q15 10 19 14M-15 6Q-15 12 -17 15"/>
+          <path d="M-13 19Q-9 10 -9 0C-9 -12 9 -12 9 0Q10 13 15 18M-8 21L-6 16M-5 11Q-4 6 -4 1C-4 -5 4 -5 4 1Q4 14 10 21M0 5Q0 15 4 22M-2 17L-3 22"/>
+          </g></g>
+          </svg>
+          <span class="lockface__cap">模拟输出</span>
+          <span class="lockface__bolt mono" id="bolt-label">锁舌已伸出</span>
+          <div class="lockface__stop" id="stop-overlay" hidden>
+            <strong>模拟器已停止</strong>
+            <button class="btn btn--outline" id="restart-btn" type="button">重新启动</button>
+          </div>
+        </div>
+
+        <div class="keypad" id="keypad" role="group" aria-label="4×4 键盘">
+          <button class="key" type="button" data-key="1">1</button>
+          <button class="key" type="button" data-key="2">2</button>
+          <button class="key" type="button" data-key="3">3</button>
+          <button class="key" type="button" data-key="A">A<small>密码</small></button>
+          <button class="key" type="button" data-key="4">4</button>
+          <button class="key" type="button" data-key="5">5</button>
+          <button class="key" type="button" data-key="6">6</button>
+          <button class="key" type="button" data-key="B">B<small>指纹</small></button>
+          <button class="key" type="button" data-key="7">7</button>
+          <button class="key" type="button" data-key="8">8</button>
+          <button class="key" type="button" data-key="9">9</button>
+          <button class="key" type="button" data-key="C">C<small>刷卡</small></button>
+          <button class="key" type="button" data-key="*">*<small>退格</small></button>
+          <button class="key" type="button" data-key="0">0</button>
+          <button class="key" type="button" data-key="#">#<small>确认</small></button>
+          <button class="key" type="button" data-key="D">D<small>重播</small></button>
+        </div>
+        </div>
+
+        <footer class="statusline">
+          <span>蜂鸣 <b id="beep-val">静止</b></span>
+          <span>指示灯 <b id="led-val">灭</b></span>
+          <span>本地记录待补传 <b id="backlog" class="mono">0</b><em>（未接入）</em></span>
+          <button class="btn-text" id="pause-btn" type="button">暂停计时</button>
+        </footer>
+      </section>
+
+      <!-- 右：门磁/时间 + 凭据操作 + 最近动作 + 调试 -->
+      <section class="right">
+        <div class="env">
+          <div class="row">
+            <span class="row__k">门磁</span>
+            <span class="row__v" id="env-door">未知</span>
+            <span class="row__acts">
+              <button class="btn btn--sm" type="button" data-door="far">开门</button>
+              <button class="btn btn--sm" type="button" data-door="near">关门</button>
+            </span>
+          </div>
+          <div class="row">
+            <span class="row__k">网络</span>
+            <span class="row__v">本机回环</span>
+            <span class="row__acts"><span class="mono muted">SIM-1</span></span>
+          </div>
+          <div class="row">
+            <span class="row__k">勿扰</span>
+            <span class="row__v muted">自动（未接入）</span>
+            <span class="row__acts"></span>
+          </div>
+          <div class="row">
+            <span class="row__k">时间</span>
+            <span class="row__v mono" id="env-time">--:--</span>
+            <span class="row__acts">
+              <button class="btn btn--sm" type="button" data-adv="5000">+5秒</button>
+              <button class="btn btn--sm" type="button" data-adv="30000">+30秒</button>
+              <button class="btn btn--sm" type="button" data-adv="60000">+60秒</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="inputs" aria-label="凭据操作">
+          <div class="row input-row">
+            <label class="row__k" for="card-sel">演示卡</label>
+            <select class="select" id="card-sel">
+              <option value="A">卡 A（已登记）</option>
+              <option value="B">卡 B（已登记）</option>
+              <option value="C">卡 C（已登记）</option>
+              <option value="D">卡 D（已登记）</option>
+              <option value="X">陌生卡</option>
+            </select>
+            <button class="btn" id="card-btn" type="button">贴卡</button>
+          </div>
+          <div class="row input-row">
+            <label class="row__k" for="finger-sel">指纹</label>
+            <select class="select" id="finger-sel">
+              <option value="match">已登记</option>
+              <option value="miss">未匹配</option>
+              <option value="none">无响应</option>
+            </select>
+            <button class="btn" id="finger-btn" type="button">按指纹</button>
+          </div>
+        </div>
+
+        <div class="recent">
+          <div class="recent__head">
+            <span>最近动作</span>
+            <button class="btn-text" id="debug-toggle" type="button" aria-expanded="false">展开调试</button>
+          </div>
+          <ol class="recent__list" id="recent-list" aria-live="polite"></ol>
+        </div>
+
+        <div class="debug" id="debug" hidden>
+          <dl class="debug__grid">
+            <div><dt>seq</dt><dd class="mono" id="d-seq">—</dd></div>
+            <div><dt>模拟计时</dt><dd class="mono" id="d-now">—</dd></div>
+            <div><dt>authCode</dt><dd class="mono" id="d-auth-code">—</dd></div>
+            <div><dt>连续失败</dt><dd class="mono" id="d-fail">—</dd></div>
+            <div><dt>尝试次数</dt><dd class="mono" id="d-attempts">—</dd></div>
+            <div><dt>拒绝次数</dt><dd class="mono" id="d-deny">—</dd></div>
+            <div><dt>截止(ms)</dt><dd class="mono" id="d-deadline">—</dd></div>
+            <div><dt>语音编号</dt><dd class="mono" id="d-voice">—</dd></div>
+          </dl>
+          <pre class="raw" id="raw-out" aria-label="SIM-1 原始 JSON"></pre>
+          <form class="raw-form" id="raw-form">
+            <input class="input mono" id="raw-input" placeholder="原始命令，如 status 或 key 1" autocomplete="off" />
+            <button class="btn btn--sm" type="submit">发送</button>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./sim.js"></script>
+  </body>
+</html>
