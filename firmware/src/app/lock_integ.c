@@ -4,7 +4,7 @@
  *
  * 组织：Input 任务每 10 ms 调 lock_integ_loop()，内部各外设均为非阻塞：
  *   - 键盘：物理扫描 + 消抖 + PIN 输入状态机，SUBMIT 时比对默认 PIN；
- *   - 指纹：fp_auth_poll 非阻塞状态机，命中/不匹配给出结论；
+ *   - 指纹：按 B 键进入指纹模式后由 fp_auth_poll 做一次采集，命中/不匹配给出结论；
  *   - RFID：每 5 个 tick（50 ms）经 Bus 任务读一次卡（Bus 优先级高于本任务，事务几毫秒返回）；
  *   - 霍尔：每 tick 读一次，30 ms 去抖，仅提示门态；
  *   - 输出：RGB 按认证状态显示，蜂鸣按结果短/长鸣，TTS 播固定提示，串口输出脱敏事件行。
@@ -37,6 +37,7 @@
 #define INTEG_RFID_TIMEOUT_MS 150U   /* 单次 Bus 事务等待上限（正常 <50 ms） */
 #define INTEG_HALL_NEAR_LEVEL 0U     /* 靠近=低电平（与 M2_HALL 实板一致） */
 #define INTEG_HALL_DEBOUNCE   30U    /* 30 ms 三帧去抖 */
+#define INTEG_FP_ARM_MS       12000U /* 按 B 键进入指纹模式后单次采集总期限 */
 
 volatile uint32_t g_integ_inited;
 volatile uint32_t g_integ_attempts;
@@ -51,6 +52,8 @@ static rfid_card_t      s_card;
 static rgb_indicator_t  s_rgb;
 static hall_sensor_t    s_hall;
 static beep_timer_t     s_beep;
+static uint8_t          s_fp_active;   /* 1=已按 B 键，正在做一次指纹采集 */
+static uint32_t         s_fp_deadline; /* 本次指纹采集放弃时刻 */
 
 /* ---------------- 串口脱敏报告（不引入 stdio） ---------------- */
 
@@ -216,6 +219,18 @@ static void integ_keypad(uint32_t now)
         integ_beep(now, 20u); /* 数字/退格短鸣，不复述数字 */
         break;
     case KI_EV_MODE:
+        if (kr.mode == (uint8_t)KI_MODE_FINGER)
+        {
+            /* 按 B 进入指纹模式：只在此后做一次指纹采集，避免后台自动采集误累计失败。 */
+            s_fp_active = 1u;
+            s_fp_deadline = now + INTEG_FP_ARM_MS;
+        }
+        else
+        {
+            s_fp_active = 0u;
+        }
+        integ_beep(now, 60u);
+        break;
     case KI_EV_REPLAY:
         integ_beep(now, 60u);
         break;
@@ -233,19 +248,37 @@ static void integ_keypad(uint32_t now)
 
 static void integ_finger(uint32_t now)
 {
-    int fr = fp_auth_poll(now);
+    int fr;
 
+    /* 仅在用户按 B 键（指纹模式）后做一次采集：无请求时不发起，避免无人操作时
+     * 模块持续采集并把连续失败累计到锁定。 */
+    if (s_fp_active == 0u)
+    {
+        return;
+    }
+    if (((int32_t)(now - s_fp_deadline)) >= 0)
+    {
+        size_t p;
+        s_fp_active = 0u;
+        p = ap_str(s_line, sizeof(s_line), 0u, "FP arm timeout\r\n");
+        integ_send_line(p);
+        return;
+    }
+
+    fr = fp_auth_poll(now);
     if (fr == (int)FP_AUTH_OK)
     {
+        s_fp_active = 0u;
         integ_attempt(LOCK_AUTH_METHOD_FINGER, 1, now);
     }
     else if (fr == (int)FP_AUTH_FAIL)
     {
+        s_fp_active = 0u;
         integ_attempt(LOCK_AUTH_METHOD_FINGER, 0, now);
     }
     else
     {
-        /* 冷却/处理中/无手指：无动作 */
+        /* 处理中/无手指：继续轮询，等结论或超时 */
     }
 }
 
@@ -356,6 +389,8 @@ static void integ_init(uint32_t now)
     rfid_card_set_debounce(&s_card, 1u, 3u); /* 有卡 1 帧确认，离卡 3 帧防误离 */
 
     lock_auth_init(&s_auth, now);
+    s_fp_active = 0u;
+    s_fp_deadline = 0u;
     beep_timer_init(&s_beep);
     bsp_beep_set(0);
 
