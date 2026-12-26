@@ -17,9 +17,11 @@
  *      未知门态不报警。
  *   2. 锁定边沿对接：每拍把 lock_auth 的完整状态原样交给 lock_alert，边沿由 lock_alert
  *      内部识别（LOCKOUT 持续期间每拍都传 LOCKOUT），本层不建第二套失败计数。
- *   3. 可信时间对接：支持直接注入可信本地时分（set_time_of_day），或注入 unix 秒
- *      （set_unix，内部经 rtc_time_from_unix 换算时分）。unix=0 或换算失败按时间未知，
- *      自动勿扰按日间处理。
+ *   3. 可信时间对接：勿扰按「本地时间」判定。优先 set_time_of_day 直接注入可信本地时分；
+ *      若只有 Unix 秒，用 set_unix_tz 显式给本地时区偏移（分钟，东八区=+480），内部把
+ *      UTC 秒加偏移后经 rtc_time_from_unix 拆分成本地时分——rtc_time 的 UTC 基准不变。
+ *      set_unix 等价 set_unix_tz(sec, 0)，即按 UTC 时区；非 UTC 部署勿用它做勿扰判定。
+ *      unix=0 或换算失败按时间未知，自动勿扰按日间处理。
  *   4. 声光仲裁：把 lock_alert 的 rgb / beep_owner / beep_on 直接透出，并额外给出
  *      normal_allowed（普通反馈是否可发声，供 01 决定是否启动旧 beep_timer）与
  *      beep_release（本拍 owner 由非 NONE 回到 NONE，上层需当拍关断蜂鸣器）。
@@ -48,7 +50,8 @@ typedef struct
     uint8_t  hour;
     uint8_t  minute;
     uint8_t  use_unix;               /* 1=使用 unix_sec 经 rtc_time 换算时分 */
-    uint32_t unix_sec;               /* 0=时间未知 */
+    uint32_t unix_sec;               /* 0=时间未知（绝对时刻，UTC 基准） */
+    int32_t  tz_offset_min;          /* Unix 入口的本地时区偏移（分钟，东八区=+480） */
     lock_alert_beep_owner_t prev_owner; /* 上一拍蜂鸣归属（边沿释放判定） */
     lock_alert_port_event_fn event_fn;  /* 事件出口回调（可 NULL） */
     void *event_ctx;
@@ -77,7 +80,15 @@ void lock_alert_port_bind_sources(lock_alert_port_t *p,
 void lock_alert_port_set_time_of_day(lock_alert_port_t *p, uint8_t time_known,
                                      uint8_t hour, uint8_t minute);
 
-/* 注入 unix 秒（0=未知）；内部经 rtc_time_from_unix 换算时分，失败按时间未知。 */
+/*
+ * 注入 Unix 秒并显式给出本地时区偏移（分钟，东八区=+480），换算成本地时分用于勿扰判定。
+ * unix_sec 为绝对时刻（UTC 基准，rtc_time 的 UTC 拆分不变）；本函数把 UTC 秒 + tz 偏移
+ * 再按日历拆分为本地时分。unix_sec=0 或换算失败按时间未知（日间）。
+ * 优先用 set_time_of_day 直接输入可信本地时分；非 UTC 部署若只有 Unix 秒，用本入口。
+ */
+void lock_alert_port_set_unix_tz(lock_alert_port_t *p, uint32_t unix_sec, int32_t tz_offset_min);
+
+/* 兼容入口：等价 set_unix_tz(sec, 0)，即按 UTC 时区拆分。非 UTC 部署勿用它做勿扰判定。 */
 void lock_alert_port_set_unix(lock_alert_port_t *p, uint32_t unix_sec);
 
 /* 勿扰模式（默认 AUTO）。 */

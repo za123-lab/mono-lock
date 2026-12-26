@@ -6,7 +6,7 @@
  * 本层只做「读来源 + 组输入 + 透出仲裁结果 + 输出事件」，不重复实现任何裁决/计数：
  *   - 门态取 hall_sensor 已去抖稳定态：NEAR=开门、FAR=关门（按 docs/17 / lock_integ 演示约定）；
  *   - 锁定取 lock_auth 完整状态，边沿由 lock_alert 内部识别；
- *   - 时间用注入的可信时分或 unix 秒（经 rtc_time 换算）。
+ *   - 时间用注入的可信本地时分，或 Unix 秒经显式时区偏移换算成本地时分。
  */
 #include <stddef.h>
 #include <string.h>
@@ -54,7 +54,7 @@ void lock_alert_port_set_time_of_day(lock_alert_port_t *p, uint8_t time_known,
     p->minute = minute;
 }
 
-void lock_alert_port_set_unix(lock_alert_port_t *p, uint32_t unix_sec)
+void lock_alert_port_set_unix_tz(lock_alert_port_t *p, uint32_t unix_sec, int32_t tz_offset_min)
 {
     if (p == NULL)
     {
@@ -62,6 +62,13 @@ void lock_alert_port_set_unix(lock_alert_port_t *p, uint32_t unix_sec)
     }
     p->use_unix = 1u;
     p->unix_sec = unix_sec;
+    p->tz_offset_min = tz_offset_min;
+}
+
+void lock_alert_port_set_unix(lock_alert_port_t *p, uint32_t unix_sec)
+{
+    /* 兼容入口：按 UTC 时区（offset=0）拆分。非 UTC 部署请用 set_unix_tz / set_time_of_day。 */
+    lock_alert_port_set_unix_tz(p, unix_sec, 0);
 }
 
 void lock_alert_port_set_dnd(lock_alert_port_t *p, lock_alert_dnd_t mode)
@@ -113,7 +120,7 @@ static void la_port_read_door(const lock_alert_port_t *p, uint8_t *known, uint8_
     *open = (hs == HALL_STATE_NEAR) ? 1u : 0u;
 }
 
-/* 解析可信本地时分：unix 模式下经 rtc_time 换算，失败按时间未知。 */
+/* 解析可信本地时分：unix 模式下把 UTC 秒 + 时区偏移后按日历拆分，失败按时间未知。 */
 static void la_port_read_time(const lock_alert_port_t *p, uint8_t *tk, uint8_t *hh, uint8_t *mm)
 {
     if (p->use_unix == 0u)
@@ -125,6 +132,8 @@ static void la_port_read_time(const lock_alert_port_t *p, uint8_t *tk, uint8_t *
     }
     if (p->unix_sec != 0u)
     {
+        /* UTC 秒是绝对时刻；加本地时区偏移得到本地“日历时刻”，rtc_time 的 UTC 拆分本身不变。 */
+        int64_t local_sec = (int64_t)p->unix_sec + (int64_t)p->tz_offset_min * 60;
         uint32_t y = 0u;
         uint32_t mo = 0u;
         uint32_t d = 0u;
@@ -132,7 +141,8 @@ static void la_port_read_time(const lock_alert_port_t *p, uint8_t *tk, uint8_t *
         uint32_t mi = 0u;
         uint32_t s = 0u;
 
-        if (rtc_time_from_unix(p->unix_sec, &y, &mo, &d, &h, &mi, &s) == RTC_TIME_OK)
+        if ((local_sec >= 0) && (local_sec <= (int64_t)0xFFFFFFFFLL) &&
+            (rtc_time_from_unix((uint32_t)local_sec, &y, &mo, &d, &h, &mi, &s) == RTC_TIME_OK))
         {
             *tk = 1u;
             *hh = (uint8_t)h;

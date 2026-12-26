@@ -277,6 +277,9 @@ static void test_c1(void)
     CHECK(r.out.lo.rgb == LOCK_ALERT_RGB_NONE);
     CHECK(r.out.lo.beep_owner == LOCK_ALERT_BEEP_NONE);
     CHECK(r.beep_falls >= 1u);
+    CHECK(r.port.event_batches == r.port.event_sink_hits); /* 事件回调对账：事件拍均回调 sink */
+    CHECK(r.out.lo.long_open_events == r.cnt_record);      /* 久开记录累计==回调计数 */
+    CHECK(r.out.lo.reminder_events == r.cnt_remind);       /* 提醒累计==回调计数 */
 
     /* C1u：未知门态不报警（hall 从未 feed，保持 UNKNOWN）。 */
     rig_init(&r, "C1u", 0u);
@@ -360,6 +363,8 @@ static void test_c2(void)
     CHECK(r.out.lo.rgb != LOCK_ALERT_RGB_RED);
     CHECK(rig_ok(&r, LOCK_AUTH_METHOD_PIN, base + 400u + 60000u) == 1); /* 恢复可用 */
     CHECK(r.cnt_lockout == 1u);
+    CHECK(r.out.lo.lockout_events == r.cnt_lockout);       /* 告警回调对账：累计==回调计数 */
+    CHECK(r.port.event_batches == r.port.event_sink_hits);
 }
 
 /* ------------------------------------------------------------------ */
@@ -501,11 +506,89 @@ static void test_c4(void)
     CHECK(r.out.lo.rgb == LOCK_ALERT_RGB_NONE);
 }
 
+/* ------------------------------------------------------------------ */
+/* C3tz：Unix 入口显式时区（复验整改：UTC 拆分 vs 本地勿扰）           */
+/* ------------------------------------------------------------------ */
+
+static void test_c3tz(void)
+{
+    prig_t r;
+    uint32_t u = 0u;
+    const int32_t tz = 480; /* UTC+8 */
+
+    printf("\n== C3tz Unix 入口时区换算（UTC+8 本地勿扰，复验整改）==\n");
+
+    /* 14:00 UTC = 本地 22:00 -> 静音；13:59 UTC = 本地 21:59 -> 不静音。 */
+    rig_init(&r, "C3tz-2200", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 26u, 14u, 0u, 0u, &u);
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 1u);   /* 本地 22:00 */
+
+    rig_init(&r, "C3tz-2159", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 26u, 13u, 59u, 0u, &u);
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 0u);   /* 本地 21:59 */
+
+    /* 本地 06:59 (UTC 前一日 22:59) -> 静音；本地 07:00 (UTC 前一日 23:00) -> 不静音。 */
+    rig_init(&r, "C3tz-0659", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 25u, 22u, 59u, 0u, &u);
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 1u);   /* 本地 06:59 */
+
+    rig_init(&r, "C3tz-0700", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 25u, 23u, 0u, 0u, &u);
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 0u);   /* 本地 07:00 */
+
+    /* 跨日：UTC 12/25 16:00 + 8h = 本地 12/26 00:00 -> 静音。 */
+    rig_init(&r, "C3tz-cross", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 25u, 16u, 0u, 0u, &u);
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 1u);   /* 跨日到 12/26 00:00 */
+
+    /* 失信：unix=0 -> 时间未知 -> 日间不静音。 */
+    rig_init(&r, "C3tz-unknown", 0u);
+    lock_alert_port_set_unix_tz(&r.port, 0u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 0u);
+
+    /* 兼容入口 set_unix 按 UTC：14:00 UTC 判 14:00 不静音（非 UTC 部署须用 tz 入口）。 */
+    rig_init(&r, "C3tz-utc", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 26u, 14u, 0u, 0u, &u);
+    lock_alert_port_set_unix(&r.port, u); /* offset=0 */
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 0u);
+
+    /* 夜间锁定仍报警：本地 23:00 (UTC 15:00) 静音，混合五错 -> 红灯 + 锁定三鸣。 */
+    rig_init(&r, "C3tz-lock", 0u);
+    u = 0u; (void)rtc_time_to_unix(2026u, 12u, 26u, 15u, 0u, 0u, &u); /* +8h = 23:00 */
+    lock_alert_port_set_unix_tz(&r.port, u, tz);
+    rig_tick(&r, 0u);
+    CHECK(r.out.lo.dnd_silenced == 1u);
+    (void)rig_fail(&r, LOCK_AUTH_METHOD_PIN, 100u);
+    (void)rig_fail(&r, LOCK_AUTH_METHOD_CARD, 200u);
+    (void)rig_fail(&r, LOCK_AUTH_METHOD_FINGER, 300u);
+    (void)rig_fail(&r, LOCK_AUTH_METHOD_PIN, 400u);
+    (void)rig_fail(&r, LOCK_AUTH_METHOD_CARD, 500u);
+    CHECK(r.out.lo.lockout_active == 1u);
+    CHECK(r.out.lo.rgb == LOCK_ALERT_RGB_RED);
+    CHECK(r.out.lo.beep_owner == LOCK_ALERT_BEEP_LOCKOUT);
+    CHECK(r.cnt_lockout == 1u);
+    CHECK(r.out.lo.lockout_events == r.cnt_lockout);   /* 告警回调对账：累计==回调次数 */
+    CHECK(r.port.event_batches == r.port.event_sink_hits);
+}
+
 int main(void)
 {
     test_c1();
     test_c2();
     test_c3();
+    test_c3tz();
     test_c4();
 
     printf("\n[lock_alert_port] %d/%d checks passed, %d failure(s)\n",
