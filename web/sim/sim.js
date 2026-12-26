@@ -357,7 +357,7 @@ function applySnapshot(d) {
   els.beepVal.textContent = d.beep === "on" ? "鸣响" : "静止";
   els.ledVal.textContent = LED_WORD[d.rgb] || "灭";
   for (const b of document.querySelectorAll("button[data-door]")) {
-    const on = (d.door === "open" && b.dataset.door === "far") || (d.door === "closed" && b.dataset.door === "near");
+    const on = (d.door === "open" && b.dataset.door === "near") || (d.door === "closed" && b.dataset.door === "far");
     b.classList.toggle("is-active", on);
   }
 }
