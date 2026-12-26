@@ -207,15 +207,15 @@ export class DeviceLink extends EventEmitter {
     }
   }
 
-  /** HELLO 后请求补传；收到 count 后等待回放完成，再发 STAT 校准状态。 */
-  _requestSync() {
+  /** HELLO 后请求补传；收到 count 后等待回放完成，再发 STAT 校准状态。
+   *  after 缺省为当前游标 lastEvent；CONFLICT 人工核对后由 resyncFromZero() 传 0。 */
+  _requestSync(after = this.lastEvent) {
     this.syncDone = false;
     this.syncRemaining = null;
     this.syncError = null;
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
-    const after = String(this.lastEvent);
-    this.send("SYNC", [after]).then((res) => {
+    this.send("SYNC", [String(after)]).then((res) => {
       if (!this.handshaken || !res) return;
       if (!res.ok) {
         if (res.code === 10) {
@@ -243,6 +243,21 @@ export class DeviceLink extends EventEmitter {
         this.socket?.destroy();
       }, this.cfg.syncTimeoutMs ?? 15_000);
     }).catch(() => {});
+  }
+
+  /**
+   * CONFLICT 人工核对后，从 0 重新拉取设备保留窗口（docs/04 §6.6）。
+   * 受控入口：仅由受权网关内部/管理操作调用，浏览器不得直接发 SYNC（ws.js 已禁用）。
+   * 保留 store 已落盘历史（不清空 records/alerts）；回放事件由 store 按 deviceId+eventId 去重。
+   * 回放完成后 _finishSync() 会重新 STAT 校准并恢复 ready。
+   * @returns {boolean} 是否已发起重新同步
+   */
+  resyncFromZero() {
+    if (!this.online || !this.handshaken || !this.socket || this.socket.destroyed) return false;
+    log.warn("NET", "人工核对后从 0 重新 SYNC（CONFLICT 恢复）");
+    this.syncError = null;
+    this._requestSync(0);
+    return true;
   }
 
   _finishSync() {

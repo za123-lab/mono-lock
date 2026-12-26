@@ -251,6 +251,10 @@ export class BrowserHub {
         return this._onLabels(ws, msg);
       case "logs":
         return this._send(ws, { type: "logs", items: logHistory() });
+      case "alerts":
+        return this._onAlerts(ws, msg);
+      case "resolveConflict":
+        return this._onResolveConflict(ws, msg);
       case "ping":
         return this._send(ws, { type: "pong", t: Date.now() });
       default:
@@ -505,6 +509,37 @@ export class BrowserHub {
       limit: Math.min(Number(msg.limit) || 200, 500),
     });
     this._send(ws, { type: "records", items });
+  }
+
+  /** 告警历史查询（需登录；04 §7 敏感数据不向未登录推送）。 */
+  _onAlerts(ws, msg) {
+    const items = this.store.queryAlerts({
+      kind: msg.kind,
+      status: msg.status,
+      deviceId: msg.deviceId,
+      from: msg.from,
+      to: msg.to,
+      limit: Math.min(Number(msg.limit) || 200, 500),
+    });
+    this._send(ws, { type: "alerts", items });
+  }
+
+  /**
+   * CONFLICT 恢复受控入口：仅当设备当前确处于 SYNC 记录缺口（syncError==="CONFLICT"）且请求
+   * 显式 confirm=true 时，才由网关内部从 0 重新 SYNC；浏览器始终不能直接发 SYNC（FORBIDDEN_VIA_CMD）。
+   */
+  _onResolveConflict(ws, msg) {
+    if (msg.confirm !== true) {
+      this._send(ws, { type: "conflictResult", ok: false, code: 7, msg: "缺少 confirm" });
+      return;
+    }
+    if (this.device.syncError !== "CONFLICT") {
+      this._send(ws, { type: "conflictResult", ok: false, code: 1, msg: "当前无记录缺口" });
+      return;
+    }
+    const started = this.device.resyncFromZero();
+    log.warn("WS", `CONFLICT 恢复：${started ? "已发起从 0 重拉" : "设备未就绪"}`);
+    this._send(ws, { type: "conflictResult", ok: started, ...(started ? {} : { code: 6, msg: "设备未就绪" }) });
   }
 
   _onAttendance(ws, msg) {

@@ -52,6 +52,7 @@ export class Store {
       users: path.join(dataDir, "users.json"),
       attendance: path.join(dataDir, "attendance.json"),
       labels: path.join(dataDir, "labels.json"),
+      alerts: path.join(dataDir, "alerts.json"),
     };
 
     /** 开锁记录（环形，新的在后）。 */
@@ -62,17 +63,20 @@ export class Store {
     this.attendance = {};
     /** 备注名：{ cards: {"1A2B3C4D": "门禁卡"}, fps: {"3": "右手食指"}, users: {"7": "张三"} }。 */
     this.labels = { cards: {}, fps: {}, users: {} };
+    /** 告警记录（环形，新的在后）：{ deviceId, alertId, kind, status, ... }[]。 */
+    this.alerts = [];
 
     this._timers = new Map();
   }
 
   async init() {
     await fs.mkdir(this.dir, { recursive: true });
-    const [records, users, attendance, labels] = await Promise.all([
+    const [records, users, attendance, labels, alerts] = await Promise.all([
       readJson(this.files.records, []),
       readJson(this.files.users, []),
       readJson(this.files.attendance, {}),
       readJson(this.files.labels, { cards: {}, fps: {} }),
+      readJson(this.files.alerts, []),
     ]);
     this.records = Array.isArray(records) ? records : [];
     this.counterFile = path.join(this.dir, "last-user-id.json");
@@ -98,7 +102,8 @@ export class Store {
       fps: labels?.fps ?? {},
       users: labels?.users ?? {},
     };
-    log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个`);
+    this.alerts = Array.isArray(alerts) ? alerts : [];
+    log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个，告警 ${this.alerts.length} 条`);
     return this;
   }
 
@@ -186,6 +191,53 @@ export class Store {
     if (!entry.in || ts < entry.in) entry.in = ts;
     if (!entry.out || ts > entry.out) entry.out = ts;
     this.save("attendance");
+  }
+
+  // ── 告警 ────────────────────────────────────────────────
+
+  /**
+   * 追加一条告警记录。按「设备 ID + 告警 ID」去重（docs/04 §6.5 语义，事件号唯一）。
+   * @param {{deviceId:string, alertId:string, kind:string, status:string, ...}} alert
+   * @returns {boolean} true=新增，false=重复被丢弃或参数非法
+   */
+  addAlert(alert) {
+    if (!alert || !alert.deviceId || alert.alertId === undefined || alert.alertId === null) return false;
+    if (this.alerts.some(a => a.deviceId === alert.deviceId && a.alertId === alert.alertId)) {
+      return false;
+    }
+    this.alerts.push(alert);
+    const max = this.maxRecords ?? 2000;
+    if (this.alerts.length > max) {
+      this.alerts.splice(0, this.alerts.length - max);
+    }
+    this.save("alerts");
+    return true;
+  }
+
+  /** 更新一条已存在告警的字段（如恢复），找不到返回 false。 */
+  updateAlert(deviceId, alertId, patch) {
+    const a = this.alerts.find(x => x.deviceId === deviceId && x.alertId === alertId);
+    if (!a) return false;
+    Object.assign(a, patch ?? {});
+    this.save("alerts");
+    return true;
+  }
+
+  /** 按筛选取告警（新的在前）。 */
+  queryAlerts({ kind, status, deviceId, from, to, limit = 200 } = {}) {
+    const out = [];
+    for (let i = this.alerts.length - 1; i >= 0; i--) {
+      const a = this.alerts[i];
+      if (kind && a.kind !== kind) continue;
+      if (status && a.status !== status) continue;
+      if (deviceId && a.deviceId !== deviceId) continue;
+      const t = a.occurredAt ?? a.receivedAt ?? 0;
+      if (from && t < from) continue;
+      if (to && t > to) continue;
+      out.push(a);
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   // ── 用户 ────────────────────────────────────────────────
