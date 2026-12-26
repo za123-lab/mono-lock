@@ -1405,13 +1405,16 @@ function bindEvents() {
     }
     const res = await link.cmd("CARDADD", user ? [user] : []);
     if (epoch !== sessionEpoch) return;
+    const accepted = res.ok && res.payload?.status === "WAIT";
     toast(
-      res.ok
-        ? `已进入录卡模式${user ? `（将绑定用户 ${user}）` : ""}，请在门锁上刷卡（30 秒）`
-        : errText(res),
-      res.ok ? "ok" : "err",
+      accepted
+        ? `设备已受理（WAIT）${user ? `，绑定用户 ${user}` : ""}，请在门锁上刷卡（30 秒）`
+        : res.ok
+          ? "设备应答异常：未返回 WAIT，请核对设备状态"
+          : errText(res),
+      accepted ? "ok" : "err",
     );
-    if (res.ok) els.inpCardUser.value = "";
+    if (accepted) els.inpCardUser.value = "";
     render();
   });
   els.cardClear.addEventListener("click", async () => {
@@ -1431,7 +1434,15 @@ function bindEvents() {
     const epoch = sessionEpoch;
     const res = await link.cmd("FPADD");
     if (epoch !== sessionEpoch) return;
-    toast(res.ok ? "已进入录指纹模式，请按压两次（30 秒）" : errText(res), res.ok ? "ok" : "err");
+    const accepted = res.ok && res.payload?.status === "WAIT";
+    toast(
+      accepted
+        ? "设备已受理（WAIT），请按压两次（30 秒），完成以设备终态为准"
+        : res.ok
+          ? "设备应答异常：未返回 WAIT，请核对设备状态"
+          : errText(res),
+      accepted ? "ok" : "err",
+    );
     render();
   });
   els.fpClear.addEventListener("click", async () => {

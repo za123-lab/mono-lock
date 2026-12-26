@@ -139,6 +139,7 @@ export class Protocol {
       log.warn("PROTO", `录卡失败 code=${detail}`);
     }
     this.broadcast({ type: "event", name: "CARDADD", args, ts });
+    if (verdict === "OK") this._recalibrate();
   }
 
   /** EVT FPADD OK <id> | FAIL <code> */
@@ -150,6 +151,15 @@ export class Protocol {
       log.warn("PROTO", `指纹录入失败 code=${detail}`);
     }
     this.broadcast({ type: "event", name: "FPADD", args, ts });
+    if (verdict === "OK") this._recalibrate();
+  }
+
+  /** 录卡/录指纹终态成功后重取 STAT，避免用本地推断更新卡片/指纹数。 */
+  _recalibrate() {
+    if (!this.device.ready) return;
+    this.device.send("STAT", [], { silent: true }).then((res) => {
+      if (res?.ok) this.applyStat(res.args);
+    }).catch(() => {});
   }
 
   /**

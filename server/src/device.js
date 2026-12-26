@@ -5,11 +5,15 @@ import { EventEmitter } from "node:events";
 import { LineSplitter, decode, encode, ERR_NAMES, replyMatchesRequest } from "./frame.js";
 import { log } from "./log.js";
 
+/** 握手/校准阶段也允许的指令；其余管理指令必须等 STAT 校准完成（ready）。 */
+const READY_FREE_CMDS = new Set(["HELLO", "SYNC", "STAT", "TIME", "PING"]);
+
 export class DeviceLink extends EventEmitter {
   constructor(cfg) {
     super();
     this.cfg = cfg;
     this.seq = 1;
+    this.connGen = 0;
     this.splitter = new LineSplitter();
     this.online = this.handshaken = false;
     this.lastSeen = this.adminSessionAt = 0;
@@ -69,6 +73,7 @@ export class DeviceLink extends EventEmitter {
     socket.once("close", () => clearTimeout(helloDeadline));
     this.helloDeadline = helloDeadline;
     this.socket = socket;
+    this.connGen += 1;
     this.splitter.reset();
     this.online = true;
     this.handshaken = false;
@@ -268,6 +273,9 @@ export class DeviceLink extends EventEmitter {
 
   async send(cmd,args = [],opts = {}) {
     if (!this.handshaken || !this.socket || this.socket.destroyed)
+      return {ok:false,code:6,msg:"设备未就绪"};
+    // 未完成 SYNC + STAT 校准前，任何管理/写入指令都不得下发（04 §6、07 §4.3）。
+    if (!this.ready && !READY_FREE_CMDS.has(cmd))
       return {ok:false,code:6,msg:"设备未就绪"};
     if (cmd === "HELLO") return {ok:false,code:7,msg:"PARAM"};
     if (this.pending.length >= 16) return {ok:false,code:1,msg:"BUSY"};
