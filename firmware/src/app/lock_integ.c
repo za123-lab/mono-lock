@@ -85,6 +85,20 @@ static uint8_t             s_local_time_known;
 static uint8_t             s_local_hour;
 static uint8_t             s_local_minute;
 
+/* ---- v0.3.x/L2 管理会话守卫与异步管理操作状态（全部在 Input 任务上下文串行）---- */
+static lock_integ_admin_guard_fn s_admin_guard;
+static void             *s_admin_guard_ctx;
+static uint32_t          s_last_now;
+static uint8_t           s_mgmt_active;
+static uint8_t           s_mgmt_op;
+static uint8_t           s_mgmt_stage;
+static int               s_mgmt_last_rc;
+static uint32_t          s_mgmt_user;
+static uint32_t          s_mgmt_deadline;
+static uint16_t          s_mgmt_page;
+static uint16_t          s_mgmt_last_page;
+static uint8_t           s_mgmt_fp_bits[125]; /* 02 已占用指纹页位图（1000 bit） */
+
 /* 静态策略工作区与 03 lock_pin_bridge_t 自带工作区（w_acc/w_pin）共用 .bss 口径：
  * 01 不再另外声明快照副本，load/sync 均走 bridge（整改后其栈仅指针级）。 */
 
@@ -156,6 +170,36 @@ static void integ_report_store_error(char mch)
     if ((p + 1u) < sizeof(s_line)) { s_line[p] = mch; }
     p++;
     p = ap_str(s_line, sizeof(s_line), p, " store=1\r\n");
+    integ_send_line(p);
+}
+
+/* 管理操作脱敏结果行：只含操作号与返回码，不含 PIN/卡号/页号明文。 */
+static size_t ap_i32(char *b, size_t cap, size_t pos, int32_t v)
+{
+    uint32_t u;
+
+    if (v < 0)
+    {
+        if ((pos + 1u) < cap) { b[pos] = '-'; }
+        pos++;
+        u = (uint32_t)(-(v + 1)) + 1u;
+    }
+    else
+    {
+        u = (uint32_t)v;
+    }
+    return ap_u32(b, cap, pos, u);
+}
+
+static void integ_report_mgmt(uint8_t op, int rc)
+{
+    size_t p = 0u;
+
+    p = ap_str(s_line, sizeof(s_line), p, "MG op=");
+    p = ap_u32(s_line, sizeof(s_line), p, (uint32_t)op);
+    p = ap_str(s_line, sizeof(s_line), p, " rc=");
+    p = ap_i32(s_line, sizeof(s_line), p, (int32_t)rc);
+    p = ap_str(s_line, sizeof(s_line), p, "\r\n");
     integ_send_line(p);
 }
 
@@ -426,6 +470,425 @@ static int integ_normal_verifier(lock_pin_verifier_t *out)
     return 1;
 }
 
+/* ---------------- v0.3.x/L2 管理入口实现 ---------------- */
+
+static int integ_admin_authorized(uint32_t session_id, uint8_t op)
+{
+    if (s_admin_guard == NULL)
+    {
+        return 0; /* 整机默认无已认证会话入口：全部管理操作拒绝 */
+    }
+    return (s_admin_guard(s_admin_guard_ctx, session_id, op) != 0) ? 1 : 0;
+}
+
+/* 落盘失败后从旧快照回滚内存（02 重载 + 03 策略重新导入），避免内存与介质不一致。 */
+static void integ_rollback_from_store(void)
+{
+    lock_access_rc_t rc = lock_access_load(&s_access);
+
+    if (rc != LOCK_ACCESS_OK)
+    {
+        s_access_ok = 0u;
+        s_pin_load_err = 1u; /* 回滚也失败：保持失败关闭，不启用半截凭据 */
+        return;
+    }
+    s_access_ok = 1u;
+    s_pin_load_err = (lock_pin_bridge_load(&s_bridge) == 0) ? 0u : 1u;
+}
+
+static void integ_mgmt_finish(int rc)
+{
+    uint8_t op = s_mgmt_op;
+
+    if ((op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL) ||
+        (op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE))
+    {
+        s_mgmt_last_page = s_mgmt_page;
+    }
+    s_mgmt_active = 0u;
+    s_mgmt_stage = 0u;
+    s_mgmt_last_rc = rc;
+    integ_report_mgmt(op, rc);
+}
+
+static int integ_admin_ready(void)
+{
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
+    if (s_mgmt_active != 0u) { return (int)LOCK_INTEG_ADMIN_ERR_BUSY; }
+    return 0;
+}
+
+static uint32_t integ_admin_timeout(uint32_t timeout_ms)
+{
+    if (timeout_ms == 0u) { return 30000u; }
+    if (timeout_ms > 60000u) { return 60000u; }
+    return timeout_ms;
+}
+
+void lock_integ_bind_admin_guard(lock_integ_admin_guard_fn fn, void *ctx)
+{
+    s_admin_guard = fn;
+    s_admin_guard_ctx = (fn != NULL) ? ctx : NULL;
+}
+
+void lock_integ_admin_status(lock_integ_admin_status_t *out)
+{
+    if (out == NULL) { return; }
+    out->active = s_mgmt_active;
+    out->op = s_mgmt_op;
+    out->stage = (s_mgmt_active != 0u) ? s_mgmt_stage : 0u;
+    out->last_rc = s_mgmt_last_rc;
+    out->last_page = s_mgmt_last_page;
+}
+
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
+{
+    uint8_t digits[LOCK_ACCESS_PIN_LEN];
+    uint8_t old_salt[LOCK_ACCESS_PIN_SALT_LEN];
+    uint8_t old_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
+    uint8_t old_set;
+    uint32_t old_bound;
+    uint16_t i;
+    lock_access_rc_t rc;
+    int ready;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    if ((pin6 == NULL) || (strlen(pin6) != (size_t)LOCK_ACCESS_PIN_LEN))
+    {
+        return (int)LOCK_ACCESS_ERR_ARG;
+    }
+    for (i = 0u; i < (uint16_t)LOCK_ACCESS_PIN_LEN; i++)
+    {
+        if ((pin6[i] < '0') || (pin6[i] > '9'))
+        {
+            return (int)LOCK_ACCESS_ERR_ARG;
+        }
+        digits[i] = (uint8_t)(pin6[i] - '0');
+    }
+    ready = integ_admin_ready();
+    if (ready != 0)
+    {
+        memset(digits, 0, sizeof(digits));
+        return ready;
+    }
+
+    memcpy(old_salt, s_access.pin_salt, sizeof(old_salt));
+    memcpy(old_digest, s_access.pin_digest, sizeof(old_digest));
+    old_set = s_access.pin_set;
+    old_bound = s_access.pin_bound_user;
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_pin_set(&s_access, digits, (uint8_t)LOCK_ACCESS_PIN_LEN, user_id);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if (rc != LOCK_ACCESS_OK)
+        {
+            /* 写盘失败：恢复旧 PIN 摘要/归属，不把新码当已生效。 */
+            memcpy(s_access.pin_salt, old_salt, sizeof(old_salt));
+            memcpy(s_access.pin_digest, old_digest, sizeof(old_digest));
+            s_access.pin_set = old_set;
+            s_access.pin_bound_user = old_bound;
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    memset(digits, 0, sizeof(digits));
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET, (int)rc);
+    return (int)rc;
+}
+
+int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id)
+{
+    lock_access_rc_t rc;
+    int ready;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_USER_UNBIND) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    if (user_id == 0u) { return (int)LOCK_ACCESS_ERR_ARG; }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    if (lock_access_user_exists(&s_access, user_id) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_NOTFOUND;
+    }
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_user_delete(&s_access, user_id); /* 仅解绑：卡/指纹/PIN 本体保留 */
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if (rc != LOCK_ACCESS_OK)
+        {
+            integ_rollback_from_store(); /* 从旧快照恢复人员与归属 */
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_USER_UNBIND, (int)rc);
+    return (int)rc;
+}
+
+int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_t uid_len)
+{
+    int rc;
+    int ready;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_REVOKE) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    if ((uid == NULL) || ((uid_len != 4u) && (uid_len != 7u) && (uid_len != 10u)))
+    {
+        return (int)LOCK_ACCESS_ERR_ARG;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+
+    rc = lock_integ_card_remove_uid(uid, uid_len); /* 删除卡本体（撤销权限）+ 落盘/回滚 */
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_CARD_REVOKE, rc);
+    return rc;
+}
+
+int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms)
+{
+    int ready;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    if ((user_id != 0u) && (lock_access_user_exists(&s_access, user_id) == 0))
+    {
+        return (int)LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    if (lock_access_card_count(&s_access) >= (uint16_t)LOCK_ACCESS_MAX_CARDS)
+    {
+        return (int)LOCK_ACCESS_ERR_FULL;
+    }
+    s_mgmt_active = 1u;
+    s_mgmt_op = (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL;
+    s_mgmt_stage = 1u; /* 等待贴卡 */
+    s_mgmt_user = user_id;
+    s_mgmt_deadline = s_last_now + integ_admin_timeout(timeout_ms);
+    return 0;
+}
+
+int lock_integ_admin_fp_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms)
+{
+    uint16_t i;
+    uint16_t bit;
+    uint16_t page;
+    uint32_t tmo;
+    int ready;
+    int frc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    if ((user_id != 0u) && (lock_access_user_exists(&s_access, user_id) == 0))
+    {
+        return (int)LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    if (lock_access_fp_count(&s_access) >= (uint16_t)LOCK_ACCESS_MAX_FPS)
+    {
+        return (int)LOCK_ACCESS_ERR_FULL;
+    }
+
+    memset(s_mgmt_fp_bits, 0, sizeof(s_mgmt_fp_bits));
+    for (i = 0u; i < s_access.fp_count; i++)
+    {
+        page = s_access.fps[i].page;
+        if (page <= 999u)
+        {
+            bit = (uint16_t)(1u << (page % 8u));
+            s_mgmt_fp_bits[page / 8u] = (uint8_t)(s_mgmt_fp_bits[page / 8u] | (uint8_t)bit);
+        }
+    }
+    tmo = integ_admin_timeout(timeout_ms);
+    frc = fp_auth_admin_enroll_begin(s_mgmt_fp_bits, (uint16_t)sizeof(s_mgmt_fp_bits),
+                                     s_last_now, tmo);
+    if (frc != 0)
+    {
+        return (frc == FP_ADMIN_ERR_BUSY) ? (int)LOCK_INTEG_ADMIN_ERR_BUSY
+                                          : (int)LOCK_ACCESS_ERR_ARG;
+    }
+    s_mgmt_active = 1u;
+    s_mgmt_op = (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL;
+    s_mgmt_stage = 2u; /* 读容量/索引找空闲页 */
+    s_mgmt_user = user_id;
+    s_mgmt_page = FP_AUTH_PAGE_NONE;
+    s_mgmt_deadline = s_last_now + tmo;
+    return 0;
+}
+
+int lock_integ_admin_fp_delete_begin(uint32_t session_id, uint16_t page, uint32_t timeout_ms)
+{
+    uint32_t old_user = 0u;
+    uint32_t tmo;
+    int ready;
+    int frc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    if (page > 999u) { return (int)LOCK_ACCESS_ERR_ARG; }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    if (lock_access_fp_lookup(&s_access, page, &old_user) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_NOTFOUND; /* 02 无该页权限记录：不虚报删除 */
+    }
+    tmo = integ_admin_timeout(timeout_ms);
+    frc = fp_auth_admin_delete_begin(page, s_last_now, tmo);
+    if (frc != 0)
+    {
+        return (frc == FP_ADMIN_ERR_BUSY) ? (int)LOCK_INTEG_ADMIN_ERR_BUSY
+                                          : (int)LOCK_ACCESS_ERR_ARG;
+    }
+    s_mgmt_active = 1u;
+    s_mgmt_op = (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE;
+    s_mgmt_stage = 9u; /* 删除模块模板 */
+    s_mgmt_page = page;
+    s_mgmt_user = 0u;
+    s_mgmt_deadline = s_last_now + tmo;
+    return 0;
+}
+
+void lock_integ_admin_cancel(void)
+{
+    if (s_mgmt_active == 0u)
+    {
+        return;
+    }
+    if ((s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL) ||
+        (s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE))
+    {
+        fp_auth_admin_cancel(); /* 下一次 poll 返回 CANCELLED */
+    }
+    else
+    {
+        integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_CANCELLED);
+    }
+}
+
+/* 推进异步管理操作（每 tick 在 Input 任务调用；与三种认证共用同一 USART2/读卡器）。 */
+static void integ_mgmt_poll(uint32_t now)
+{
+    uint32_t old_user = 0u;
+
+    if (s_mgmt_active == 0u)
+    {
+        return;
+    }
+
+    if (s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL)
+    {
+        if ((int32_t)(now - s_mgmt_deadline) >= 0)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_TIMEOUT);
+        }
+        return; /* 贴卡捕获在 integ_rfid 中完成 */
+    }
+
+    if (s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL)
+    {
+        uint16_t page = (uint16_t)FP_AUTH_PAGE_NONE;
+        int fr = fp_auth_admin_enroll_poll(now, &page);
+        uint8_t st = fp_auth_admin_stage();
+
+        if (st != 0u) { s_mgmt_stage = st; }
+        if (fr == (int)FP_ADMIN_BUSY) { return; }
+        if (fr == (int)FP_ADMIN_CANCELLED)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_CANCELLED);
+            return;
+        }
+        if (fr == (int)FP_ADMIN_TIMEOUT)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_TIMEOUT);
+            return;
+        }
+        if (fr != (int)FP_ADMIN_OK)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_MODULE);
+            return;
+        }
+        /* 模块写后核对通过：再登记 02 权限并落盘；仅两者都成功才算成功。 */
+        if ((page > 999u) || (lock_access_fp_lookup(&s_access, page, &old_user) != 0))
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_MODULE); /* 不覆盖既有权限记录 */
+            return;
+        }
+        {
+            lock_access_rc_t rc;
+            lock_access_admin_set_online(&s_access, 1);
+            rc = lock_access_fp_add(&s_access, page, s_mgmt_user);
+            if (rc == LOCK_ACCESS_OK)
+            {
+                rc = lock_access_flush(&s_access);
+                if (rc != LOCK_ACCESS_OK)
+                {
+                    integ_rollback_from_store(); /* 旧快照无该页权限，模板孤立但不授权 */
+                }
+            }
+            lock_access_admin_set_online(&s_access, 0);
+            s_mgmt_page = page;
+            integ_mgmt_finish((int)rc);
+        }
+        return;
+    }
+
+    if (s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE)
+    {
+        int fr = fp_auth_admin_delete_poll(now);
+        uint8_t st = fp_auth_admin_stage();
+
+        if (st != 0u) { s_mgmt_stage = st; }
+        if (fr == (int)FP_ADMIN_BUSY) { return; }
+        if (fr == (int)FP_ADMIN_CANCELLED)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_CANCELLED);
+            return;
+        }
+        if (fr == (int)FP_ADMIN_TIMEOUT)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_TIMEOUT);
+            return;
+        }
+        if (fr != (int)FP_ADMIN_OK)
+        {
+            integ_mgmt_finish((int)LOCK_INTEG_ADMIN_ERR_MODULE);
+            return;
+        }
+        {
+            lock_access_rc_t rc;
+            lock_access_admin_set_online(&s_access, 1);
+            rc = lock_access_fp_remove(&s_access, s_mgmt_page);
+            if (rc == LOCK_ACCESS_OK)
+            {
+                rc = lock_access_flush(&s_access);
+                if (rc != LOCK_ACCESS_OK)
+                {
+                    integ_rollback_from_store(); /* 权限记录回滚；模板已删不报成功 */
+                }
+            }
+            lock_access_admin_set_online(&s_access, 0);
+            integ_mgmt_finish((int)rc);
+        }
+    }
+}
+
 /* ---------------- 各输入源 ---------------- */
 
 static void integ_keypad(uint32_t now)
@@ -632,6 +1095,33 @@ static void integ_rfid(uint32_t now)
     if (ev == RFID_EV_PRESENT)
     {
         uint32_t person = 0u;
+
+        if ((s_mgmt_active != 0u) &&
+            (s_mgmt_op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL))
+        {
+            /* 管理登记贴卡：捕获当前卡并登记，不触发开锁、不记认证尝试。 */
+            lock_access_rc_t rc;
+
+            if ((s_access_ok == 0u) || (lock_integ_store_ready() == 0))
+            {
+                integ_mgmt_finish((s_access_ok == 0u) ? (int)LOCK_ACCESS_ERR_STATE
+                                                       : (int)LOCK_ACCESS_ERR_STORE);
+                return;
+            }
+            lock_access_admin_set_online(&s_access, 1);
+            rc = lock_access_card_add(&s_access, uid, uid_len, s_mgmt_user);
+            if (rc == LOCK_ACCESS_OK)
+            {
+                rc = lock_access_flush(&s_access);
+                if (rc != LOCK_ACCESS_OK)
+                {
+                    integ_rollback_from_store(); /* 写盘失败回滚内存新增 */
+                }
+            }
+            lock_access_admin_set_online(&s_access, 0);
+            integ_mgmt_finish((int)rc);
+            return;
+        }
         int ok = lock_access_card_authorize(&s_access, uid, uid_len);
 
         if (ok != 0)
@@ -839,6 +1329,15 @@ static void integ_init(uint32_t now)
     s_prev_owner = LOCK_ALERT_BEEP_NONE;
     beep_timer_init(&s_beep);
     bsp_beep_set(0);
+
+    s_mgmt_active = 0u;
+    s_mgmt_op = 0u;
+    s_mgmt_stage = 0u;
+    s_mgmt_last_rc = 0;
+    s_mgmt_user = 0u;
+    s_mgmt_deadline = 0u;
+    s_mgmt_page = (uint16_t)FP_AUTH_PAGE_NONE;
+    s_mgmt_last_page = (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE;
 
     g_integ_inited = 1u;
     {
@@ -1174,10 +1673,17 @@ void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
     {
         integ_init(now_ms);
     }
+    s_last_now = now_ms;
 
     integ_keypad(now_ms);
 
-    integ_finger(now_ms);
+    integ_mgmt_poll(now_ms);
+    if ((s_mgmt_active == 0u) ||
+        ((s_mgmt_op != (uint8_t)LOCK_INTEG_ADMIN_OP_FP_ENROLL) &&
+         (s_mgmt_op != (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE)))
+    {
+        integ_finger(now_ms);
+    }
 
     if ((loopn % INTEG_RFID_PERIOD) == 0u)
     {
