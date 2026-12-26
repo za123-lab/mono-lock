@@ -27,6 +27,10 @@ function clientExe() {
   const name = process.platform === "win32" ? "net_host_client.exe" : "net_host_client";
   return path.join(ROOT, "firmware", "build", "sim", name);
 }
+const CLIENT_EXE = clientExe();
+/* 干净 CI（GitHub Actions server job）不构建 C fixture：缺失时明确跳过，不把缺夹具误报为失败。 */
+const CLIENT_SKIP = fs.existsSync(CLIENT_EXE)
+  ? false : "net_host_client 未构建；先运行 bash tools/run-net-v6-tests.sh";
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -150,8 +154,8 @@ test("net-provision 工具：本地生成 EC 证书与配对头（不落明文�
   assert.ok(fs.existsSync(path.join(outDir, "gateway.env")));
 });
 
-test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向认证 + v6 管理链路", async (t) => {
-  const exe = clientExe();
+test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向认证 + v6 管理链路", { skip: CLIENT_SKIP }, async (t) => {
+  const exe = CLIENT_EXE;
   assert.ok(fs.existsSync(exe), `缺少 ${exe}（先运行 bash tools/run-net-v6-tests.sh）`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lock-board-tls-"));
