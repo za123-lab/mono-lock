@@ -8,13 +8,13 @@
 #define KPAD_ROW_COUNT 4U
 #define KPAD_COL_COUNT 4U
 
-/* 行 R1..R4（输出开漏）。 */
-static GPIO_TypeDef *const s_row_port[KPAD_ROW_COUNT] = { GPIOB, GPIOE, GPIOE, GPIOA };
+/* 行 R1..R4（输出开漏）。R3 于 2026-12-26 由 PE6(P8-15) 迁到 PG15(P8-7)。 */
+static GPIO_TypeDef *const s_row_port[KPAD_ROW_COUNT] = { GPIOB, GPIOE, GPIOG, GPIOA };
 static const uint16_t s_row_pin[KPAD_ROW_COUNT] = {
-    GPIO_PIN_6, /* R1 = PB6  */
-    GPIO_PIN_5, /* R2 = PE5  */
-    GPIO_PIN_6, /* R3 = PE6  */
-    GPIO_PIN_6  /* R4 = PA6  */
+    GPIO_PIN_6,  /* R1 = PB6  */
+    GPIO_PIN_5,  /* R2 = PE5  */
+    GPIO_PIN_15, /* R3 = PG15 */
+    GPIO_PIN_6   /* R4 = PA6  */
 };
 
 /* 列 C1..C4（输入上拉，均在 GPIOC）。 */
@@ -57,6 +57,7 @@ void bsp_keypad_init(void)
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_GPIOE_CLK_ENABLE();
+    __HAL_RCC_GPIOG_CLK_ENABLE();
 
     /* 先把行输出寄存器置高（释放），再切到开漏输出，避免切换瞬间把行拉低。 */
     for (i = 0U; i < KPAD_ROW_COUNT; i++)
