@@ -1,7 +1,10 @@
 #if defined(LOCK_INTEG) || defined(LOCK_EVENT_PERSIST_HOST_TEST)
 /*
  * lock_event_persist.c —— 事件编号高水位持久化适配层实现（纯 C）。
- * 帧布局与 P0-2 语义见 lock_event_persist.h。
+ *
+ * P0-3 读写隔离：record 先持久化「新高水位」成功，才把事件加入 RAM 窗口；
+ * 因此任何可被 sync/peek 读到的窗口事件，其高水位必已在介质上；写失败时事件从未入窗，
+ * 同步接口不可能读到未持久化事件。事件正文仍不跨重启持久化（docs/17 §4）。
  */
 #include <string.h>
 
@@ -142,15 +145,16 @@ int lock_event_persist_decode(const uint8_t *buf, uint32_t len,
     return LOCK_EVENT_PERSIST_OK;
 }
 
-/* 把窗口当前高水位写盘。成功 OK；写失败置 write_failed 返回 ERR_WRITE。 */
-static int persist_write_window(lock_event_persist_t *p, const lock_event_window_t *w)
+/* 直接持久化指定的高水位/淘汰水位（不读取窗口），用于「先持久化后入窗」。 */
+static int persist_write_state(lock_event_persist_t *p, uint64_t last, uint64_t ev)
 {
     lock_event_window_state_t st;
     uint8_t header[LOCK_EVENT_PERSIST_HEADER];
     uint8_t payload[LOCK_EVENT_PERSIST_PAYLOAD];
     int rc;
 
-    lock_event_window_export_state(w, &st);
+    st.last_id = last;
+    st.evicted_through = ev;
     rc = lock_event_persist_encode(&st, header, payload);
     if (rc != LOCK_EVENT_PERSIST_OK)
     {
@@ -179,7 +183,7 @@ int lock_event_persist_save(lock_event_persist_t *p, const lock_event_window_t *
     {
         return LOCK_EVENT_PERSIST_ERR_ARG;
     }
-    return persist_write_window(p, w);
+    return persist_write_state(p, w->last_id, w->evicted_through);
 }
 
 int lock_event_persist_restore(lock_event_persist_t *p, lock_event_window_t *w)
@@ -223,35 +227,22 @@ int lock_event_persist_restore(lock_event_persist_t *p, lock_event_window_t *w)
     return LOCK_EVENT_PERSIST_OK;
 }
 
-/* 分配成功后持久化失败时，回滚窗口到分配前（含满窗淘汰的旧槽与全部水位）。 */
-static void persist_rollback(lock_event_window_t *w, uint64_t old_last, uint64_t old_ev,
-                             uint32_t old_evc, uint32_t old_first, uint32_t old_count,
-                             int evicted_slot, const lock_event_t *saved_slot)
-{
-    w->last_id = old_last;
-    w->evicted_through = old_ev;
-    w->evicted_count = old_evc;
-    w->first = old_first;
-    w->count = old_count;
-    if ((evicted_slot >= 0) && (saved_slot != NULL))
-    {
-        w->entries[(uint32_t)evicted_slot] = *saved_slot;
-    }
-}
-
+/*
+ * 原子记录（先持久化高水位、后入窗）：
+ *   1) 计算 next=last+1，先把高水位 next 持久化成功；
+ *   2) 再把事件写入 RAM 窗口（此时才可被 sync 读到）；
+ *   3) 若满窗淘汰推进 evicted，补持久化一次；
+ *   4) 入窗因参数非法失败则回退高水位（避免预留未用被当缺口），不发布；介质写失败直接不发布。
+ */
 uint64_t lock_event_persist_record(lock_event_persist_t *p, uint64_t occurred_ms,
                                    uint8_t method, uint32_t person_id,
                                    uint32_t credential_ref, uint8_t result,
                                    uint8_t time_trusted)
 {
     lock_event_window_t *w;
-    lock_event_t saved_slot;
     uint64_t old_last;
-    uint64_t old_ev;
-    uint32_t old_evc;
-    uint32_t old_first;
-    uint32_t old_count;
-    int evicted_slot = -1;
+    uint64_t next;
+    uint64_t ev0;
     uint64_t id;
 
     if ((p == NULL) || (p->has_medium == 0u) || (p->bound == 0u) || (p->win == NULL))
@@ -261,32 +252,28 @@ uint64_t lock_event_persist_record(lock_event_persist_t *p, uint64_t occurred_ms
     w = p->win;
     if (w->last_id >= LOCK_EVENT_ID_MAX)
     {
-        return 0u; /* 编号耗尽，不回绕、不复用 */
+        return 0u;
     }
-
     old_last = w->last_id;
-    old_ev = w->evicted_through;
-    old_evc = w->evicted_count;
-    old_first = w->first;
-    old_count = w->count;
-    if (w->count >= LOCK_EVENT_WINDOW_CAPACITY)
-    {
-        evicted_slot = (int)w->first;
-        saved_slot = w->entries[w->first];
-    }
+    next = old_last + 1u;
+    ev0 = w->evicted_through;
 
+    /* 关键：先持久化高水位 next，成功后才入窗——保证「可见 ⟹ 已持久」，杜绝提前可读。 */
+    if (persist_write_state(p, next, ev0) != LOCK_EVENT_PERSIST_OK)
+    {
+        return 0u; /* 介质写失败：事件从未入窗，sync 读不到 */
+    }
     id = lock_event_window_record(w, occurred_ms, method, person_id,
                                   credential_ref, result, time_trusted);
     if (id == 0u)
     {
-        return 0u; /* 参数非法，窗口未变更 */
-    }
-    /* 关键：对外返回前必须已持久化新高水位；失败则回滚且不发布该编号。 */
-    if (persist_write_window(p, w) != LOCK_EVENT_PERSIST_OK)
-    {
-        persist_rollback(w, old_last, old_ev, old_evc, old_first, old_count,
-                         evicted_slot, (evicted_slot >= 0) ? &saved_slot : NULL);
+        /* 参数非法：回退高水位到原值，避免把「预留未用」误报为丢失。 */
+        (void)persist_write_state(p, old_last, ev0);
         return 0u;
+    }
+    if (w->evicted_through != ev0)
+    {
+        (void)persist_write_state(p, id, w->evicted_through);
     }
     return id;
 }
@@ -297,13 +284,9 @@ uint64_t lock_event_persist_record_uid(lock_event_persist_t *p, uint64_t occurre
                                        uint8_t result, uint8_t time_trusted)
 {
     lock_event_window_t *w;
-    lock_event_t saved_slot;
     uint64_t old_last;
-    uint64_t old_ev;
-    uint32_t old_evc;
-    uint32_t old_first;
-    uint32_t old_count;
-    int evicted_slot = -1;
+    uint64_t next;
+    uint64_t ev0;
     uint64_t id;
 
     if ((p == NULL) || (p->has_medium == 0u) || (p->bound == 0u) || (p->win == NULL))
@@ -315,29 +298,24 @@ uint64_t lock_event_persist_record_uid(lock_event_persist_t *p, uint64_t occurre
     {
         return 0u;
     }
-
     old_last = w->last_id;
-    old_ev = w->evicted_through;
-    old_evc = w->evicted_count;
-    old_first = w->first;
-    old_count = w->count;
-    if (w->count >= LOCK_EVENT_WINDOW_CAPACITY)
-    {
-        evicted_slot = (int)w->first;
-        saved_slot = w->entries[w->first];
-    }
+    next = old_last + 1u;
+    ev0 = w->evicted_through;
 
+    if (persist_write_state(p, next, ev0) != LOCK_EVENT_PERSIST_OK)
+    {
+        return 0u;
+    }
     id = lock_event_window_record_uid(w, occurred_ms, method, person_id,
                                       uid, uid_len, result, time_trusted);
     if (id == 0u)
     {
+        (void)persist_write_state(p, old_last, ev0);
         return 0u;
     }
-    if (persist_write_window(p, w) != LOCK_EVENT_PERSIST_OK)
+    if (w->evicted_through != ev0)
     {
-        persist_rollback(w, old_last, old_ev, old_evc, old_first, old_count,
-                         evicted_slot, (evicted_slot >= 0) ? &saved_slot : NULL);
-        return 0u;
+        (void)persist_write_state(p, id, w->evicted_through);
     }
     return id;
 }

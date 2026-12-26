@@ -11,6 +11,7 @@ import path from "node:path";
 import { DeviceLink } from "../src/device.js";
 import { BrowserHub } from "../src/ws.js";
 import { Store } from "../src/store.js";
+import { Protocol } from "../src/protocol.js";
 import { encode, decode, LineSplitter } from "../src/frame.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -59,9 +60,11 @@ async function makeEnv(extra = {}) {
   await link.start();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lock-recover-"));
   const store = await new Store(dir, { maxRecords: 2000 }).init();
+  const protocol = new Protocol(store, link, () => {});
+  link.on("event", (f) => protocol.handleEvent(f)); // 真实入库链路：回放事件经 Protocol 落库
   const hub = new BrowserHub(
     { webPort: 0, host: "127.0.0.1", sessionMs: 300000, allowedOrigins: [], maintPassword: MAINT },
-    { device: link, protocol: null, store },
+    { device: link, protocol, store },
   );
   const sent = [];
   const ws = {
@@ -122,8 +125,13 @@ test("P0-1 全流程：未就绪→登录code6→未授权code8→缺confirm cod
     assert.equal(link.syncError, null);
     assert.ok(state.sawSync0, "应从 0 重拉");
 
-    assert.equal(store.addRecord({ deviceId: "mock-01", eventId: 101, kind: "UNLOCK", result: "ok", ts: 1 }), true);
-    assert.equal(store.addRecord({ deviceId: "mock-01", eventId: 101, kind: "UNLOCK", result: "ok", ts: 2 }), false, "重复回放去重");
+    // 完整入库链路：回放事件经 Protocol.handleEvent 落入 store
+    assert.ok(store.records.some((r) => r.eventId === 101 && r.kind === "UNLOCK"), "101 应已入库");
+    assert.ok(store.records.some((r) => r.eventId === 102 && r.kind === "DENY"), "102 应已入库");
+
+    const nRec = store.records.length;
+    assert.equal(store.addRecord({ deviceId: "mock-01", eventId: 101, kind: "UNLOCK", result: "ok", ts: 1 }), false, "重复回放去重（Protocol 已入库 101）");
+    assert.equal(store.records.length, nRec);
 
     // 旧会话断线失效
     ws.authed = true; ws.sessionToken = "tok"; ws.session = { expiresAt: Date.now() + 10000 };
@@ -179,6 +187,31 @@ test("P0-1：恢复期间 STAT 失败不误报就绪", async () => {
     assert.ok(msgOf((m) => m.type === "conflictResult" && m.ok === true));
     await sleep(900);
     assert.equal(link.ready, false, "STAT 失败不得就绪");
+  } finally {
+    fake.sock.destroy();
+    await cleanup();
+  }
+});
+test("P0-1：恢复期间未完成回放（超时）不误就绪", async () => {
+  const env = await makeEnv({ syncTimeoutMs: 500 });
+  const { link, msgOf, send, cleanup } = env;
+  const fake = connectFake(env.tcpPort, {
+    onSync: (sock, f, after) => {
+      if (after === 0) {
+        // 回「2 条」但故意不发送任何回放事件 -> 触发回放超时
+        sock.write(encode(f.seq, "reply", "SYNC", ["2"]));
+      } else {
+        sock.write(encode(f.seq, "error", "SYNC", ["10"]));
+      }
+    },
+    onStat: (sock, f) => sock.write(encode(f.seq, "reply", "STAT", ["0", "2", "1"])),
+  });
+  try {
+    assert.ok(await waitFor(() => link.syncError === "CONFLICT"), "应进入 CONFLICT");
+    await send({ type: "resolveConflict", confirm: true, password: MAINT });
+    assert.ok(msgOf((m) => m.type === "conflictResult" && m.ok === true));
+    await sleep(900); // > syncTimeoutMs(500)
+    assert.equal(link.ready, false, "回放超时不得就绪");
   } finally {
     fake.sock.destroy();
     await cleanup();

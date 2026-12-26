@@ -19,6 +19,12 @@
 static int g_checks = 0;
 static int g_failures = 0;
 
+/* P0-3 可见性探针：mem_write 首次写（record 的“高水位”持久化）时检查窗口是否已含该事件。 */
+static lock_event_window_t *g_probe_win = NULL;
+static uint64_t g_probe_id = 0u;
+static int g_probe_seen = 0;
+static int g_probe_armed = 0;
+
 #define CHECK(cond) \
     do \
     { \
@@ -59,6 +65,14 @@ static int mem_write(void *ctx, const uint8_t *header, uint32_t header_len,
 {
     mem_t *m = (mem_t *)ctx;
 
+    if (g_probe_armed)
+    {
+        if ((g_probe_win != NULL) && (lock_event_window_find(g_probe_win, g_probe_id, NULL) != 0))
+        {
+            g_probe_seen = 1;
+        }
+        g_probe_armed = 0;
+    }
     if (m->fail_write) { return -1; }
     if (((uint32_t)header_len + payload_len) > sizeof(m->buf)) { return -1; }
     memcpy(m->buf, header, header_len);
@@ -502,6 +516,55 @@ static void test_multi_restart_gap(void)
     }
 }
 
+/* 原有无存储介质测试（回归保留）：未注入介质时 save/restore 拒绝，RAM 口径正确。 */
+static void test_no_medium(void)
+{
+    lock_event_persist_t p;
+    lock_event_window_t w;
+
+    lock_event_persist_init(&p, NULL);
+    CHECK(p.has_medium == 0u);
+    lock_event_window_init(&w);
+    CHECK(lock_event_persist_save(&p, &w) == LOCK_EVENT_PERSIST_ERR_ARG);
+    CHECK(lock_event_persist_restore(&p, &w) == LOCK_EVENT_PERSIST_ERR_ARG);
+    CHECK(lock_event_persist_ram_bytes() == (uint32_t)sizeof(lock_event_persist_t));
+}
+
+/* P0-3：record 首次持久化写期间，事件不得已可被 sync/peek 读到（读写隔离）。 */
+static void test_no_visibility_before_persist(void)
+{
+    lock_event_window_t w;
+    lock_event_persist_t p;
+    mem_t m;
+    lock_store_medium_t md;
+
+    memset(&m, 0, sizeof(m));
+    m.blank = 1;
+    md = make_medium(&m);
+    lock_event_window_init(&w);
+    lock_event_persist_init(&p, &md);
+    lock_event_persist_bind_window(&p, &w);
+    CHECK(rec(&p) == 1u);
+    CHECK(rec(&p) == 2u);
+    CHECK(rec(&p) == 3u);
+
+    /* 写 4 期间（首次持久化写）事件 4 尚未入窗：探针不得看到 4。 */
+    g_probe_win = &w; g_probe_id = 4u; g_probe_seen = 0; g_probe_armed = 1;
+    CHECK(rec(&p) == 4u);
+    CHECK(g_probe_armed == 0);
+    CHECK(g_probe_seen == 0);
+    CHECK(lock_event_window_find(&w, 4u, NULL) == 1); /* 写成功后可见且已持久 */
+
+    /* 写 5 介质失败：全程不可见，窗口仍无 5，高水位仍 4。 */
+    m.fail_write = 1;
+    g_probe_win = &w; g_probe_id = 5u; g_probe_seen = 0; g_probe_armed = 1;
+    CHECK(rec(&p) == 0u);
+    CHECK(g_probe_seen == 0);
+    CHECK(lock_event_window_find(&w, 5u, NULL) == 0);
+    CHECK(w.last_id == 4u);
+    m.fail_write = 0;
+}
+
 int main(void)
 {
     test_codec_roundtrip();
@@ -516,6 +579,8 @@ int main(void)
     test_rollback_unused_not_gap();
     test_eviction_gap_still_detected();
     test_multi_restart_gap();
+    test_no_medium();
+    test_no_visibility_before_persist();
 
     printf("[persist] %d checks, %d failures\n", g_checks, g_failures);
     return (g_failures == 0) ? 0 : 1;

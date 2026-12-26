@@ -47,6 +47,11 @@ export function loadConfig(argv = process.argv.slice(2)) {
   if (mock && !adminPassword(process.env.MOCK_ADMIN_PASSWORD)) {
     throw new Error("请在 MOCK_ADMIN_PASSWORD 设置 15～64 个字符的独立演示口令");
   }
+  // 维护口令（若配置）必须满足与管理员口令同等的强度：15～64 个可打印字符，拒绝单字符。
+  if (process.env.LOCK_MAINT_PASSWORD !== undefined && process.env.LOCK_MAINT_PASSWORD !== "" &&
+      !adminPassword(process.env.LOCK_MAINT_PASSWORD)) {
+    throw new Error("LOCK_MAINT_PASSWORD 必须为 15～64 个可打印字符的本地维护口令");
+  }
   return {
     /**
      * 设备 TCP 端口（协议 §1）。
