@@ -1,0 +1,289 @@
+#ifndef LOCK_ACCESS_H
+#define LOCK_ACCESS_H
+
+#include <stdint.h>
+
+/*
+ * lock_access — 人员权限、动态凭据、临时码策略与模拟持久化（纯 C，无 HAL / RTOS / 动态分配）。
+ *
+ * 归属与边界（docs/27 §3、§8、§2.5）：
+ *   - Agent 02 独占本文件与 lock_access.c，以及主机存储适配器 firmware/test/host/sim_store.*；
+ *   - 只做「人员 / 卡 / 指纹页号 / 普通 PIN 归属 / 临时码策略 / 事件游标」的纯业务模型与
+ *     序列化，不碰硬件、不驱动指纹、不裁决开锁；开锁仍由 lock_auth + lock_integ 负责；
+ *   - 默认固件构建不引用本模块（实现用 LOCK_INTEG / LOCK_ACCESS_HOST_TEST / LOCK_ACCESS_INTEG
+ *     任一宏启用）；板端持久化（EEPROM/Flash）不在本期，仅模拟服务正常重启。
+ *
+ * 与 01 公共契约（lock_iface.h）的对接：
+ *   - 类型 lock_access_t 为具名不透明结构 struct lock_access，可与 lock_iface.h 的
+ *     `typedef struct lock_access lock_access_t;` 共存（C11 允许重复 typedef）。
+ *   - 本模块的错误码数值与 lock_iface_status_t 对齐（OK=0/ARG=-1/FULL=-2/NF=-3/CONFLICT=-4/
+ *     IO=-5/STATE=-6/TIME=-7）；另加 AUTH=-8（未登录管理）、FORMAT=-9（快照格式错误）为扩展。
+ *   - 存储采用「注入 lock_access_store_t」方式（见下），符合 lock_iface.h「保留存储注入」建议；
+ *     01 只需在 lock_iface 中声明 lock_access_admin_set_online 及本扩展接口。
+ *
+ * 语义要点：
+ *   - 人员编号 userId 由网关分配（1..4294967295，0 保留），永不复用；删除人员回收存储槽位，
+ *     但编号进入 used_ids 历史，之后不可再分配。姓名允许相同。
+ *   - 「删除人员」(USER DEL) 只解绑并回收槽位：卡/指纹/PIN 凭据本体保留、归属清空；删除后原卡
+ *     仍可开锁但无归属（docs/04 §3 USER DEL）。
+ *   - 「撤销通行」(revoke) 逐项删除该人员名下卡与指纹凭据本体；若绑定普通 PIN，视为需管理员
+ *     改密（SETPW），未改密返回 ERR_STATE，不算已撤权。
+ *   - 不保存明文 PIN / 指纹模板 / 管理员口令 / 会话令牌：PIN 仅存加盐摘要；指纹仅页号+归属；
+ *     临时码仅存不可逆校验值 verifier；管理登录态 admin_online 不序列化。
+ *   - init 严格区分存储结果：仅「快照确实不存在」时装载演示数据；路径错误 / 读取失败 /
+ *     版本或格式错误一律返回失败且不启用默认凭据。
+ *   - 写失败保留旧快照：采用写临时副本再原子替换，替换失败绝不删除旧文件。
+ */
+
+/* ---- 容量（演示/主机侧上限；板端实际容量以资源单独报告）---- */
+#define LOCK_ACCESS_MAX_PERSONS  32u     /* 演示人数上限（删除回收槽位） */
+#define LOCK_ACCESS_MAX_CARDS    256u    /* docs/04 §3 卡数 0..256 */
+#define LOCK_ACCESS_MAX_FPS      256u    /* 演示指纹页上限 */
+#define LOCK_ACCESS_MAX_TEMPS    32u     /* docs/04 TEMPPW 最多 32 个有效项 */
+#define LOCK_ACCESS_MAX_USED_IDS 512u    /* 已分配 userId 历史（防复用），演示规模 */
+#define LOCK_ACCESS_NAME_BYTES   96u     /* 姓名 UTF-8 字节上限（≤24 码点，最宽 96 字节） */
+#define LOCK_ACCESS_NAME_POINTS  24u     /* 姓名码点上限（docs/04 §31） */
+#define LOCK_ACCESS_PIN_LEN      6u      /* 普通 PIN 六位 ASCII 数字 */
+#define LOCK_ACCESS_UID_MAX      10u     /* UID 4/7/10 字节（docs/04 §2） */
+#define LOCK_ACCESS_PIN_SALT_LEN 4u
+#define LOCK_ACCESS_PIN_DIGEST_LEN 8u
+#define LOCK_ACCESS_TEMP_REF_LEN 17u     /* ref = 't' + 16 位小写十六进制（docs/04 §3） */
+#define LOCK_ACCESS_VERIFIER_BYTES 32u   /* 对齐 03 lock_pin_verifier_t.bytes */
+#define LOCK_ACCESS_SNAPSHOT_MAX 65536u  /* 序列化文本缓冲上限（主机侧） */
+
+/* ---- 返回码（数值与 lock_iface_status_t 对齐）---- */
+typedef enum
+{
+    LOCK_ACCESS_OK = 0,
+    LOCK_ACCESS_ERR_ARG = -1,       /* 非法参数 */
+    LOCK_ACCESS_ERR_FULL = -2,      /* 容量已满 */
+    LOCK_ACCESS_ERR_NOTFOUND = -3,  /* 目标不存在 */
+    LOCK_ACCESS_ERR_CONFLICT = -4,  /* 冲突：重号 / 重复凭据 */
+    LOCK_ACCESS_ERR_STORE = -5,     /* 持久化读写失败（= lock_iface IO） */
+    LOCK_ACCESS_ERR_STATE = -6,     /* 状态不允许（= lock_iface STATE） */
+    LOCK_ACCESS_ERR_TIME = -7,      /* 时间不可信 / 过期（= lock_iface TIME） */
+    LOCK_ACCESS_ERR_AUTH = -8,      /* 未登录管理（本模块扩展） */
+    LOCK_ACCESS_ERR_FORMAT = -9     /* 快照版本/完整性/记录非法（本模块扩展） */
+} lock_access_rc_t;
+
+/* ---- 存储后端接口（由 sim_store 或板端实现注入）---- */
+typedef struct lock_access_store
+{
+    /* 读回整份快照。
+     *   0 = 成功（*out_len 为字节数，且 buf 以 '\0' 结尾）；
+     *   1 = 快照确实不存在（首次启动，可装载演示数据）；
+     *  <0 = 路径错误 / 读取失败（不得装载演示数据）。 */
+    int (*read)(void *ctx, char *buf, uint32_t cap, uint32_t *out_len);
+    /* 原子写入整份快照（临时副本 + rename）。0 = 成功，<0 = 失败（旧快照保持不变）。 */
+    int (*write)(void *ctx, const char *buf, uint32_t len);
+    void *ctx;
+} lock_access_store_t;
+
+#define LOCK_ACCESS_STORE_OK        0
+#define LOCK_ACCESS_STORE_NOTFOUND  1
+#define LOCK_ACCESS_STORE_ERR      (-1)
+
+/* ---- 数据记录（透明结构，便于主机测试直接观测）---- */
+
+typedef enum
+{
+    LOCK_ACCESS_PERSON_ACTIVE = 0,
+    LOCK_ACCESS_PERSON_DELETED = 1   /* 预留；删除时直接回收槽位，一般不再出现 */
+} lock_access_person_status_t;
+
+typedef struct
+{
+    uint32_t user_id;
+    uint8_t  status;                 /* lock_access_person_status_t */
+    char     name[LOCK_ACCESS_NAME_BYTES + 1u];
+} lock_access_person_t;
+
+typedef struct
+{
+    uint8_t  uid[LOCK_ACCESS_UID_MAX];
+    uint8_t  uid_len;
+    uint32_t user_id;                /* 0 = 未绑定 */
+} lock_access_card_t;
+
+typedef struct
+{
+    uint16_t page;                   /* 指纹页号 0..999 */
+    uint32_t user_id;                /* 0 = 未绑定 */
+} lock_access_fp_t;
+
+/* 与 03 lock_pin_policy.h 的 lock_pin_temp_record_t 字段一一对应（01 负责按字段桥接）。 */
+typedef struct
+{
+    char     ref[LOCK_ACCESS_TEMP_REF_LEN + 1u]; /* 't'+16 位小写十六进制 */
+    uint32_t expire_sec;             /* 截止 Unix 秒（0=不限） */
+    uint8_t  max_uses;               /* 0=不限，1..255=有限 */
+    uint8_t  left;                   /* 不限固定 0；有限为剩余次数 */
+    uint8_t  verifier[LOCK_ACCESS_VERIFIER_BYTES]; /* 不可逆校验值（禁明文） */
+} lock_access_temp_record_t;
+
+/* 与 03 lock_pin_policy_snapshot_t 字段一一对应。 */
+typedef struct
+{
+    uint8_t peek_enabled;            /* 防窥（虚位）开关 0/1 */
+    uint8_t count;                   /* 0..32 */
+    lock_access_temp_record_t items[LOCK_ACCESS_MAX_TEMPS];
+} lock_access_policy_snapshot_t;
+
+struct lock_access
+{
+    uint32_t next_user_id;           /* 本地分配高水位（网关场景改用 user_add_with_id） */
+    uint64_t event_cursor;           /* 事件游标：与 05 lock_sequence_t(uint64) 对齐，禁止截断 */
+    uint32_t pin_bound_user;         /* 普通 PIN 归属，0=未绑定（PWINFO） */
+    uint8_t  pin_salt[LOCK_ACCESS_PIN_SALT_LEN];
+    uint8_t  pin_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
+    uint8_t  pin_set;
+    uint8_t  admin_online;           /* 内存态，不序列化 */
+    uint8_t  peek_enabled;           /* 防窥开关（随临时策略持久化） */
+
+    uint16_t person_count;
+    uint16_t card_count;
+    uint16_t fp_count;
+    uint16_t policy_count;
+    uint16_t used_count;
+
+    const lock_access_store_t *store;
+
+    lock_access_person_t persons[LOCK_ACCESS_MAX_PERSONS];
+    lock_access_card_t   cards[LOCK_ACCESS_MAX_CARDS];
+    lock_access_fp_t     fps[LOCK_ACCESS_MAX_FPS];
+    lock_access_temp_record_t policy[LOCK_ACCESS_MAX_TEMPS];
+    uint32_t used_ids[LOCK_ACCESS_MAX_USED_IDS];
+};
+
+typedef struct lock_access lock_access_t;
+
+/* ---- 生命周期与持久化 ---- */
+
+/* 初始化：清空后用 store 加载。
+ *  - store 为 NULL：纯内存演示数据（仅供测试）；
+ *  - read 返回 NOTFOUND：快照确实不存在 → 装载演示数据；
+ *  - read 返回 OK 但版本/格式/完整性错误：返回 ERR_FORMAT，acc 保持空（不启用默认凭据）；
+ *  - read 返回 <0（路径错误/读取失败）：返回 ERR_STORE，acc 保持空。 */
+lock_access_rc_t lock_access_init(lock_access_t *acc, const lock_access_store_t *store);
+
+/* 重新从 store 加载（等价于保留 store 的 init，供 01 的 load 语义）。 */
+lock_access_rc_t lock_access_load(lock_access_t *acc);
+
+/* 序列化当前状态并原子写入 store；写失败返回 ERR_STORE 且旧快照保留。store 为 NULL 视为成功。 */
+lock_access_rc_t lock_access_flush(lock_access_t *acc);
+/* lock_iface 别名（const）：save == flush。 */
+lock_access_rc_t lock_access_save(const lock_access_t *acc);
+
+/* 序列化/反序列化（供测试与上层自定义落盘）。cap 不足/格式错误返回 ERR_ARG/ERR_FORMAT。 */
+lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
+                                       uint32_t cap, uint32_t *out_len);
+lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, uint32_t len);
+
+/* ---- 管理登录态（不落盘、不含令牌）---- */
+void lock_access_admin_set_online(lock_access_t *acc, int online);
+int  lock_access_admin_is_online(const lock_access_t *acc);
+
+/* ---- 人员管理 ---- */
+
+/* 新建人员，只填姓名（允许重名），由本模块本地分配下一个 userId。需已登录。 */
+lock_access_rc_t lock_access_user_add(lock_access_t *acc, const char *name, uint32_t *out_user_id);
+/* 新建人员，userId 由网关指定（唯一分配端）。校验：非 0、未在历史/占用、容量足够。需已登录。 */
+lock_access_rc_t lock_access_user_add_with_id(lock_access_t *acc, uint32_t user_id,
+                                              const char *name);
+
+/* 删除人员（USER DEL）：仅解绑 + 回收存储槽位；编号进入历史不可复用。需已登录。 */
+lock_access_rc_t lock_access_user_delete(lock_access_t *acc, uint32_t user_id);
+/* lock_iface 别名。 */
+lock_access_rc_t lock_access_user_del(lock_access_t *acc, uint32_t user_id);
+
+/* 撤销通行（revoke）：逐项删除卡/指纹本体；绑定普通 PIN 时 *out_pin_needs_reset=1 且返回 ERR_STATE。 */
+lock_access_rc_t lock_access_user_revoke(lock_access_t *acc, uint32_t user_id,
+                                         uint16_t *out_removed, int *out_pin_needs_reset);
+
+int  lock_access_user_exists(const lock_access_t *acc, uint32_t user_id);
+uint16_t lock_access_user_count(const lock_access_t *acc);
+const lock_access_person_t *lock_access_user_at(const lock_access_t *acc, uint16_t index);
+const lock_access_person_t *lock_access_user_find(const lock_access_t *acc, uint32_t user_id);
+/* 拷贝姓名到 buf（cap 为缓冲容量，写入含终止符）；返回 0 成功，负值为错误。 */
+lock_access_rc_t lock_access_user_name(const lock_access_t *acc, uint32_t user_id,
+                                       char *buf, uint8_t cap);
+
+/* ---- 卡片凭据 ---- */
+lock_access_rc_t lock_access_card_add(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
+                                      uint32_t user_id);
+lock_access_rc_t lock_access_card_bind(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
+                                       uint32_t user_id);
+lock_access_rc_t lock_access_card_remove(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len);
+lock_access_rc_t lock_access_card_clear(lock_access_t *acc);
+int lock_access_card_lookup(const lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
+                            uint32_t *out_user_id);
+int lock_access_card_authorize(const lock_access_t *acc, const uint8_t *uid, uint8_t uid_len);
+uint16_t lock_access_card_count(const lock_access_t *acc);
+const lock_access_card_t *lock_access_card_at(const lock_access_t *acc, uint16_t index);
+
+/* lock_iface 别名：bind_card = 卡存在则改绑、否则新增；unbind_card = 删本体(撤权)；user_by_card = 反查。 */
+lock_access_rc_t lock_access_bind_card(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
+                                       uint32_t user_id);
+lock_access_rc_t lock_access_unbind_card(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len);
+lock_access_rc_t lock_access_user_by_card(const lock_access_t *acc, const uint8_t *uid,
+                                          uint8_t uid_len, uint32_t *out_user_id);
+
+/* ---- 指纹页号凭据 ---- */
+lock_access_rc_t lock_access_fp_add(lock_access_t *acc, uint16_t page, uint32_t user_id);
+lock_access_rc_t lock_access_fp_bind(lock_access_t *acc, uint16_t page, uint32_t user_id);
+lock_access_rc_t lock_access_fp_remove(lock_access_t *acc, uint16_t page);
+lock_access_rc_t lock_access_fp_clear(lock_access_t *acc);
+int lock_access_fp_lookup(const lock_access_t *acc, uint16_t page, uint32_t *out_user_id);
+uint16_t lock_access_fp_count(const lock_access_t *acc);
+const lock_access_fp_t *lock_access_fp_at(const lock_access_t *acc, uint16_t index);
+
+/* lock_iface 别名。 */
+lock_access_rc_t lock_access_bind_fp(lock_access_t *acc, uint16_t page, uint32_t user_id);
+lock_access_rc_t lock_access_unbind_fp(lock_access_t *acc, uint16_t page);
+lock_access_rc_t lock_access_user_by_fp(const lock_access_t *acc, uint16_t page, uint32_t *out_user_id);
+
+/* ---- 普通 PIN（单一全局凭据）---- */
+lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, uint8_t len,
+                                     uint32_t user_id);
+lock_access_rc_t lock_access_pin_bind(lock_access_t *acc, uint32_t user_id);
+uint32_t lock_access_pin_bound_user(const lock_access_t *acc);
+int      lock_access_pin_is_set(const lock_access_t *acc);
+int lock_access_pin_verify(const lock_access_t *acc, const uint8_t *digits, uint8_t len,
+                           uint32_t *out_user_id);
+int lock_access_pin_authorize(const lock_access_t *acc, const uint8_t *digits, uint8_t len);
+
+/* ---- 临时码策略（与 03 对齐，完整快照持久化）---- */
+
+/* 全量保存 03 导出的完整策略快照（含 ref/截止/上限/余量/校验值/防窥开关），原子落盘。
+ * 会先校验快照再整体替换；落盘失败回滚，返回 ERR_STORE。需已登录（管理增改）。 */
+lock_access_rc_t lock_access_policy_store(lock_access_t *acc,
+                                          const lock_access_policy_snapshot_t *snap);
+/* 读出当前持久化策略快照（供 01 调 lock_pin_policy_import 恢复）。 */
+lock_access_rc_t lock_access_policy_load(const lock_access_t *acc,
+                                         lock_access_policy_snapshot_t *out);
+
+/* 内部消费扣次：不依赖管理员在线（访客本地用码）。校验目标存在且当前余量==expected_left，
+ * 更新为 new_left；若 new_left==0 且 max_uses>0（耗尽）则释放该条容量。落盘失败回滚并返回
+ * ERR_STORE（不得授权、不得留下已扣状态）。若记录已变化返回 ERR_STATE。 */
+lock_access_rc_t lock_access_temp_consume(lock_access_t *acc, const char *ref,
+                                          uint8_t expected_left, uint8_t new_left);
+
+/* 管理便捷接口（需已登录）：设置某临时码余量（不存在则按默认 expire/max 新建）。 */
+lock_access_rc_t lock_access_temp_left_set(lock_access_t *acc, const char *ref, uint8_t left);
+/* 读取某临时码剩余次数：返回 1=找到（*out_left 有效），0=不存在。只读。 */
+int lock_access_temp_left_get(const lock_access_t *acc, const char *ref, uint8_t *out_left);
+
+/* 防窥开关（随策略持久化）。 */
+int  lock_access_policy_peek(const lock_access_t *acc);
+void lock_access_policy_set_peek(lock_access_t *acc, int enabled);
+
+/* ---- 事件游标（与 05 lock_sequence_t uint64 对齐）---- */
+lock_access_rc_t lock_access_event_cursor_set(lock_access_t *acc, uint64_t cursor);
+uint64_t lock_access_event_cursor(const lock_access_t *acc);
+
+/* ---- 工具：PIN 加盐摘要（演示级轻量摘要，非生产密码学）---- */
+void lock_access_pin_digest(const uint8_t salt[LOCK_ACCESS_PIN_SALT_LEN],
+                            const uint8_t *digits, uint8_t len,
+                            uint8_t out[LOCK_ACCESS_PIN_DIGEST_LEN]);
+
+#endif /* LOCK_ACCESS_H */

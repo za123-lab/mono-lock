@@ -31,6 +31,8 @@
 #include "bsp_usart6_tx.h"
 #include "beep_timer.h"
 #include "lock_integ.h"
+#include "lock_access.h"        /* 02：人员/卡/指纹页归属查询（旁路，不改开锁裁决） */
+#include "lock_event_window.h"  /* 05：离线认证事件窗口（记录成功/拒绝） */
 
 #define INTEG_INIT_LOOP       20U    /* 启动约 200 ms 后初始化外设（与其它 M2 镜像一致） */
 #define INTEG_RFID_PERIOD     5U     /* 每 5×10 ms = 50 ms 读一次卡 */
@@ -52,6 +54,19 @@ static rgb_indicator_t  s_rgb;
 static hall_sensor_t    s_hall;
 static beep_timer_t     s_beep;
 static uint16_t         s_last_fp_page;  /* 最近一次指纹命中页号（FP_AUTH_PAGE_NONE=无） */
+
+/* ---- 02/05 集成实例（旁路观测：人员归属 + 事件记录；不改变 lock_auth 开锁裁决）---- */
+static lock_access_t       s_access;
+static lock_event_window_t s_evwin;
+static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
+static const lock_access_store_t *s_access_store; /* 可选注入（SIM/未来）；NULL=纯内存演示 */
+
+static uint8_t integ_event_method(lock_auth_method_t m)
+{
+    if (m == LOCK_AUTH_METHOD_PIN) { return (uint8_t)LOCK_EVENT_METHOD_PIN; }
+    if (m == LOCK_AUTH_METHOD_FINGER) { return (uint8_t)LOCK_EVENT_METHOD_FP; }
+    return (uint8_t)LOCK_EVENT_METHOD_CARD;
+}
 
 /* ---------------- 串口脱敏报告（不引入 stdio） ---------------- */
 
@@ -151,7 +166,7 @@ static void integ_tts(uint8_t id)
 
 /* ---------------- 认证裁决与反馈 ---------------- */
 
-static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now)
+static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now, uint32_t person)
 {
     int fired;
 
@@ -182,6 +197,9 @@ static void integ_attempt(lock_auth_method_t m, int credential_ok, uint32_t now)
         integ_beep(now, 400u);
         integ_tts((uint8_t)TTS_ID_DENIED);
     }
+    (void)lock_event_window_record(&s_evwin, (uint64_t)now, integ_event_method(m), person, 0u,
+        (credential_ok != 0) ? (uint8_t)LOCK_EVENT_RESULT_OK : (uint8_t)LOCK_EVENT_RESULT_DENY,
+        0u); /* SIM/板端无 RTC：time_trusted=0，occurred 用单调毫秒 */
     integ_report_attempt(m, credential_ok, now);
 }
 
@@ -208,7 +226,7 @@ static void integ_keypad(uint32_t now)
         int n = key_input_take_submit(&s_ki, pin, (uint8_t)sizeof(pin));
         int ok = lock_cred_pin_match(pin, (uint8_t)((n > 0) ? n : 0));
         for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; } /* 立即清零，PIN 不留存 */
-        integ_attempt(LOCK_AUTH_METHOD_PIN, ok, now);
+        integ_attempt(LOCK_AUTH_METHOD_PIN, ok, now, 0u);
         break;
     }
     case KI_EV_APPEND:
@@ -239,13 +257,15 @@ static void integ_finger(uint32_t now)
 
     if (fr == (int)FP_AUTH_OK)
     {
-        /* 记录命中页号，供上层按页号查询人员权限（02 lock_access 接入前按「命中即合法」演示）。*/
+        uint32_t person = 0u;
         s_last_fp_page = page;
-        integ_attempt(LOCK_AUTH_METHOD_FINGER, 1, now);
+        (void)lock_access_fp_lookup(&s_access, page, &person); /* 命中页号→人员归属（02）*/
+        s_last_person = person;
+        integ_attempt(LOCK_AUTH_METHOD_FINGER, 1, now, person);
     }
     else if (fr == (int)FP_AUTH_FAIL)
     {
-        integ_attempt(LOCK_AUTH_METHOD_FINGER, 0, now);
+        integ_attempt(LOCK_AUTH_METHOD_FINGER, 0, now, 0u);
     }
     else
     {
@@ -279,8 +299,11 @@ static void integ_rfid(uint32_t now)
     ev = rfid_card_feed(&s_card, present, uid, uid_len, now);
     if (ev == RFID_EV_PRESENT)
     {
+        uint32_t person = 0u;
         int ok = lock_cred_card_match(uid, uid_len);
-        integ_attempt(LOCK_AUTH_METHOD_CARD, ok, now);
+        (void)lock_access_card_lookup(&s_access, uid, uid_len, &person); /* 卡→人员归属（02）*/
+        s_last_person = person;
+        integ_attempt(LOCK_AUTH_METHOD_CARD, ok, now, person);
     }
     /* RFID_EV_REMOVED：移卡不动作。 */
 }
@@ -361,6 +384,9 @@ static void integ_init(uint32_t now)
     rfid_card_set_debounce(&s_card, 1u, 3u); /* 有卡 1 帧确认，离卡 3 帧防误离 */
 
     lock_auth_init(&s_auth, now);
+    (void)lock_access_init(&s_access, s_access_store); /* 02 人员/凭据（NULL store=内存演示）*/
+    lock_event_window_init(&s_evwin);                  /* 05 事件窗口 */
+    s_last_person = 0u;
     beep_timer_init(&s_beep);
     bsp_beep_set(0);
 
@@ -381,6 +407,21 @@ void lock_integ_debug_snapshot(lock_auth_t *auth_out, hall_sensor_t *hall_out)
 uint16_t lock_integ_last_finger_page(void)
 {
     return s_last_fp_page;
+}
+
+uint32_t lock_integ_last_person(void)
+{
+    return s_last_person;
+}
+
+uint32_t lock_integ_event_count(void)
+{
+    return (uint32_t)lock_event_window_count(&s_evwin);
+}
+
+void lock_integ_set_access_store(const lock_access_store_t *store)
+{
+    s_access_store = store;
 }
 
 void lock_integ_loop(uint32_t loopn, uint32_t now_ms)

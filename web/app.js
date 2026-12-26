@@ -7,9 +7,15 @@ import { CHAPTERS, els, $, $$ } from "./ui.js";
 
 /* ── 全局状态 ──────────────────────────────────────────────────────────── */
 const state = {
+  /** 浏览器 ↔ 网关（服务端）的 WebSocket 连接：connecting / open / closed */
+  conn: "connecting",
   /** 设备状态（服务端推送的 state 消息） */
   device: { online: false, ready: false, fw: null, state: 0, cards: null, fps: null },
+  /** 当前连接上的会话已由服务端确认 */
   authed: false,
+  /** 本地仍有未过期令牌，断开后等待重连重新确认会话 */
+  reauth: false,
+  loggingIn: false,
   chapter: "overview",
   records: [],
   attendanceDate: todayKey(),
@@ -38,6 +44,17 @@ const state = {
 
 let pwSelectUsersKey = null;
 let pwSelectSyncedTo = undefined;
+/** 会话代次：退出、断线或身份失效时递增，用于丢弃过期的异步回调。 */
+let sessionEpoch = 0;
+/** 提示条定时器，退出/失效时统一清除。 */
+const toastTimers = new Set();
+
+/** 网关连接是否在线。 */
+const gatewayOpen = () => state.conn === "open";
+/** 是否处于管理台界面（当前会话有效，或断线后等待重新确认）。 */
+const inApp = () => state.authed || state.reauth;
+/** 只有网关连通、会话已确认、设备在线且就绪时才允许任何管理/写操作。 */
+const canOperate = () => gatewayOpen() && state.authed && state.device.online && state.device.ready;
 
 /** 清空登录后才会拿到的敏感视图，避免会话失效后旧数据残留。 */
 function clearSensitiveState() {
@@ -60,15 +77,47 @@ function clearSensitiveState() {
   entered = false;
 }
 
+/** 清理所有口令类输入，并把登录口令恢复为默认遮挡。 */
+function clearSensitiveInputs() {
+  const reveal = document.getElementById("login-reveal");
+  if (reveal) reveal.checked = false;
+  if (els.loginPwd) {
+    els.loginPwd.type = "password";
+    els.loginPwd.value = "";
+  }
+  if (els.inpSetpw) els.inpSetpw.value = "";
+  if (els.inpSetapw) els.inpSetapw.value = "";
+  if (els.inpTempPw) els.inpTempPw.value = "";
+}
+
+function clearToasts() {
+  for (const timer of toastTimers) clearTimeout(timer);
+  toastTimers.clear();
+  els.toastArea.replaceChildren();
+}
+
+function resetDrawer() {
+  els.shell.classList.remove("toc-open");
+  document.getElementById("menu-btn")?.setAttribute("aria-expanded", "false");
+}
+
 function dropAuth(reason = "会话已失效，请重新登录") {
+  sessionEpoch += 1;
   link.clearSession();
   state.authed = false;
+  state.reauth = false;
   state.resuming = false;
+  state.loggingIn = false;
   state.gateMsg = reason;
+  resumingPromise = null;
   clearSensitiveState();
+  clearSensitiveInputs();
+  clearToasts();
+  resetDrawer();
+  updateSessionDisplay();
   renderAuth();
   render();
-  updateSessionDisplay();
+  window.scrollTo({ top: 0 });
 }
 
 const link = new Link((s) => onStatus(s));
@@ -140,7 +189,11 @@ function toast(text, kind = "info") {
   node.dataset.kind = kind === "ok" ? "ok" : kind === "err" ? "err" : "info";
   node.textContent = text;
   els.toastArea.append(node);
-  setTimeout(() => node.remove(), 3400);
+  const timer = setTimeout(() => {
+    toastTimers.delete(timer);
+    node.remove();
+  }, 3400);
+  toastTimers.add(timer);
 }
 
 function errText(res) {
@@ -148,24 +201,84 @@ function errText(res) {
   return ERR_TEXT[res?.code] ?? `错误 ${res?.code ?? "?"}`;
 }
 
+/** 写操作统一入口守卫：断线、会话待确认或设备未就绪时明确拒绝。 */
+function denyIfOffline() {
+  if (canOperate()) return false;
+  const reason =
+    state.conn !== "open"
+      ? "网关未连接，操作已禁用"
+      : state.reauth || !state.authed
+        ? "会话待确认，操作已禁用"
+        : !state.device.online
+          ? "设备离线，操作已禁用"
+          : "设备未就绪，操作已禁用";
+  toast(reason, "err");
+  syncActionControls();
+  return true;
+}
+
 /* ── 连接状态 ──────────────────────────────────────────────────────────── */
 function onStatus(s) {
   if (s === "open") {
-    setConnText("已连接");
-    // 刷新页面或断线重连后，优先用未过期的会话令牌恢复登录态
+    state.conn = "open";
+    if (!state.authed) state.gateMsg = "";
+    // 重连后重新确认会话：有未过期令牌则 resume，不自动重发断线前的操作
     if (link.hasSession()) tryResume();
-    else if (!state.authed) showGateHint();
+    render();
+    if (!inApp()) showGateHint();
   } else if (s === "closed") {
-    setConnText("已断开");
-    // 不因短暂断线清空登录态与令牌：重连后自动 resume，超时或撤销由服务端裁决
-    if (!state.authed) showGateHint(state.gateMsg || "连接已断开，正在重连……");
+    const wasInApp = inApp();
+    state.conn = "closed";
+    sessionEpoch += 1;
+    // 唤醒被断线挂起的登录/恢复等待，避免 10 秒超时窗口内无法重新确认会话
+    link._emit("auth", { ok: false, code: 6, msg: "连接已断开" });
+    state.resuming = false;
+    resumingPromise = null;
+    state.loggingIn = false;
+    state.device = { ...state.device, online: false, ready: false, cards: null, fps: null };
+    if (wasInApp) {
+      // 断线后先视为会话待确认：清空旧视图、敏感输入与旧提示，保留令牌供重连恢复
+      state.authed = false;
+      state.reauth = true;
+      state.gateMsg = "";
+      clearSensitiveState();
+      clearSensitiveInputs();
+      clearToasts();
+    } else {
+      state.authed = false;
+      state.reauth = false;
+      state.gateMsg = "";
+      clearSensitiveInputs();
+    }
+    render();
+    if (!inApp()) showGateHint("网关连接已断开，正在重连……");
   } else {
-    setConnText("连接中");
+    state.conn = "connecting";
+    render();
+    if (!inApp()) showGateHint();
   }
 }
 
-function setConnText(text) {
-  els.connText.textContent = text;
+/** 更新底部/概览的三种独立状态：网关连接、设备在线与就绪、会话认证。 */
+function gatewayLabel() {
+  if (state.conn === "open") return { dot: "1", text: "网关已连接" };
+  if (state.conn === "closed") return { dot: "0", text: "网关已断开" };
+  return { dot: "pending", text: "网关连接中" };
+}
+
+function deviceLabel() {
+  if (!gatewayOpen()) return { dot: "0", text: "设备状态未知" };
+  if (!state.device.online) return { dot: "0", text: "设备离线" };
+  if (!state.device.ready) return { dot: "pending", text: "设备握手中" };
+  return { dot: "1", text: "设备在线" };
+}
+
+function authLabel() {
+  if (state.authed && gatewayOpen()) return { dot: "1", text: "认证已确认" };
+  if (state.reauth || link.hasSession()) {
+    return { dot: "pending", text: state.resuming && gatewayOpen() ? "认证确认中" : "认证待确认" };
+  }
+  return { dot: "0", text: "未认证" };
 }
 
 /** 每秒刷新会话剩余时间；到期立即退出并清空敏感视图。 */
@@ -190,44 +303,77 @@ function updateSessionDisplay() {
 
 /* ── 登录 ──────────────────────────────────────────────────────────────── */
 function showGateHint(message = "") {
+  if (state.loggingIn) {
+    els.loginBtn.disabled = true;
+    return;
+  }
   const text = message || state.gateMsg;
-  els.loginMsg.textContent = text || (
-    state.device.online
-      ? "设备在线，请输入管理员密码。"
-      : "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。"
-  );
-  els.loginBtn.disabled = !state.device.ready || state.resuming;
+  els.loginMsg.dataset.kind = "";
+  let hint = text;
+  if (!hint) {
+    if (state.conn === "closed") hint = "网关连接已断开，正在重连……";
+    else if (state.conn !== "open") hint = "正在连接网关……";
+    else if (!state.device.online) hint = "门锁当前不在线：登录需要门锁校验密码，请确认设备已上电并连上服务端。";
+    else if (!state.device.ready) hint = "门锁正在握手，稍候可登录……";
+    else hint = "设备在线，请输入管理员密码。";
+  }
+  els.loginMsg.textContent = hint;
+  els.loginBtn.disabled = !(gatewayOpen() && state.device.online && state.device.ready) || state.resuming;
 }
 
 async function doLogin(ev) {
   ev?.preventDefault();
-  if (state.resuming) return;
+  if (state.resuming || state.loggingIn) return;
+  if (!(gatewayOpen() && state.device.online && state.device.ready)) {
+    showGateHint();
+    return;
+  }
   const pwd = els.loginPwd.value;
   if (!adminPassword(pwd)) {
     state.gateMsg = "管理员口令需为 15～64 个字符。";
     els.loginMsg.textContent = state.gateMsg;
+    els.loginMsg.dataset.kind = "err";
     return;
   }
+  const epoch = sessionEpoch;
   state.gateMsg = "";
+  state.loggingIn = true;
   els.loginBtn.disabled = true;
   els.loginMsg.textContent = "正在认证……";
+  els.loginMsg.dataset.kind = "";
 
   const res = await link.login(pwd);
+  if (epoch !== sessionEpoch) return;
+  state.loggingIn = false;
   els.loginPwd.value = "";
   if (res.ok) {
+    sessionEpoch += 1;
     state.authed = true;
+    state.reauth = false;
     state.gateMsg = "";
     els.gate.hidden = true;
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
+    els.loginMsg.dataset.kind = "";
     els.logoutBtn.hidden = false;
+    // 登录成功后恢复默认遮挡，下次退出不会保留显示口令偏好
+    const reveal = document.getElementById("login-reveal");
+    if (reveal) reveal.checked = false;
+    els.loginPwd.type = "password";
     toast("登录成功", "ok");
     entered = false;
     enterApp();
+  } else if (state.conn !== "open") {
+    showGateHint();
   } else {
     state.gateMsg = `认证失败：${errText(res)}`;
     els.loginMsg.textContent = state.gateMsg;
-    els.loginBtn.disabled = !state.device.ready;
+    els.loginMsg.dataset.kind = "err";
+    // 认证失败已清空口令，同时恢复默认遮挡，避免下次输入沿用明文显示
+    const reveal = document.getElementById("login-reveal");
+    if (reveal) reveal.checked = false;
+    els.loginPwd.type = "password";
+    els.loginBtn.disabled = !(gatewayOpen() && state.device.online && state.device.ready);
   }
   updateSessionDisplay();
 }
@@ -236,49 +382,57 @@ let resumingPromise = null;
 async function tryResume() {
   if (state.resuming || resumingPromise) return resumingPromise;
   if (!link.hasSession()) {
-    if (!state.authed) showGateHint();
+    if (!inApp()) showGateHint();
     return;
   }
+  const epoch = sessionEpoch;
   state.resuming = true;
-  if (!state.authed) {
+  if (!inApp()) {
     state.gateMsg = "正在恢复会话……";
     els.loginMsg.textContent = state.gateMsg;
+    els.loginMsg.dataset.kind = "";
     els.loginBtn.disabled = true;
   }
+  render();
   resumingPromise = link.resume();
   const res = await resumingPromise;
+  if (epoch !== sessionEpoch) return;
   resumingPromise = null;
   state.resuming = false;
   if (res.ok) {
-    const wasAuthed = state.authed;
+    const wasReauth = state.reauth;
+    sessionEpoch += 1;
     state.authed = true;
+    state.reauth = false;
     state.gateMsg = "";
     els.gate.hidden = true;
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
+    els.loginMsg.dataset.kind = "";
     els.logoutBtn.hidden = false;
-    if (!wasAuthed) toast("已恢复会话", "ok");
+    toast(wasReauth ? "会话已重新确认，正在刷新状态" : "已恢复会话", "ok");
     entered = false;
     enterApp();
   } else if (res.code === 8) {
     dropAuth(res.msg || "会话已失效，请重新登录");
-    toast(res.msg || "会话已失效，请重新登录", "err");
   } else {
     // 设备未就绪或网络异常：保留令牌，等设备/连接恢复后自动重试
     state.gateMsg = res.msg || "设备未就绪，稍后自动恢复会话";
-    if (!state.authed) showGateHint(state.gateMsg);
+    if (!inApp()) showGateHint(state.gateMsg);
+    render();
   }
   updateSessionDisplay();
 }
 
 function logout() {
-  link.send({ type: "logout" });
+  if (gatewayOpen()) link.send({ type: "logout" });
   location.hash = "";
   dropAuth("");
+  showGateHint();
 }
 
 function renderAuth() {
-  if (state.authed) {
+  if (inApp()) {
     els.gate.hidden = true;
     els.shell.hidden = false;
   } else {
@@ -295,22 +449,36 @@ async function enterApp() {
   render();
   if (entered) return;
   entered = true;
+  const epoch = sessionEpoch;
+  const alive = () => epoch === sessionEpoch && state.authed && gatewayOpen();
   await refreshStatus();
+  if (!alive()) return;
   await refreshCards();
+  if (!alive()) return;
   await refreshFps();
+  if (!alive()) return;
   await refreshUsers();
+  if (!alive()) return;
   await refreshPassword();
+  if (!alive()) return;
   await refreshPeek();
+  if (!alive()) return;
   await refreshTemps();
+  if (!alive()) return;
   await loadAttendance(state.attendanceDate);
+  if (!alive()) return;
   link.send({ type: "records", limit: 200 });
   link.send({ type: "logs" });
   link.send({ type: "labels" });
+  render();
 }
 
 /* ── 数据刷新 ──────────────────────────────────────────────────────────── */
+// 所有刷新函数都捕获会话代次：退出、断线或重新登录后的过期应答不得回写状态/提示。
 async function refreshStatus() {
+  const epoch = sessionEpoch;
   const res = await link.cmd("STAT");
+  if (epoch !== sessionEpoch || !state.authed) return { ok: false, code: 6, msg: "会话已变化" };
   if (res.ok) applyStat(res.args);
   return res;
 }
@@ -323,10 +491,12 @@ function applyStat(data) {
 }
 
 async function refreshCards() {
+  const epoch = sessionEpoch;
   const cards = [];
   const seen = new Set();
   while (cards.length < 256) {
     const res = await link.cmd("CARDLIST", [String(cards.length)]);
+    if (epoch !== sessionEpoch || !state.authed) return;
     if (!res.ok) {
       state.cards = null;
       return;
@@ -343,13 +513,16 @@ async function refreshCards() {
     }
     if (res.args.length < 32) break;
   }
+  if (epoch !== sessionEpoch || !state.authed) return;
   state.cards = cards;
   state.device.cards = cards.length;
 }
 
 /** 读取单一用户密码当前关联的用户（协议 v6：PWINFO → user 或 --）。 */
 async function refreshPassword() {
+  const epoch = sessionEpoch;
   const res = await link.cmd("PWINFO");
+  if (epoch !== sessionEpoch || !state.authed) return;
   if (!res.ok) {
     state.passwordUser = null;
     state.passwordErr = errText(res);
@@ -361,10 +534,12 @@ async function refreshPassword() {
 }
 
 async function refreshFps() {
+  const epoch = sessionEpoch;
   const fps = [];
   let cursor = [];
   for (;;) {
     const list = await link.cmd("FPLIST", cursor);
+    if (epoch !== sessionEpoch || !state.authed) return;
     if (!list.ok) {
       state.fps = null;
       state.fpsErr = errText(list);
@@ -377,6 +552,7 @@ async function refreshFps() {
     if (list.args.length < 20 || fps.at(-1).page === "999") break;
     cursor = [fps.at(-1).page];
   }
+  if (epoch !== sessionEpoch || !state.authed) return;
   state.fps = fps;
   state.fpsErr = "";
   state.device.fps = fps.length;
@@ -384,7 +560,7 @@ async function refreshFps() {
 
 async function refreshUsers() {
   // 服务端缓存了姓名；门锁侧的 USER LIST 只给数量
-  link.send({ type: "users" });
+  if (canOperate()) link.send({ type: "users" });
 }
 
 /**
@@ -392,7 +568,9 @@ async function refreshUsers() {
  * 读到之前 state.peek 为 null，页面显示「未知」，绝不假装是关闭。
  */
 async function refreshPeek() {
+  const epoch = sessionEpoch;
   const res = await link.cmd("MODE", ["PEEK"]);
+  if (epoch !== sessionEpoch || !state.authed) return;
   if (!res.ok) {
     state.peek = null;
     state.peekErr = res.code === 7 ? "设备未实现 MODE PEEK 查询" : errText(res);
@@ -403,8 +581,10 @@ async function refreshPeek() {
 }
 
 async function refreshTemps() {
+  const epoch = sessionEpoch;
   // 04 §3：TEMPPW LIST 返回有效项数量，index 为 0..31，按 ref 删除，绝不回读 PIN
   const cnt = await link.cmd("TEMPPW", ["LIST"]);
+  if (epoch !== sessionEpoch || !state.authed) return;
   if (!cnt.ok) {
     state.temps = [];
     return;
@@ -413,6 +593,7 @@ async function refreshTemps() {
   const list = [];
   for (let i = 0; i < n; i++) {
     const res = await link.cmd("TEMPPW", [String(i)]);
+    if (epoch !== sessionEpoch || !state.authed) return;
     if (!res.ok) continue;
     // 应答形如 "TEMPPW <ref> <expireSec> <maxUses> <left>"
     const [ref, exp, max, left] = res.args;
@@ -425,10 +606,12 @@ async function refreshTemps() {
       left: Number(left),
     });
   }
+  if (epoch !== sessionEpoch || !state.authed) return;
   state.temps = list;
 }
 
 async function loadAttendance(date) {
+  if (!canOperate()) return;
   link.send({ type: "attendance", date });
 }
 
@@ -447,48 +630,97 @@ function render() {
   renderUsers();
   renderTemps();
   renderAuth();
+  syncActionControls();
 }
 
 /* ── 目录 ──────────────────────────────────────────────────────────────── */
+let tocBuilt = false;
 function renderToc() {
-  const idx = CHAPTERS.findIndex((c) => c.id === state.chapter);
-  els.toc.innerHTML = CHAPTERS.map(
-    (c, i) => `
-      <button class="toc__item" data-goto="${c.id}" aria-current="${c.id === state.chapter}" type="button">
+  // 目录节点只建一次并原位更新 aria-current，避免重绘夺走键盘焦点
+  if (!tocBuilt || els.toc.children.length !== CHAPTERS.length) {
+    els.toc.innerHTML = CHAPTERS.map(
+      (c, i) => `
+      <button class="toc__item" data-goto="${c.id}" aria-current="false" type="button">
         <span class="idx">${String(i + 1).padStart(2, "0")}</span>
         <span class="label">${c.label}</span>
       </button>`,
-  ).join("");
+    ).join("");
+    tocBuilt = true;
+  }
+  const idx = CHAPTERS.findIndex((c) => c.id === state.chapter);
+  for (const btn of $$(".toc__item", els.toc)) {
+    btn.setAttribute("aria-current", String(btn.dataset.goto === state.chapter));
+  }
   els.progress.style.width = `${((idx + 1) / CHAPTERS.length) * 100}%`;
 
-  for (const btn of $$(".toc__item", els.toc)) {
-    btn.addEventListener("click", () => goChapter(btn.dataset.goto));
-  }
+  const curLabel = CHAPTERS.find((c) => c.id === state.chapter)?.label;
+  const now = document.getElementById("topbar-now");
+  if (now && curLabel) now.textContent = curLabel;
 
   // 章节显示/隐藏
   for (const sec of $$(".chapter")) {
     sec.dataset.active = sec.dataset.chapter === state.chapter ? "1" : "0";
   }
-  els.main.scrollTo?.({ top: 0 });
-  window.scrollTo({ top: 0 });
 }
 
-function goChapter(id) {
+function focusChapterHeading(id, { outline = false } = {}) {
+  const head = document.getElementById(`ch-${id}`)?.querySelector("h2");
+  if (!head) return;
+  if (!head.hasAttribute("tabindex")) head.setAttribute("tabindex", "-1");
+  head.focus({ preventScroll: true });
+  if (outline) head.dataset.focused = "1";
+}
+
+function goChapter(id, { source = "content" } = {}) {
   if (!CHAPTERS.some((c) => c.id === id)) return;
+  const changed = state.chapter !== id;
   state.chapter = id;
-  location.hash = id;
+  if (location.hash !== `#${id}`) location.hash = id;
+  const drawerWasOpen = els.shell.classList.contains("toc-open");
+  if (drawerWasOpen) closeDrawer();
   renderToc();
+  if (changed) {
+    els.main.scrollTo?.({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }
+  if (source === "toc") {
+    // 保留目录节点：桌面键盘/点击切换后焦点留在当前章节按钮；抽屉关闭时留给菜单按钮
+    if (!drawerWasOpen) els.toc.querySelector(`.toc__item[data-goto="${id}"]`)?.focus({ preventScroll: true });
+  } else if (changed) {
+    focusChapterHeading(id);
+  }
+}
+
+/** 窄屏抽屉目录：开/关，打开时把焦点放到当前章。 */
+function setDrawer(open) {
+  els.shell.classList.toggle("toc-open", open);
+  const btn = document.getElementById("menu-btn");
+  if (btn) btn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    const cur = els.toc.querySelector('.toc__item[aria-current="true"]') || els.toc.querySelector(".toc__item");
+    cur?.focus();
+  }
+}
+
+function closeDrawer() {
+  if (!els.shell.classList.contains("toc-open")) return;
+  setDrawer(false);
+  document.getElementById("menu-btn")?.focus();
 }
 
 /* ── 封面与概览 ────────────────────────────────────────────────────────── */
 function deviceWord() {
-  if (!state.device.online) return { word: "离线", sub: "服务端未收到门锁心跳", kind: "offline" };
+  if (state.conn === "closed") return { word: "连接中断", sub: "网关已断开，等待自动重连", kind: "offline" };
+  if (state.conn !== "open") return { word: "连接中", sub: "正在连接网关", kind: "idle" };
+  if (!state.device.online) return { word: "离线", sub: "门锁未连接服务端", kind: "offline" };
+  if (!state.device.ready) return { word: "握手中", sub: "设备尚未就绪", kind: "idle" };
   const st = state.device.state;
   if (st === 4) return { word: "已开锁", sub: "5 秒后自动回锁", kind: "unlocked" };
   if (st === 5) return { word: "已拒绝", sub: "验证失败，2 秒后回待机", kind: "denied" };
-  if (st === 8) return { word: "已锁定", sub: "连续失败触发 60 秒锁定", kind: "denied" };
-  if (st === 6 || st === 7) return { word: "录入中", sub: "等待刷卡 / 指纹，30 秒超时", kind: "locked" };
-  return { word: "已锁定", sub: STATE_TEXT[st] ?? "待机", kind: "locked" };
+  if (st === 8) return { word: "暂时锁定", sub: "连续验证失败，60 秒后恢复", kind: "denied" };
+  if (st === 6 || st === 7) return { word: "录入中", sub: "等待刷卡 / 指纹，30 秒超时", kind: "idle" };
+  if (st !== 0) return { word: "待机", sub: STATE_TEXT[st] ?? "等待认证", kind: "idle" };
+  return { word: "待机", sub: "等待认证", kind: "idle" };
 }
 
 function renderCover() {
@@ -497,17 +729,65 @@ function renderCover() {
   els.coverWord.dataset.state = kind;
   els.coverSub.textContent = sub;
 
-  els.factOnline.textContent = state.device.online ? (state.device.ready ? "在线" : "握手中") : "离线";
+  const gw = gatewayLabel();
+  const dev = deviceLabel();
+  const au = authLabel();
+
+  // 概览顶部三态：网关连接 / 设备在线 / 会话认证，互不混用
+  els.factGateway.textContent = gw.text;
+  els.ovGatewayDot.dataset.on = gw.dot;
+  els.factOnline.textContent = dev.text;
+  els.ovOnlineDot.dataset.on = dev.dot;
+  els.factAuth.textContent = au.text;
+  els.ovAuthDot.dataset.on = au.dot;
+
+  // 左栏：设备状态 + 认证状态 + 网关连接
+  els.tocDot.dataset.on = dev.dot;
+  els.tocState.textContent = dev.text;
+  els.connText.textContent = gw.text;
+  els.authDot.dataset.on = au.dot;
+  els.authState.textContent = au.text;
+
+  const topDot = document.getElementById("topbar-dot");
+  if (topDot) {
+    topDot.dataset.on = state.authed && gatewayOpen() && dev.dot === "1" ? "1" : state.reauth || gw.dot === "pending" ? "pending" : "0";
+  }
+
   els.factCards.textContent = state.device.cards ?? "—";
   els.factFps.textContent = state.device.fps ?? "—";
-  els.fwLabel.textContent = state.device.fw ? `firmware ${state.device.fw}` : "firmware —";
-
-  els.tocDot.dataset.on = state.device.online ? "1" : "0";
-  els.tocState.textContent = state.device.online ? STATE_TEXT[state.device.state] ?? "在线" : "设备离线";
+  els.fwLabel.textContent = state.device.fw ? `GEC-M4 · firmware ${state.device.fw}` : "GEC-M4 · firmware —";
 
   const banner = $("#banner");
-  banner.dataset.show = state.device.online ? "0" : "1";
-  els.bannerText.textContent = "设备离线：门锁未连接服务端，远程操作暂不可用";
+  let bannerShow = "0";
+  let bannerKind = "";
+  let bannerText = "";
+  if (inApp()) {
+    if (state.conn === "closed") {
+      bannerShow = "1";
+      bannerKind = "gateway";
+      bannerText = "网关连接已断开，正在自动重连；远程操作已暂停";
+    } else if (state.conn !== "open") {
+      bannerShow = "1";
+      bannerKind = "gateway";
+      bannerText = "正在连接网关，远程操作暂不可用";
+    } else if (!state.device.online) {
+      bannerShow = "1";
+      bannerKind = "device";
+      bannerText = "设备离线：门锁未连接服务端，远程操作暂不可用";
+    } else if (!state.device.ready) {
+      bannerShow = "1";
+      bannerKind = "device";
+      bannerText = "设备尚未就绪：握手中，远程操作暂不可用";
+    } else if (!state.authed) {
+      bannerShow = "1";
+      bannerKind = "auth";
+      bannerText = state.resuming ? "会话待确认：正在重新确认登录状态……" : "会话待确认：请重新登录或等待恢复";
+    }
+  }
+  banner.dataset.show = bannerShow;
+  banner.dataset.kind = bannerKind;
+  document.body.classList.toggle("banner-on", bannerShow === "1");
+  els.bannerText.textContent = bannerText;
 }
 
 function renderOverview() {
@@ -540,9 +820,69 @@ function renderOverview() {
         .join("")
     : `<p class="empty">今天还没有打卡记录。</p>`;
 
-  // 按钮可用性：离线或非待机都禁用远程开锁（门锁会回 BUSY，这里提前拦下更直观）
-  const canUnlock = state.device.online && state.device.state === 0 && state.authed;
+  // 远程开锁：网关连通、会话确认、设备在线就绪且待机才可点（最终由 syncActionControls 统一同步）
+  const canUnlock = canOperate() && state.device.state === 0;
   for (const btn of [els.unlockBtn, els.unlockBtn2]) btn.disabled = !canUnlock;
+}
+
+/** 集中同步所有依赖连接/会话/设备的控件可用性；断线或会话待确认时全部写操作禁用。 */
+function syncActionControls() {
+  const w = canOperate();
+  const set = (el, disabled) => {
+    if (el) el.disabled = disabled;
+  };
+  const unlockDisabled = !(w && state.device.state === 0);
+  set(els.unlockBtn, unlockDisabled);
+  set(els.unlockBtn2, unlockDisabled);
+  set(els.statBtn, !gatewayOpen());
+  set(els.statBtn2, !gatewayOpen());
+
+  // 卡片 / 指纹 / 危险操作
+  set(els.cardAdd, !w);
+  set(els.cardClear, !w);
+  set(els.inpCardUser, !w);
+  set(els.fpAdd, !w);
+  set(els.fpClear, !w);
+
+  // 密码 / 防窥
+  set(els.formSetpw.querySelector('button[type="submit"]'), !w);
+  set(els.inpSetpw, !w);
+  set(els.inpSetpwUser, !w);
+  set(els.formSetapw.querySelector('button[type="submit"]'), !w);
+  set(els.inpSetapw, !w);
+  set(els.peekOn, !w || state.peek === null);
+  set(els.peekOff, !w || state.peek === null);
+
+  // 用户与考勤
+  set(els.formUser.querySelector('button[type="submit"]'), !w);
+  set(els.inpUserName, !w);
+  set(els.userListBtn, !w);
+  set(els.attLoad, !w);
+
+  // 临时密码
+  set(els.formTemp.querySelector('button[type="submit"]'), !w);
+  set(els.inpTempPw, !w);
+  set(els.inpTempExp, !w);
+  set(els.inpTempUses, !w);
+  set(els.tempListBtn, !w);
+  set(els.tempClear, !w);
+
+  // 记录筛选（只读查询，但同样依赖有效会话与设备）
+  set(els.formRecords.querySelector('button[type="submit"]'), !w);
+  set(els.fReset, !w);
+  set(els.fMethod, !w);
+  set(els.fResult, !w);
+  set(els.fUser, !w);
+
+  // 动态列表里的绑定/删除按钮
+  for (const sel of $$("[data-card-bind-sel], [data-fp-bind-sel]", document)) set(sel, !w);
+  for (const btn of $$("[data-card-bind], [data-card-del], [data-fp-bind], [data-fp-del], [data-user-read], [data-user-del], [data-temp-del]", document)) {
+    set(btn, !w);
+  }
+
+  els.shell.dataset.writable = w ? "1" : "0";
+  els.shell.dataset.conn = state.conn;
+  els.shell.dataset.auth = state.authed && gatewayOpen() ? "active" : state.reauth ? "pending" : "none";
 }
 
 function renderUnlockChapter() {
@@ -671,7 +1011,7 @@ function renderPeek() {
   for (const btn of [els.peekOn, els.peekOff]) {
     const want = btn.dataset.value === "1";
     btn.setAttribute("aria-pressed", String(on !== null && on === want));
-    btn.disabled = !state.authed || !state.device.online || on === null;
+    btn.disabled = !canOperate() || on === null;
   }
 
   els.peekNote.textContent = state.peekErr
@@ -713,6 +1053,8 @@ function renderCards() {
 
   for (const btn of $$("[data-card-bind]", els.cardsList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const idx = btn.dataset.cardBind;
       const sel = $(`[data-card-bind-sel="${idx}"]`, els.cardsList);
       const user = sel?.value ?? "";
@@ -722,19 +1064,26 @@ function renderCards() {
       }
       btn.disabled = true;
       const res = await link.cmd("CARDBIND", [btn.dataset.uid, user]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? `第 ${Number(idx) + 1} 张卡已绑定用户 ${user}` : errText(res), res.ok ? "ok" : "err");
       await refreshCards();
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
 
   for (const btn of $$("[data-card-del]", els.cardsList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const idx = Number(btn.dataset.cardDel);
       if (!confirm(`删除第 ${idx + 1} 张卡？`)) return;
+      btn.disabled = true;
       const res = await link.cmd("CARDDEL", [btn.dataset.uid]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? `已删除第 ${idx + 1} 张` : errText(res), res.ok ? "ok" : "err");
       await refreshCards();
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
@@ -771,6 +1120,8 @@ function renderFps() {
 
   for (const btn of $$("[data-fp-bind]", els.fpsList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const page = btn.dataset.fpBind;
       const sel = $(`[data-fp-bind-sel="${page}"]`, els.fpsList);
       const user = sel?.value ?? "";
@@ -780,20 +1131,26 @@ function renderFps() {
       }
       btn.disabled = true;
       const res = await link.cmd("FPBIND", [page, user]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? `pageID ${page} 已绑定用户 ${user}` : errText(res), res.ok ? "ok" : "err");
       await refreshFps();
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
 
   for (const btn of $$("[data-fp-del]", els.fpsList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const page = btn.dataset.fpDel;
       if (!confirm(`删除 pageID ${page} 的指纹？`)) return;
       btn.disabled = true;
       const res = await link.cmd("FPDEL", [page]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? `已删除 pageID ${page}` : errText(res), res.ok ? "ok" : "err");
       await refreshFps();
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
@@ -878,18 +1235,26 @@ function renderUsers() {
 
   for (const btn of $$("[data-user-read]", els.usersList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const res = await link.cmd("USER", [btn.dataset.userRead]);
+      if (epoch !== sessionEpoch) return;
       toast(`${btn.dataset.userRead} → ${res.ok ? res.args[0] : errText(res)}`, res.ok ? "ok" : "err");
     });
   }
   for (const btn of $$("[data-user-del]", els.usersList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
       const id = btn.dataset.userDel;
       if (!confirm(`删除用户 ${id}？其名下卡片 / 指纹 / 用户密码会自动解绑（凭据本体保留）。`)) return;
+      btn.disabled = true;
       const res = await link.cmd("USER", ["DEL", id]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? `已删除用户 ${id}` : errText(res), res.ok ? "ok" : "err");
       refreshUsers();
       await Promise.all([refreshCards(), refreshFps(), refreshPassword()]);
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
@@ -936,9 +1301,14 @@ function renderTemps() {
 
   for (const btn of $$("[data-temp-del]", els.tempList)) {
     btn.addEventListener("click", async () => {
+      if (denyIfOffline()) return;
+      const epoch = sessionEpoch;
+      btn.disabled = true;
       const res = await link.cmd("TEMPPW", ["DEL", btn.dataset.tempDel]);
+      if (epoch !== sessionEpoch) return;
       toast(res.ok ? "已删除" : errText(res), res.ok ? "ok" : "err");
       await refreshTemps();
+      if (epoch !== sessionEpoch) return;
       render();
     });
   }
@@ -949,21 +1319,49 @@ function bindEvents() {
   els.loginForm.addEventListener("submit", doLogin);
   els.logoutBtn.addEventListener("click", logout);
 
+  // 显示口令开关
+  const reveal = document.getElementById("login-reveal");
+  reveal?.addEventListener("change", () => {
+    els.loginPwd.type = reveal.checked ? "text" : "password";
+  });
+
+  // 窄屏抽屉目录
+  const menuBtn = document.getElementById("menu-btn");
+  menuBtn?.addEventListener("click", () => setDrawer(!els.shell.classList.contains("toc-open")));
+  document.getElementById("scrim")?.addEventListener("click", closeDrawer);
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeDrawer();
+  });
+
+  // 目录事件委托一次绑定在容器上，目录节点不重建
+  els.toc.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".toc__item");
+    if (btn) goChapter(btn.dataset.goto, { source: "toc" });
+  });
+
+  // 概览“查看记录”等任意 data-goto 跳转
+  document.addEventListener("click", (ev) => {
+    const target = ev.target.closest("[data-goto]");
+    if (target && !target.classList.contains("toc__item")) goChapter(target.dataset.goto, { source: "content" });
+  });
+
   els.unlockBtn.addEventListener("click", doUnlock);
   els.unlockBtn2.addEventListener("click", doUnlock);
-  els.statBtn.addEventListener("click", async () => {
+  const refreshStat = async () => {
+    if (!gatewayOpen()) return syncActionControls();
+    const epoch = sessionEpoch;
     await refreshStatus();
+    if (epoch !== sessionEpoch || !state.authed) return;
     toast("状态已刷新", "ok");
     render();
-  });
-  els.statBtn2.addEventListener("click", async () => {
-    await refreshStatus();
-    toast("状态已刷新", "ok");
-    render();
-  });
+  };
+  els.statBtn.addEventListener("click", refreshStat);
+  els.statBtn2.addEventListener("click", refreshStat);
 
   els.formSetpw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const pin = els.inpSetpw.value.trim();
     const user = els.inpSetpwUser.value;
     if (!/^\d{6}$/.test(pin)) {
@@ -975,17 +1373,22 @@ function bindEvents() {
       user ? [pin, user] : [pin],
       user ? `用户密码已更新并关联用户 ${user}` : "用户密码已更新（未关联用户）",
     );
+    if (epoch !== sessionEpoch) return;
     els.inpSetpw.value = "";
     if (res.ok) {
       await refreshPassword();
+      if (epoch !== sessionEpoch) return;
       pwSelectSyncedTo = undefined;
       render();
     }
   });
   els.formSetapw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (denyIfOffline()) return;
     if (!adminPassword(els.inpSetapw.value)) return toast("管理员口令需为 15～64 个字符", "err");
+    const epoch = sessionEpoch;
     await simpleCmd("SETAPW", [els.inpSetapw.value], "管理员密码已更新");
+    if (epoch !== sessionEpoch) return;
     els.inpSetapw.value = "";
   });
 
@@ -993,12 +1396,15 @@ function bindEvents() {
   els.peekOff.addEventListener("click", () => togglePeek("0"));
 
   els.cardAdd.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const user = els.inpCardUser.value;
     if (user && !state.users.some((u) => String(u.id) === user)) {
       toast("请选择已存在的用户", "err");
       return;
     }
     const res = await link.cmd("CARDADD", user ? [user] : []);
+    if (epoch !== sessionEpoch) return;
     toast(
       res.ok
         ? `已进入录卡模式${user ? `（将绑定用户 ${user}）` : ""}，请在门锁上刷卡（30 秒）`
@@ -1009,27 +1415,40 @@ function bindEvents() {
     render();
   });
   els.cardClear.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     if (!confirm("清空全部卡片？此操作不可撤销。")) return;
     const res = await link.cmd("CARDCLR");
+    if (epoch !== sessionEpoch) return;
     toast(res.ok ? "卡片已清空" : errText(res), res.ok ? "ok" : "err");
     await refreshCards();
+    if (epoch !== sessionEpoch) return;
     render();
   });
 
   els.fpAdd.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const res = await link.cmd("FPADD");
+    if (epoch !== sessionEpoch) return;
     toast(res.ok ? "已进入录指纹模式，请按压两次（30 秒）" : errText(res), res.ok ? "ok" : "err");
+    render();
   });
   els.fpClear.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     if (!confirm("清空全部指纹？此操作不可撤销。")) return;
     const res = await link.cmd("FPCLR");
+    if (epoch !== sessionEpoch) return;
     toast(res.ok ? "指纹已清空" : errText(res), res.ok ? "ok" : "err");
     await refreshFps();
+    if (epoch !== sessionEpoch) return;
     render();
   });
 
   els.formRecords.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    if (denyIfOffline()) return;
     link.send({
       type: "records",
       method: els.fMethod.value || undefined,
@@ -1039,6 +1458,7 @@ function bindEvents() {
     });
   });
   els.fReset.addEventListener("click", () => {
+    if (denyIfOffline()) return;
     els.fMethod.value = "";
     els.fResult.value = "";
     els.fUser.value = "";
@@ -1056,6 +1476,8 @@ function bindEvents() {
 
   els.formUser.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const name = els.inpUserName.value.trim();
     if (!/^[\p{L}\p{N} _.-]{1,24}$/u.test(name)) {
       toast("请输入 1～24 个字符，可用文字、数字、空格、下划线、点和连字符", "err");
@@ -1066,6 +1488,7 @@ function bindEvents() {
     button.disabled = true;
     try {
       const res = await link.cmd("USER", ["ADD", name]);
+      if (epoch !== sessionEpoch) return;
       if (res.ok) {
         toast("已添加用户，编号 " + res.userId, "ok");
         els.inpUserName.value = "";
@@ -1073,7 +1496,8 @@ function bindEvents() {
         toast(errText(res), "err");
       }
     } finally {
-      button.disabled = false;
+      if (epoch === sessionEpoch) button.disabled = false;
+      syncActionControls();
     }
   });
 
@@ -1085,12 +1509,17 @@ function bindEvents() {
   els.attExport.addEventListener("click", exportCsv);
 
   els.userListBtn.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const res = await link.cmd("USER", ["LIST"]);
+    if (epoch !== sessionEpoch) return;
     els.userListOut.textContent = res.ok ? res.args[0] : errText(res);
   });
 
   els.formTemp.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     let pw = els.inpTempPw.value.trim();
     if (!pw) pw = randomPin();
     if (!/^\d{6}$/.test(pw)) {
@@ -1101,53 +1530,69 @@ function bindEvents() {
     const expire = expLocal ? Math.floor(new Date(expLocal).getTime() / 1000) : Math.floor(Date.now() / 1000) + 3600;
     const uses = els.inpTempUses.value.trim() || "1";
     const res = await link.cmd("TEMPPW", ["ADD", pw, String(expire), uses]);
+    if (epoch !== sessionEpoch) return;
     // 只在创建成功时回显一次 PIN，列表与后续读取只显示 ref
     toast(res.ok ? `临时密码 ${pw} 已生成（仅本次显示）` : errText(res), res.ok ? "ok" : "err");
     if (res.ok) els.inpTempPw.value = "";
     await refreshTemps();
+    if (epoch !== sessionEpoch) return;
     render();
   });
   els.tempListBtn.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     const res = await link.cmd("TEMPPW", ["LIST"]);
+    if (epoch !== sessionEpoch) return;
     toast(res.ok ? `门锁回报：${res.args[0]}` : errText(res), res.ok ? "ok" : "err");
     await refreshTemps();
+    if (epoch !== sessionEpoch) return;
     render();
   });
   els.tempClear.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
     if (!confirm("清空全部临时密码？")) return;
     const res = await link.cmd("TEMPPW", ["CLR"]);
+    if (epoch !== sessionEpoch) return;
     toast(res.ok ? "已清空" : errText(res), res.ok ? "ok" : "err");
     await refreshTemps();
+    if (epoch !== sessionEpoch) return;
     render();
   });
 
-  // 键盘可达：Alt+1..9 切章节
+  // 键盘可达：Alt+1..9 切章节（切到新章节标题，便于读屏/键盘继续）
   window.addEventListener("keydown", (ev) => {
     if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
     const n = Number(ev.key);
     if (n >= 1 && n <= CHAPTERS.length) {
       ev.preventDefault();
-      goChapter(CHAPTERS[n - 1].id);
+      goChapter(CHAPTERS[n - 1].id, { source: "content" });
     }
   });
 
   window.addEventListener("hashchange", () => {
     const id = location.hash.replace("#", "");
-    if (CHAPTERS.some((c) => c.id === id)) {
-      state.chapter = id;
-      renderToc();
-    }
+    if (!CHAPTERS.some((c) => c.id === id) || id === state.chapter) return;
+    state.chapter = id;
+    renderToc();
+    els.main.scrollTo?.({ top: 0 });
+    window.scrollTo({ top: 0 });
+    focusChapterHeading(id);
   });
 }
 
 async function simpleCmd(cmd, args, okText) {
+  if (denyIfOffline()) return { ok: false, code: 6, msg: "当前不可操作" };
+  const epoch = sessionEpoch;
   const res = await link.cmd(cmd, args);
-  toast(res.ok ? okText : errText(res), res.ok ? "ok" : "err");
+  if (epoch === sessionEpoch) toast(res.ok ? okText : errText(res), res.ok ? "ok" : "err");
   return res;
 }
 
 /** 防窥开关：写入成功后重新读取门锁权威状态再渲染，避免页面停在旧值。 */
 async function togglePeek(flag) {
+  if (denyIfOffline()) return;
+  const epoch = sessionEpoch;
   els.peekOn.disabled = true;
   els.peekOff.disabled = true;
   const res = await simpleCmd(
@@ -1155,18 +1600,36 @@ async function togglePeek(flag) {
     ["PEEK", flag],
     flag === "1" ? "防窥密码已开启" : "防窥密码已关闭",
   );
+  if (epoch !== sessionEpoch) return;
   if (res.ok) await refreshPeek();
+  if (epoch !== sessionEpoch) return;
   render();
 }
 
 async function doUnlock() {
+  if (!canOperate() || state.device.state !== 0) {
+    syncActionControls();
+    return;
+  }
+  const epoch = sessionEpoch;
   for (const btn of [els.unlockBtn, els.unlockBtn2]) btn.disabled = true;
   const res = await link.cmd("UNLOCK");
-  toast(res.ok ? "远程开锁成功" : errText(res), res.ok ? "ok" : "err");
+  if (epoch !== sessionEpoch) return;
+  // 应答只表示“已受理”；实际开锁以 UNLOCK 事件 / 设备状态 4 为准，不伪造成功
+  if (res.ok) {
+    toast("远程开锁请求已受理", "ok");
+  } else if (res.unknown) {
+    toast("结果未知，请刷新状态（不会自动重发）", "err");
+  } else {
+    toast(errText(res), "err");
+  }
+  // 只读取一次真实状态（不靠计时器把状态改回待机），过期回调直接丢弃
   setTimeout(async () => {
+    if (epoch !== sessionEpoch || !canOperate()) return;
     await refreshStatus();
+    if (epoch !== sessionEpoch) return;
     render();
-  }, 400);
+  }, 600);
 }
 
 /* ── CSV 导出 ──────────────────────────────────────────────────────────── */
@@ -1197,8 +1660,8 @@ function exportCsv() {
 function bindServerEvents() {
   link.on("error", (m) => {
     if (m.code === 8) {
+      // 身份失效/服务端撤销：清理全部敏感输入与旧提示，只在登录页展示原因
       dropAuth(m.msg || "会话已失效，请重新登录");
-      toast(m.msg || "会话已失效，请重新登录", "err");
     }
   });
 
@@ -1211,7 +1674,9 @@ function bindServerEvents() {
   });
 
   link.on("state", (m) => {
+    if (!gatewayOpen()) return;
     state.device = { ...state.device, ...m, state: m.state ?? state.device.state };
+    // 未认证时服务端只推 online/ready 摘要，其余字段不覆盖本地旧值
     render();
     if (!state.authed && state.device.online && state.device.ready && link.hasSession() && !state.resuming) {
       tryResume();
@@ -1219,6 +1684,7 @@ function bindServerEvents() {
   });
 
   link.on("event", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     if (m.name === "STATE") {
       state.device.state = Number(m.args?.[0]);
       render();
@@ -1248,11 +1714,13 @@ function bindServerEvents() {
   });
 
   link.on("records", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.records = m.items ?? [];
     render();
   });
 
   link.on("attendance", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.attendance = m.items ?? [];
     state.attendanceDate = m.date ?? state.attendanceDate;
     if (els.inpAttDate.value !== state.attendanceDate) els.inpAttDate.value = state.attendanceDate;
@@ -1260,21 +1728,25 @@ function bindServerEvents() {
   });
 
   link.on("users", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.users = (m.items ?? []).slice().sort((a, b) => a.id - b.id);
     render();
   });
 
   link.on("labels", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.labels = { cards: m.cards ?? {}, fps: m.fps ?? {}, users: m.users ?? {} };
     render();
   });
 
   link.on("logs", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.logs = m.items ?? [];
     renderLogs();
   });
 
   link.on("log", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
     state.logs.push({ t: m.t, level: m.level, tag: m.tag, msg: m.msg });
     if (state.logs.length > 800) state.logs.splice(0, state.logs.length - 800);
     // 只在日志章节可见时重绘，避免别的页面被无谓刷新
@@ -1303,6 +1775,7 @@ function boot() {
   const hash = location.hash.replace("#", "");
   if (CHAPTERS.some((c) => c.id === hash)) state.chapter = hash;
 
+  render();
   renderToc();
   showGateHint();
   link.connect();
