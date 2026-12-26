@@ -1,20 +1,21 @@
 // DOM 引用、章节表与图标。集中在这里，改 id 只改一处（app.js 只管逻辑与渲染）。
+// 门序 MONO：导航为扁平十章，桌面侧栏只排文字（不设图标底座），手机底栏四项 + 更多。
 
-/** 章节表：顺序即导航顺序；group 用于桌面侧栏分组，primary 用于手机底部导航。 */
+/** 章节表：顺序即导航顺序；primary 用于手机底部导航。 */
 export const CHAPTERS = Object.freeze([
-  { id: "overview", label: "设备总览", short: "总览", icon: "home", group: "工作台", primary: true },
-  { id: "records", label: "开锁记录", short: "记录", icon: "history", group: "工作台", primary: true },
-  { id: "alerts", label: "告警中心", short: "告警", icon: "bell", group: "工作台" },
-  { id: "users", label: "人员管理", short: "人员", icon: "users", group: "通行管理", primary: true },
-  { id: "cards", label: "RFID 卡片", short: "卡片", icon: "card", group: "通行管理", primary: true },
-  { id: "finger", label: "指纹管理", short: "指纹", icon: "fingerprint", group: "通行管理" },
-  { id: "password", label: "密码管理", short: "密码", icon: "key", group: "通行管理" },
-  { id: "temp", label: "访客通行", short: "访客", icon: "ticket", group: "通行管理" },
-  { id: "attendance", label: "考勤管理", short: "考勤", icon: "calendar", group: "组织与系统" },
-  { id: "settings", label: "系统设置", short: "设置", icon: "sliders", group: "组织与系统" },
+  { id: "overview", label: "总览", short: "总览", icon: "home", primary: true },
+  { id: "records", label: "通行记录", short: "记录", icon: "history", primary: true },
+  { id: "alerts", label: "告警中心", short: "告警", icon: "bell" },
+  { id: "users", label: "人员", short: "人员", icon: "users", primary: true },
+  { id: "cards", label: "RFID 卡片", short: "卡片", icon: "card", primary: true },
+  { id: "finger", label: "指纹", short: "指纹", icon: "fingerprint" },
+  { id: "password", label: "密码", short: "密码", icon: "key" },
+  { id: "temp", label: "访客通行", short: "访客", icon: "ticket" },
+  { id: "attendance", label: "考勤", short: "考勤", icon: "calendar" },
+  { id: "settings", label: "系统设置", short: "设置", icon: "sliders" },
 ]);
 
-/** 线性图标（24×24，统一 1.8 笔宽，圆头圆角）。 */
+/** 线性图标（24×24，统一 1.8 笔宽，圆头圆角）。只用于手机底栏、弹窗与空状态。 */
 const ICON_PATHS = {
   home: '<path d="M3 10.8 12 3.2l9 7.6"/><path d="M5.2 9.4V20a1 1 0 0 0 1 1h11.6a1 1 0 0 0 1-1V9.4"/><path d="M9.6 21v-6.2h4.8V21"/>',
   history: '<path d="M3.2 12a8.8 8.8 0 1 0 2.7-6.4L3 8.2"/><path d="M3.2 3.6v4.8h4.8"/><path d="M12 7.6V12l3 1.8"/>',
@@ -29,15 +30,12 @@ const ICON_PATHS = {
   more: '<rect x="3.2" y="3.2" width="7.4" height="7.4" rx="1.8"/><rect x="13.4" y="3.2" width="7.4" height="7.4" rx="1.8"/><rect x="3.2" y="13.4" width="7.4" height="7.4" rx="1.8"/><rect x="13.4" y="13.4" width="7.4" height="7.4" rx="1.8"/>',
   unlock: '<rect x="4" y="11" width="16" height="10" rx="2.6"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/><path d="M12 15v2.4"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2.6"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15v2.4"/>',
-  refresh: '<path d="M20.6 12a8.6 8.6 0 1 1-2.5-6.1"/><path d="M20.6 3.4v5.4h-5.4"/>',
   eye: '<path d="M2.4 12s3.6-6.8 9.6-6.8S21.6 12 21.6 12s-3.6 6.8-9.6 6.8S2.4 12 2.4 12Z"/><circle cx="12" cy="12" r="2.8"/>',
   eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 5.2A10.6 10.6 0 0 1 12 5.2c6 0 9.6 6.8 9.6 6.8a17.4 17.4 0 0 1-3 4"/><path d="M6.5 6.7A17 17 0 0 0 2.4 12s3.6 6.8 9.6 6.8a10 10 0 0 0 4-.8"/><path d="M9.9 9.9a2.9 2.9 0 0 0 4.1 4.1"/>',
   wifi: '<path d="M5 12.4a9.9 9.9 0 0 1 14 0"/><path d="M8.4 15.9a5 5 0 0 1 7.2 0"/><path d="M12 19.5h.01"/><path d="M1.8 8.9a14.4 14.4 0 0 1 20.4 0"/>',
   wifiOff: '<path d="M3 3l18 18"/><path d="M8.4 15.9a5 5 0 0 1 7.2 0"/><path d="M12 19.5h.01"/><path d="M5 12.4a9.9 9.9 0 0 1 2.6-1.8"/><path d="M15 9.6a9.9 9.9 0 0 1 4 2.8"/><path d="M1.8 8.9A14.4 14.4 0 0 1 5.5 6"/><path d="M10.4 5.2a14.4 14.4 0 0 1 11.8 3.7"/>',
   shield: '<path d="M12 3 4.2 6v5.8c0 4.5 3.2 7.9 7.8 9.2 4.6-1.3 7.8-4.7 7.8-9.2V6L12 3Z"/><path d="m9 12 2.1 2.1L15.2 10"/>',
-  server: '<rect x="3.2" y="4.2" width="17.6" height="6.8" rx="2"/><rect x="3.2" y="13" width="17.6" height="6.8" rx="2"/><path d="M7 7.6h.01M7 16.4h.01"/>',
   trash: '<path d="M3.6 6.4h16.8"/><path d="M8.4 6.4V4.2h7.2v2.2"/><path d="M18.6 6.4 17.8 20a1.4 1.4 0 0 1-1.4 1.3H7.6A1.4 1.4 0 0 1 6.2 20L5.4 6.4"/><path d="M10 10.6v6M14 10.6v6"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.2 20.2-3.6-3.6"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   check: '<path d="m5 12.4 4.6 4.6L19 7.2"/>',
@@ -47,10 +45,7 @@ const ICON_PATHS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.2M12 7.6h.01"/>',
   clock: '<circle cx="12" cy="12" r="8.8"/><path d="M12 7v5.2l3.2 1.9"/>',
   logout: '<path d="M9.4 20.8H5.2A2.2 2.2 0 0 1 3 18.6V5.4a2.2 2.2 0 0 1 2.2-2.2h4.2"/><path d="m15.6 16.6 4.6-4.6-4.6-4.6"/><path d="M20.2 12H9.4"/>',
-  edit: '<path d="M12 20h8.4"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
   phone: '<rect x="6.4" y="2.6" width="11.2" height="18.8" rx="2.6"/><path d="M10.6 18.2h2.8"/>',
-  loader: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>',
-  chevronDown: '<path d="m6 9.4 6 6 6-6"/>',
 };
 
 /**
@@ -68,9 +63,14 @@ export const $ = (sel, root = document) => root.querySelector(sel);
 /** @param {string} sel */
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/** 文本转义，供所有拼接进 HTML 的动态内容使用。 */
+export function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
 const id = (x) => document.getElementById(x);
 
-/** 所有需要操作的节点。缺失会立刻抛错，早暴露比悄悄不响应好。 */
+/** 所有需要操作的节点。缺失会立刻暴露为 null 访问错误，早暴露比悄悄不响应好。 */
 export const els = {
   // 框架与状态
   banner: id("banner"),
@@ -81,7 +81,7 @@ export const els = {
   main: id("main"),
   toc: id("toc"),
   bottomNav: id("bottom-nav"),
-  clock: id("clock"),
+  pageName: id("page-name"),
   sessionLeft: id("session-left"),
   connText: id("conn-text"),
   tocDot: id("toc-dot"),
@@ -90,12 +90,6 @@ export const els = {
   authDot: id("auth-dot"),
   authState: id("auth-state"),
   fwLabel: id("fw-label"),
-  topbarNow: id("topbar-now"),
-  topbarDate: id("topbar-date"),
-  topbarDot: id("topbar-dot"),
-  topbarDeviceText: id("topbar-device-text"),
-  topbarGwDot: id("topbar-gw-dot"),
-  topbarGwText: id("topbar-gw-text"),
   toastArea: id("toast-area"),
 
   // 登录
@@ -110,10 +104,10 @@ export const els = {
   logoutBtn: id("logout-btn"),
   logoutBtn2: id("logout-btn-2"),
 
-  // 概览
+  // 总览
+  doorName: id("door-name"),
   coverWord: id("cover-word"),
   coverSub: id("cover-sub"),
-  coverTime: id("cover-time"),
   hero: id("hero"),
   statePill: id("device-state-pill"),
   statePillDot: id("device-state-dot"),
@@ -134,8 +128,6 @@ export const els = {
   statCardsHint: id("stat-cards-hint"),
   statFpsHint: id("stat-fps-hint"),
   statUsersHint: id("stat-users-hint"),
-  todayAttDate: id("today-att-date"),
-  todayAttendance: id("today-attendance"),
   overviewAlerts: id("overview-alerts"),
   recentTimeline: id("recent-timeline"),
   unlockBtn: id("unlock-btn"),
@@ -145,6 +137,7 @@ export const els = {
 
   // 记录
   formRecords: id("form-records"),
+  recordsFilter: id("records-filter"),
   fMethod: id("f-method"),
   fResult: id("f-result"),
   fUser: id("f-user"),
@@ -155,7 +148,6 @@ export const els = {
   // 告警
   alertsSummary: id("alerts-summary"),
   alertsLive: id("alerts-live"),
-  alertsDenyCount: id("alerts-deny-count"),
   alertsDenyList: id("alerts-deny-list"),
 
   // 人员
@@ -164,6 +156,7 @@ export const els = {
   usersCount: id("users-count"),
   userSearch: id("user-search"),
   usersList: id("users-list"),
+  userPane: id("user-pane"),
   userListBtn: id("user-list-btn"),
   userListOut: id("user-list-out"),
   attLoad: id("att-load"),

@@ -2,7 +2,8 @@ import { adminPassword } from "./contract.mjs";
 // 上位机前端（06A · v0.5 视觉升级）：状态 → 重渲染章节（02 §3.3），网络层只有 ws.js 一个出口。
 // 数据只来自网关/设备的真实回报；缺失显示“待获取 / 暂不可用”，禁止伪造结果。
 import { Link, bindReplies } from "./ws.js";
-import { CHAPTERS, els, $, $$, icon } from "./ui.js";
+import { CHAPTERS, els, $, $$, icon, escapeHtml } from "./ui.js";
+import { enhanceControls, refreshControls, closeControlLayer } from "./controls.js";
 
 /* ── 全局状态 ──────────────────────────────────────────────────────────── */
 const state = {
@@ -56,6 +57,8 @@ const state = {
   enroll: null,
   /** 本次生成的临时密码（只在内存显示一次） */
   tempResult: null,
+  /** 人员章当前选中的人员编号（桌面右栏 / 手机弹窗共用） */
+  selectedUser: null,
 };
 
 let pwSelectUsersKey = null;
@@ -141,10 +144,6 @@ function relTime(ts) {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   return `${Math.floor(diff / 86_400_000)} 天前`;
-}
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 }
 
 function errText(res) {
@@ -233,6 +232,8 @@ function openModal({ title, body, foot = "", wide = false, onOpen = null, onClos
   modalCloseHandler = onClose;
   document.body.classList.add("modal-open");
   els.modalBox.focus({ preventScroll: true });
+  // 弹窗里若带原生下拉，同样套上自制外观
+  refreshControls(els.modalBox);
   onOpen?.(els.modalBox);
 }
 
@@ -240,6 +241,7 @@ let modalCloseHandler = null;
 
 function closeModal({ silent = false } = {}) {
   if (els.modalRoot.hidden) return;
+  closeControlLayer();
   els.modalRoot.hidden = true;
   els.modalBody.innerHTML = "";
   els.modalFoot.innerHTML = "";
@@ -265,7 +267,6 @@ function confirmModal({ title, message, confirmText = "确认", cancelText = "�
     openModal({
       title,
       body: `<div class="confirm">
-        <span class="confirm__icon ${tone === "danger" ? "tone-danger" : "tone-brand"}">${icon(tone === "danger" ? "alert" : "info")}</span>
         <p class="confirm__text">${message}</p>
       </div>`,
       foot: `<button class="btn btn--ghost" type="button" data-confirm-cancel>${escapeHtml(cancelText)}</button>
@@ -315,6 +316,7 @@ function clearSensitiveState() {
   state.unlockPending = false;
   state.enroll = null;
   state.tempResult = null;
+  state.selectedUser = null;
   clearTimeout(unlockTimer);
   pwSelectUsersKey = null;
   pwSelectSyncedTo = undefined;
@@ -452,7 +454,7 @@ function updateSessionDisplay() {
     if (!state.resuming) dropAuth("会话已超时，请重新登录");
     return;
   }
-  els.sessionLeft.textContent = `会话 ${Math.floor(left / 60)}:${pad2(left % 60)}`;
+  els.sessionLeft.textContent = `${Math.floor(left / 60)}:${pad2(left % 60)}`;
 }
 
 function gateStatus() {
@@ -814,36 +816,20 @@ function render() {
   renderSettings();
   renderAuth();
   syncActionControls();
+  // 动态列表里重建出的下拉要补上自制外观，已有控件同步显示
+  refreshControls();
 }
 
 /* ── 导航（桌面侧栏 + 手机底部导航） ──────────────────────────────────── */
 let navBuilt = false;
 function buildNav() {
   if (navBuilt && els.toc.children.length) return;
-  const groups = [];
-  for (const c of CHAPTERS) {
-    let g = groups.find((x) => x.name === c.group);
-    if (!g) {
-      g = { name: c.group, items: [] };
-      groups.push(g);
-    }
-    g.items.push(c);
-  }
-  els.toc.innerHTML = groups
-    .map(
-      (g) => `<div class="nav-group">
-        <span class="nav-group__label">${escapeHtml(g.name)}</span>
-        ${g.items
-          .map(
-            (c) => `<button class="nav-item" data-goto="${c.id}" aria-current="false" type="button">
-              <span class="nav-item__icon">${icon(c.icon)}</span>
-              <span class="nav-item__label">${escapeHtml(c.label)}</span>
-            </button>`,
-          )
-          .join("")}
-      </div>`,
-    )
-    .join("");
+  // 桌面侧栏只排文字：当前章用左侧 2px 标线标识，不设图标底座
+  els.toc.innerHTML = CHAPTERS.map(
+    (c) => `<button class="nav-item" data-goto="${c.id}" aria-current="false" type="button">
+      <span class="nav-item__label">${escapeHtml(c.label)}</span>
+    </button>`,
+  ).join("");
   els.bottomNav.innerHTML =
     CHAPTERS.filter((c) => c.primary)
       .map(
@@ -861,7 +847,7 @@ function buildNav() {
 function renderToc() {
   // 导航节点只建一次并原位更新 aria-current，避免重绘夺走键盘焦点
   if (!navBuilt || !els.toc.querySelector(".nav-item")) buildNav();
-  const idx = CHAPTERS.findIndex((c) => c.id === state.chapter);
+  const cur = CHAPTERS.find((c) => c.id === state.chapter) ?? CHAPTERS[0];
   for (const btn of $$(".nav-item", els.toc)) {
     btn.setAttribute("aria-current", String(btn.dataset.goto === state.chapter));
   }
@@ -872,11 +858,10 @@ function renderToc() {
   const moreBtn = document.getElementById("more-btn");
   if (moreBtn) moreBtn.setAttribute("aria-current", String(!isPrimary));
 
-  const cur = CHAPTERS[Math.max(0, idx)];
-  els.topbarNow.textContent = cur?.label ?? "";
-  if (els.topbarDate) {
-    els.topbarDate.textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" });
-  }
+  // 页面名 · 门序 MONO
+  if (els.pageName) els.pageName.textContent = cur.label;
+  const title = `${cur.label} · 门序 MONO`;
+  if (document.title !== title) document.title = title;
 
   for (const sec of $$(".chapter")) {
     sec.dataset.active = sec.dataset.chapter === state.chapter ? "1" : "0";
@@ -962,9 +947,11 @@ function renderCover() {
   els.coverWord.dataset.state = dev.state;
   els.coverWord.textContent = dev.word;
   els.coverSub.textContent = dev.sub;
-  els.statePillText.textContent = dev.word;
-  els.statePill.dataset.tone = dev.tone;
-  els.statePillDot.dataset.on = dev.dot;
+  // 门名旁只标「门锁是否在线」；状态词由上方大字承担，不重复成胶囊
+  els.statePillDot.dataset.on = dv.dot;
+  els.statePillText.textContent =
+    state.conn !== "open" ? "连接中" : !state.device.online ? "离线" : !state.device.ready ? "握手中" : "在线";
+  els.statePill.dataset.tone = dv.dot === "1" ? "ok" : dv.dot === "0" ? "danger" : "pending";
 
   els.factGateway.textContent = gw.text;
   els.ovGatewayDot.dataset.on = gw.dot;
@@ -972,12 +959,6 @@ function renderCover() {
   els.ovOnlineDot.dataset.on = dv.dot;
   els.factAuth.textContent = au.text;
   els.ovAuthDot.dataset.on = au.dot;
-
-  els.topbarDot.dataset.on = dv.dot;
-  els.topbarDeviceText.textContent =
-    state.device.online && state.device.ready ? `${dv.text} · ${STATE_TEXT[state.device.state] ?? "状态未知"}` : dv.text;
-  els.topbarGwDot.dataset.on = gw.dot;
-  els.topbarGwText.textContent = gw.text;
 
   // 侧栏：设备状态 / 网关 / 会话
   const side = gatewayOpen() && state.authed
@@ -1049,13 +1030,14 @@ function renderCover() {
 function renderUnlockButton() {
   const btn = els.unlockBtn;
   if (state.unlockPending) {
-    if (btn.dataset.idleLabel === undefined) {
+    if (!btn.querySelector(".spinner")) {
       btn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span class="btn__label">等待门锁确认…</span>`;
     }
     return;
   }
   if (btn.querySelector(".spinner")) {
-    btn.innerHTML = `${icon("unlock")}<span class="btn__label">远程开锁</span>`;
+    btn.innerHTML = `<span class="btn__label">远程开锁</span>`;
+    delete btn.dataset.idleLabel;
   }
 }
 
@@ -1114,14 +1096,14 @@ function matchesRecordFilter(r) {
 }
 
 function loadingState(text) {
-  return `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>${escapeHtml(text)}</span></div>`;
+  return `<div class="loading"><span class="spinner" aria-hidden="true"></span><span>${escapeHtml(text)}</span></div>`;
 }
 
-function emptyState(ico, title, text = "", action = "") {
-  return `<div class="empty-state">
-    <span class="empty-state__icon">${icon(ico)}</span>
-    <span class="empty-state__title">${escapeHtml(title)}</span>
-    ${text ? `<span class="empty-state__text">${escapeHtml(text)}</span>` : ""}
+/** 空状态：只给标题与一句原因，不配插图底座。首参保留兼容旧调用点。 */
+function emptyState(_ico, title, text = "", action = "") {
+  return `<div class="empty">
+    <span class="empty__title">${escapeHtml(title)}</span>
+    ${text ? `<span class="empty__text">${escapeHtml(text)}</span>` : ""}
     ${action}
   </div>`;
 }
@@ -1160,9 +1142,8 @@ function renderOverview() {
 
   if (!state.recordsLoaded) els.recentTimeline.innerHTML = loadingState("正在读取开锁记录…");
   else if (!state.records.length) els.recentTimeline.innerHTML = emptyState("history", "暂无开锁记录", "门锁上报通行事件后会实时出现在这里。");
-  else els.recentTimeline.innerHTML = state.records.slice(0, 5).map(recordHtml).join("");
+  else els.recentTimeline.innerHTML = state.records.slice(0, 5).map(feedItemHtml).join("");
 
-  renderTodayAttendance();
   renderOverviewAlerts();
 }
 
@@ -1171,28 +1152,27 @@ function attendanceRowHtml(a) {
   const inT = a.in ? fmtTime(a.in) : "—";
   const outT = a.out ? fmtTime(a.out) : "—";
   const dur = !a.in ? "缺勤" : !a.out ? "未签退" : `${a.minutes} 分钟`;
-  return `<div class="row row--simple">
-    <span class="row__index mono">#${escapeHtml(a.userId)}</span>
+  return `<div class="row">
+    <span class="row__index">#${escapeHtml(a.userId)}</span>
     <div class="row__main">
       <span class="row__title">${name}</span>
-      <span class="row__meta">上班 ${inT} · 下班 ${outT}</span>
+      <span class="row__meta"><span>上班 ${inT}</span><span>下班 ${outT}</span></span>
     </div>
     <span class="row__duration">${dur}</span>
   </div>`;
 }
 
-function renderTodayAttendance() {
-  const date = state.attendanceDate || todayKey();
-  els.todayAttDate.textContent = `${date}${date === todayKey() ? " · 今天" : ""}`;
-  if (!state.attendanceLoaded) {
-    els.todayAttendance.innerHTML = canOperate() ? loadingState("正在读取考勤…") : emptyState("calendar", "暂不可用", "设备在线并就绪后自动读取考勤。");
-    return;
-  }
-  if (!state.attendance.length) {
-    els.todayAttendance.innerHTML = emptyState("calendar", "当日暂无出勤记录", "已关联人员的成功开锁（时间可信）会计入考勤。");
-    return;
-  }
-  els.todayAttendance.innerHTML = state.attendance.slice(0, 4).map(attendanceRowHtml).join("");
+/** 总览「最近动态」紧凑行：时间 / 方式与人员 / 结果。 */
+function feedItemHtml(r) {
+  const ok = r.result === "ok";
+  const trust = recordTrust(r);
+  const who = recordWho(r);
+  const time = trust === "ok" || trust === "suspect" ? fmtTime(r.ts).slice(0, 5) : "待核";
+  return `<div class="feed__i" data-result="${ok ? "ok" : "deny"}">
+    <span class="feed__t">${time}</span>
+    <span class="feed__m">${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")}${who.text ? ` · ${escapeHtml(who.text)}` : ""}</span>
+    <span class="feed__r">${ok ? "成功" : "拒绝"}${trust !== "ok" ? " · 时间待核" : ""}</span>
+  </div>`;
 }
 
 function liveIssues() {
@@ -1234,83 +1214,103 @@ function renderOverviewAlerts() {
   const issues = liveIssues();
   const denies = denyRecords();
   const todayDenies = todayDenyRecords();
-  const tone = issues.some((i) => i.tone === "danger") || todayDenies.length > 0 ? "danger" : issues.length ? "warn" : "ok";
-  let html = `<div class="alert-summary__head">
-      <span class="alert-summary__title">${icon(tone === "ok" ? "shield" : "bell")}异常告警摘要</span>
-      <span class="tag tag--${tone === "danger" ? "danger" : tone === "warn" ? "warn" : "ok"}">${tone === "danger" ? "需关注" : tone === "warn" ? "提示" : "正常"}</span>
-    </div>`;
+  const lines = [];
 
-  if (issues.length) {
-    html += issues
-      .slice(0, 3)
-      .map((i) => `<div class="alert-row alert-row--${i.tone === "warn" ? "warn" : "danger"}">${icon(i.icon)}<div><span class="alert-row__title">${escapeHtml(i.title)}</span><br>${escapeHtml(i.desc)}</div></div>`)
-      .join("");
-  } else if (inApp() && state.authed && gatewayOpen()) {
-    html += `<div class="alert-summary__ok">${icon("check")}当前无连接、设备或锁定告警</div>`;
+  for (const i of issues.slice(0, 3)) {
+    lines.push(`<p class="issue-line issue-line--${i.tone === "warn" ? "warn" : "danger"}">
+      <span class="dot issue-line__dot" data-on="${i.tone === "warn" ? "pending" : "0"}"></span>
+      <span class="issue-line__t">${escapeHtml(i.title)}</span>
+      <span class="issue-line__d">${escapeHtml(i.desc)}</span>
+    </p>`);
   }
 
   if (!state.recordsLoaded) {
-    html += `<p class="alert-summary__deny">验证失败记录：<strong>待获取</strong></p>`;
-  } else {
+    lines.push(`<p class="issue-line">
+      <span class="dot issue-line__dot" data-on="off"></span>
+      <span class="issue-line__t">验证失败</span>
+      <span class="issue-line__d">待获取</span>
+    </p>`);
+  } else if (todayDenies.length) {
     const lastDeny = denies[0];
-    const lastLine = lastDeny
-      ? `<br>最近一次：${escapeHtml(METHOD_TEXT[lastDeny.method] ?? "未知方式")} · ${recordTrust(lastDeny) === "ok" ? fmtDateTime(lastDeny.ts) : "时间待核"}`
+    const last = lastDeny
+      ? `，最近一次 ${escapeHtml(METHOD_TEXT[lastDeny.method] ?? "未知方式")} · ${recordTrust(lastDeny) === "ok" ? fmtDateTime(lastDeny.ts) : "时间待核"}`
       : "";
-    html += `<p class="alert-summary__deny">今日验证失败 <strong>${todayDenies.length}</strong> 次 · 已加载记录中累计 <strong>${denies.length}</strong> 条${lastLine}</p>`;
+    lines.push(`<p class="issue-line issue-line--danger">
+      <span class="dot issue-line__dot" data-on="0"></span>
+      <span class="issue-line__t">今日验证失败 ${todayDenies.length} 次</span>
+      <span class="issue-line__d">已加载记录中累计 ${denies.length} 条${last}</span>
+    </p>`);
   }
-  html += `<button class="link-btn" data-goto="alerts" type="button">查看告警中心 ${icon("arrowRight")}</button>`;
-  els.overviewAlerts.innerHTML = html;
+
+  if (!lines.length && inApp() && state.authed && gatewayOpen()) {
+    lines.push(`<p class="issue-line issue-line--ok">
+      <span class="dot issue-line__dot" data-on="1"></span>
+      <span class="issue-line__t">无异常</span>
+      <span class="issue-line__d">连接、设备与锁定状态均正常</span>
+    </p>`);
+  }
+
+  els.overviewAlerts.innerHTML = `${lines.join("")}<button class="link" data-goto="alerts" type="button">查看告警中心</button>`;
 }
 
-/* ── 记录列表（时间线样式） ───────────────────────────────────────────── */
+/* ── 记录列表（按日分组的时间轴） ─────────────────────────────────────── */
+/** 一条记录的主体：优先人员姓名，其次凭据标识。 */
+function recordWho(r) {
+  if (r.user && r.user !== "--") {
+    const name = userName(r.user);
+    return { text: name ? `${name}（编号 ${r.user}）` : `用户 ${r.user}`, muted: false };
+  }
+  if (r.id) {
+    if (r.method === "R") return { text: `卡片 ${r.id}`, muted: false };
+    if (r.method === "F") return { text: `指纹页 #${r.id}`, muted: false };
+    return { text: `凭据 ${r.id}`, muted: false };
+  }
+  return { text: "未关联人员", muted: true };
+}
+
 function recordHtml(r) {
-  const method = METHOD_TEXT[r.method] ?? "未知方式";
-  const tone = METHOD_TONE[r.method] ?? "tone-slate";
-  const ico = METHOD_ICON[r.method] ?? "info";
   const ok = r.result === "ok";
   const trust = recordTrust(r);
-
-  let who = "未关联人员";
-  let muted = true;
-  if (r.id) {
-    if (r.method === "R") who = `卡片 ${r.id}`;
-    else if (r.method === "F") who = `指纹页 #${r.id}`;
-    else who = `凭据 ${r.id}`;
-    muted = false;
-  }
-  if (r.user && r.user !== "--") {
-    who = `${userName(r.user) || "用户"}（编号 ${r.user}）`;
-    muted = false;
-  }
-
-  let flags = `<span class="tag tag--${ok ? "ok" : "danger"}">${ok ? "通行成功" : "验证拒绝"}</span>`;
-  if (trust !== "ok") flags += `<span class="tag tag--warn">${trust === "suspect" ? "时间异常" : "时间待核"}</span>`;
-
-  const timeMain = trust === "ok" ? fmtTime(r.ts) : trust === "suspect" ? fmtTime(r.ts) : "待核";
-  const timeSub = trust === "ok" ? fmtDate(r.ts) : trust === "suspect" ? `${fmtDate(r.ts)} · 不可信` : "未完成对时";
-
-  return `<article class="rec" data-result="${ok ? "ok" : "deny"}">
-    <span class="rec__icon ${tone}">${icon(ico)}</span>
-    <div class="rec__body">
-      <div class="rec__top"><span class="rec__method">${escapeHtml(method)}</span>${flags}</div>
-      <div class="rec__who${muted ? " rec__who--muted" : ""}">${escapeHtml(who)}</div>
-      <div class="rec__meta">
-        <span class="rec__chip">设备 ${escapeHtml(r.deviceId || "—")}</span>
-        <span class="rec__chip">事件 #${escapeHtml(r.eventId ?? "—")}</span>
+  const who = recordWho(r);
+  const timeMain = trust === "unknown" ? "待核" : fmtTime(r.ts);
+  const trustText = trust === "ok" ? "时间可信" : trust === "suspect" ? "时间异常，不可信" : "未完成对时";
+  return `<article class="ev" data-result="${ok ? "ok" : "deny"}">
+    <span class="ev__t${trust === "ok" ? "" : " ev__t--unknown"}">${timeMain}</span>
+    <div class="ev__body">
+      <div class="ev__line">
+        <span class="ev__method">${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")}</span>
+        <span class="ev__who${who.muted ? " ev__who--muted" : ""}">${escapeHtml(who.text)}</span>
       </div>
     </div>
-    <div class="rec__time${trust === "ok" ? "" : " rec__time--unknown"}">
-      <span class="rec__time-main">${timeMain}</span>
-      <span class="rec__date">${timeSub}</span>
+    <div class="ev__side">
+      <span class="ev__result">${ok ? "通行成功" : "验证拒绝"}</span>
+      <details class="ev__more">
+        <summary>详情</summary>
+        <div class="ev__more-body">
+          <span>设备 ${escapeHtml(r.deviceId || "—")}</span>
+          <span>事件 #${escapeHtml(r.eventId ?? "—")}</span>
+          <span>${trustText}</span>
+        </div>
+      </details>
     </div>
   </article>`;
 }
 
+/** 分组标题：可信记录按自然日，时间未核的单独归一组。 */
+function dayLabel(r) {
+  if (recordTrust(r) === "unknown") return "时间待核";
+  const key = todayKey(new Date(r.ts));
+  if (key === todayKey()) return `${key} · 今天`;
+  if (key === todayKey(new Date(Date.now() - 86_400_000))) return `${key} · 昨天`;
+  return key;
+}
+
 function renderRecords() {
-  // 回填筛选控件（不覆盖用户正在输入的值，仅当状态变化时同步）
-  if (document.activeElement !== els.fMethod) els.fMethod.value = state.recordFilter.method;
-  if (document.activeElement !== els.fResult) els.fResult.value = state.recordFilter.result;
-  if (document.activeElement !== els.fUser) els.fUser.value = state.recordFilter.user;
+  // 回填筛选控件（不覆盖用户正在输入或正在展开的值，仅当状态变化时同步）
+  const typing = (el) => document.activeElement === el || el?._pickerOpen;
+  if (!typing(els.fMethod)) els.fMethod.value = state.recordFilter.method;
+  if (!typing(els.fResult)) els.fResult.value = state.recordFilter.result;
+  if (!typing(els.fUser)) els.fUser.value = state.recordFilter.user;
 
   els.recordsCount.textContent = state.recordsLoaded ? `${state.records.length} 条` : "—";
   if (!state.recordsLoaded) {
@@ -1323,13 +1323,30 @@ function renderRecords() {
       "history",
       filtered ? "没有符合条件的记录" : "暂无开锁记录",
       filtered ? "调整或清除筛选条件后再试。" : "门锁上报通行事件后会实时出现在这里。",
-      filtered ? `<button class="btn btn--soft btn--sm" type="button" id="records-empty-reset">清除筛选</button>` : "",
+      filtered ? `<button class="btn btn--quiet btn--sm" type="button" id="records-empty-reset">清除筛选</button>` : "",
     );
     return;
   }
+
+  // 记录本身按新到旧排列；相邻同日的合并成一组，保持原有顺序不重排
+  const groups = [];
+  for (const r of state.records) {
+    const label = dayLabel(r);
+    let g = groups[groups.length - 1];
+    if (!g || g.label !== label) {
+      g = { label, items: [] };
+      groups.push(g);
+    }
+    g.items.push(r);
+  }
+
   els.recordsTimeline.innerHTML =
-    (state.recordsLoading ? `<div class="loading-state"><span class="spinner" aria-hidden="true"></span><span>正在刷新记录…</span></div>` : "") +
-    state.records.map(recordHtml).join("");
+    (state.recordsLoading ? loadingState("正在刷新记录…") : "") +
+    groups
+      .map(
+        (g) => `<section class="day"><h3 class="day__label">${escapeHtml(g.label)}</h3>${g.items.map(recordHtml).join("")}</section>`,
+      )
+      .join("");
 }
 
 /* ── 告警中心 ──────────────────────────────────────────────────────────── */
@@ -1337,44 +1354,32 @@ function renderAlerts() {
   const issues = liveIssues();
   const denies = denyRecords();
   const todayDenies = todayDenyRecords();
-  const lastDeny = denies[0];
 
-  const card = (ico, tone, k, v, hint) => `<article class="card stat">
-      <span class="stat__icon ${tone}">${icon(ico)}</span>
-      <div class="stat__body">
-        <span class="stat__k">${k}</span>
-        <span class="stat__v${String(v).length > 3 ? " stat__v--text" : ""}">${escapeHtml(v)}</span>
-        <span class="stat__hint">${escapeHtml(hint)}</span>
-      </div>
-    </article>`;
-
-  els.alertsSummary.innerHTML = [
-    card("alert", "tone-danger", "今日验证失败", state.recordsLoaded ? `${todayDenies.length} 次` : "—", state.recordsLoaded ? "时间可信的拒绝事件" : "待获取"),
-    card("history", "tone-amber", "已加载拒绝事件", state.recordsLoaded ? `${denies.length} 条` : "—", state.recordsLoaded ? `来自最近 ${state.records.length} 条记录` : "待获取"),
-    card(
-      "clock",
-      "tone-brand",
-      "最近一次拒绝",
-      !state.recordsLoaded ? "—" : lastDeny ? (recordTrust(lastDeny) === "ok" ? fmtTime(lastDeny.ts) : "时间待核") : "暂无",
-      !state.recordsLoaded ? "待获取" : lastDeny ? METHOD_TEXT[lastDeny.method] ?? "未知方式" : "记录中没有拒绝事件",
-    ),
-  ].join("");
-
+  // 当前告警只认真实实时问题；历史失败不算当前告警，不点亮这一栏
   els.alertsLive.innerHTML = issues.length
     ? issues
         .map(
-          (i) => `<div class="live-alert live-alert--${i.tone}">
-            <span class="live-alert__icon">${icon(i.icon)}</span>
-            <div class="live-alert__body">
-              <span class="live-alert__title">${escapeHtml(i.title)}</span>
-              <span class="live-alert__desc">${escapeHtml(i.desc)}</span>
+          (i) => `<div class="alert alert--${i.tone === "warn" ? "warn" : "danger"}">
+            <span class="dot alert__dot" data-on="${i.tone === "warn" ? "pending" : "0"}"></span>
+            <div>
+              <div class="alert__t">${escapeHtml(i.title)}</div>
+              <div class="alert__d">${escapeHtml(i.desc)}</div>
             </div>
           </div>`,
         )
         .join("")
-    : `<div class="alert-ok">${icon("shield")}当前系统运行正常，无实时告警</div>`;
+    : `<div class="alert alert--ok">
+        <span class="dot alert__dot" data-on="1"></span>
+        <div>
+          <div class="alert__t">当前无告警</div>
+          <div class="alert__d">网关、设备、会话与锁定状态均正常。</div>
+        </div>
+      </div>`;
 
-  els.alertsDenyCount.textContent = state.recordsLoaded ? `${denies.length} 条` : "—";
+  els.alertsSummary.textContent = !state.recordsLoaded
+    ? "正在读取开锁记录…"
+    : `统计范围：最近加载的 ${state.records.length} 条记录，其中拒绝 ${denies.length} 条，今日 ${todayDenies.length} 条。仅时间可信的事件计入今日。`;
+
   if (!state.recordsLoaded) els.alertsDenyList.innerHTML = loadingState("正在读取开锁记录…");
   else if (!denies.length) els.alertsDenyList.innerHTML = emptyState("shield", "没有验证失败事件", "最近加载的开锁记录中没有拒绝事件。");
   else els.alertsDenyList.innerHTML = denies.map(recordHtml).join("");
@@ -1385,13 +1390,13 @@ function renderStateReference() {
   els.stateList.innerHTML = Object.entries(STATE_TEXT)
     .map(([n, text]) => {
       const active = Number(n) === state.device.state && canOperate();
-      return `<div class="row row--simple">
-        <span class="row__index mono">${n}</span>
+      return `<div class="row">
+        <span class="row__index">${n}</span>
         <div class="row__main">
-          <span class="row__title mono">${STATE_CODES[n]}</span>
-          <span class="row__meta">${text}</span>
+          <span class="row__title row__title--mono">${STATE_CODES[n]}</span>
+          <span class="row__meta">${escapeHtml(text)}</span>
         </div>
-        ${active ? '<span class="tag tag--info">当前</span>' : '<span></span>'}
+        ${active ? '<span class="row__state">当前</span>' : "<span></span>"}
       </div>`;
     })
     .join("");
@@ -1455,7 +1460,7 @@ function syncActionControls() {
   set(els.inpTempExp, !w);
   set(els.inpTempUses, !w);
   set(els.tempRandomBtn, !w);
-  for (const chip of $$("#temp-exp-quick .chip")) set(chip, !w);
+  for (const opt of $$("#temp-exp-quick .quick__opt")) set(opt, !w);
   set(els.tempListBtn, !w);
   set(els.tempClear, !w);
 
@@ -1466,9 +1471,9 @@ function syncActionControls() {
   set(els.fResult, !w);
   set(els.fUser, !w);
 
-  // 动态列表里的按钮
+  // 动态列表里的按钮（人员行本身是只读选择，不随写权限禁用）
   for (const sel of $$("[data-card-bind-sel], [data-fp-bind-sel]", document)) set(sel, !w);
-  for (const btn of $$("[data-card-bind], [data-card-del], [data-fp-bind], [data-fp-del], [data-user-read], [data-user-detail], [data-temp-del]", document)) {
+  for (const btn of $$("[data-card-bind], [data-card-del], [data-fp-bind], [data-fp-del], [data-user-read], [data-user-del], [data-temp-del]", document)) {
     set(btn, !w);
   }
   // 录入等待期间禁用确认类操作（避免重复下发）
@@ -1548,7 +1553,7 @@ function renderCards() {
   els.cardsCount.textContent = count == null ? "—" : `${count} 张`;
   if (state.cards == null) {
     if (state.cardsErr) {
-      els.cardsList.innerHTML = emptyState("card", "无法读取卡片列表", state.cardsErr, `<button class="btn btn--soft btn--sm" type="button" data-retry="cards">重试</button>`);
+      els.cardsList.innerHTML = emptyState("card", "无法读取卡片列表", state.cardsErr, `<button class="btn btn--quiet btn--sm" type="button" data-retry="cards">重试</button>`);
     } else {
       els.cardsList.innerHTML = loadingState(canOperate() ? "正在读取卡片列表…" : "等待设备就绪后读取卡片…");
     }
@@ -1563,15 +1568,17 @@ function renderCards() {
       const label = state.labels.cards?.[c.uid];
       const bound = Boolean(c.user);
       return `<div class="row">
-        <span class="row__index mono">${String(c.idx + 1).padStart(2, "0")}</span>
-        <span class="row__icon tone-brand">${icon("card")}</span>
+        <span class="row__index">${String(c.idx + 1).padStart(2, "0")}</span>
         <div class="row__main">
-          <span class="row__title row__title--mono">${escapeHtml(c.uid)}${label ? `<span class="tag tag--neutral">${escapeHtml(label)}</span>` : ""}</span>
-          <span class="row__meta"><span class="tag tag--${bound ? "ok" : "neutral"}">${bound ? `已绑定 ${escapeHtml(userLabel(c.user))}` : "未绑定人员"}</span></span>
+          <span class="row__title row__title--mono">${escapeHtml(c.uid)}</span>
+          <span class="row__meta">
+            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(userLabel(c.user))}` : "未绑定人员"}</span>
+            ${label ? `<span>备注 ${escapeHtml(label)}</span>` : ""}
+          </span>
         </div>
         <div class="row__actions">
           <select class="input input--sm" data-card-bind-sel="${c.idx}" aria-label="第 ${c.idx + 1} 张卡绑定人员">${userOptions(c.user)}</select>
-          <button class="btn btn--sm btn--soft" data-card-bind="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">绑定</button>
+          <button class="btn btn--sm btn--quiet" data-card-bind="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">绑定</button>
           <button class="btn btn--sm btn--danger-ghost" data-card-del="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">删除</button>
         </div>
       </div>`;
@@ -1585,7 +1592,7 @@ function renderFps() {
   els.fpsCount.textContent = state.fps ? `${state.fps.length} 枚` : "—";
   if (state.fps == null) {
     if (state.fpsErr) {
-      els.fpsList.innerHTML = emptyState("fingerprint", "无法读取指纹列表", state.fpsErr, `<button class="btn btn--soft btn--sm" type="button" data-retry="fps">重试</button>`);
+      els.fpsList.innerHTML = emptyState("fingerprint", "无法读取指纹列表", state.fpsErr, `<button class="btn btn--quiet btn--sm" type="button" data-retry="fps">重试</button>`);
     } else {
       els.fpsList.innerHTML = loadingState(canOperate() ? "正在读取指纹列表…" : "等待设备就绪后读取指纹…");
     }
@@ -1600,15 +1607,17 @@ function renderFps() {
       const label = state.labels.fps?.[String(f.page)];
       const bound = Boolean(f.user);
       return `<div class="row">
-        <span class="row__index mono">${escapeHtml(String(f.page).padStart(2, "0"))}</span>
-        <span class="row__icon tone-violet">${icon("fingerprint")}</span>
+        <span class="row__index">${escapeHtml(String(f.page).padStart(2, "0"))}</span>
         <div class="row__main">
-          <span class="row__title">指纹页 #${escapeHtml(f.page)}${label ? `<span class="tag tag--neutral">${escapeHtml(label)}</span>` : ""}</span>
-          <span class="row__meta"><span class="tag tag--${bound ? "ok" : "neutral"}">${bound ? `已绑定 ${escapeHtml(userLabel(f.user))}` : "未绑定人员"}</span></span>
+          <span class="row__title">指纹页 #${escapeHtml(f.page)}</span>
+          <span class="row__meta">
+            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(userLabel(f.user))}` : "未绑定人员"}</span>
+            ${label ? `<span>备注 ${escapeHtml(label)}</span>` : ""}
+          </span>
         </div>
         <div class="row__actions">
           <select class="input input--sm" data-fp-bind-sel="${escapeHtml(f.page)}" aria-label="pageID ${escapeHtml(f.page)} 绑定人员">${userOptions(f.user)}</select>
-          <button class="btn btn--sm btn--soft" data-fp-bind="${escapeHtml(f.page)}" type="button">绑定</button>
+          <button class="btn btn--sm btn--quiet" data-fp-bind="${escapeHtml(f.page)}" type="button">绑定</button>
           <button class="btn btn--sm btn--danger-ghost" data-fp-del="${escapeHtml(f.page)}" type="button">删除</button>
         </div>
       </div>`;
@@ -1642,43 +1651,172 @@ function renderUsers() {
 
   if (!state.usersLoaded) {
     els.usersList.innerHTML = loadingState(canOperate() ? "正在读取人员列表…" : "等待设备就绪后读取人员…");
+    renderUserPane();
     return;
   }
   if (!all.length) {
-    els.usersList.innerHTML = emptyState("users", "还没有人员", "在上方输入姓名并点击“添加人员”，即可把卡片、指纹与用户密码绑定到人，考勤才会按人统计。");
+    els.usersList.innerHTML = emptyState("users", "还没有人员", "在上方输入姓名并添加，即可把卡片、指纹与用户密码绑定到人，考勤才会按人统计。");
+    renderUserPane();
     return;
   }
   if (!filtered.length) {
     els.usersList.innerHTML = emptyState("search", "没有匹配的人员", "试试其他姓名、编号或备注关键词。");
+    renderUserPane();
     return;
   }
+  // 编号始终显示，用于区分重名
   els.usersList.innerHTML = filtered
     .map((u) => {
       const creds = boundCredentials(u.id);
       const label = state.labels.users?.[String(u.id)];
       const initial = escapeHtml(Array.from(String(u.name ?? ""))[0] ?? "?");
-      const created = u.createdAt ? fmtDate(u.createdAt) : "—";
-      const chips = creds.length
-        ? creds.map((c) => `<span class="cred-chip">${icon(c.icon)}${escapeHtml(c.title)}</span>`).join("")
-        : `<span class="cred-chip cred-chip--empty">暂无绑定凭据</span>`;
-      return `<article class="person-card" data-user-card="${escapeHtml(u.id)}">
-        <div class="person-card__head">
-          <span class="avatar" aria-hidden="true">${initial}</span>
-          <div class="person-card__id">
-            <span class="person-card__name">${escapeHtml(u.name)}</span>
-            <span class="person-card__meta">编号 ${escapeHtml(u.id)} · 添加于 ${escapeHtml(created)}${label ? ` · 备注 ${escapeHtml(label)}` : ""}</span>
-          </div>
-          <span class="tag tag--${creds.length ? "ok" : "neutral"}">${creds.length ? `已绑定 ${creds.length} 项` : "未绑定凭据"}</span>
-        </div>
-        <div class="person-card__creds">${chips}</div>
-        <div class="person-card__actions">
-          <button class="btn btn--sm btn--soft" data-user-detail="${escapeHtml(u.id)}" type="button">详情</button>
-          <button class="btn btn--sm btn--ghost" data-user-read="${escapeHtml(u.id)}" type="button">核对姓名</button>
-          <button class="btn btn--sm btn--danger-ghost" data-user-del="${escapeHtml(u.id)}" type="button">删除</button>
-        </div>
-      </article>`;
+      return `<button class="person" data-user-detail="${escapeHtml(u.id)}" aria-current="${String(state.selectedUser) === String(u.id)}" type="button">
+        <span class="person__initial" aria-hidden="true">${initial}</span>
+        <span class="person__id">
+          <span class="person__name">${escapeHtml(u.name)}</span>
+          <span class="person__meta">编号 ${escapeHtml(u.id)}${label ? ` · ${escapeHtml(label)}` : ""}</span>
+        </span>
+        <span class="person__count">${creds.length ? `${creds.length} 项` : "—"}</span>
+      </button>`;
     })
     .join("");
+  renderUserPane();
+}
+
+const isNarrow = () => window.matchMedia("(max-width: 960px)").matches;
+
+/** 人员详情内容：桌面右栏与手机弹窗共用同一份结构。 */
+function userDetailHtml(u) {
+  const id = u.id;
+  const creds = boundCredentials(id);
+  const label = state.labels.users?.[String(id)] || "";
+  const recs = state.records.filter((r) => String(r.user) === String(id)).slice(0, 5);
+  const credHtml = creds.length
+    ? creds.map((c) => `<div class="cred"><span class="cred__t">${escapeHtml(c.title)}</span><span class="cred__m">${escapeHtml(c.meta)}</span></div>`).join("")
+    : `<p class="field__hint">尚未绑定任何凭据。</p>`;
+  const recHtml = recs.length
+    ? recs
+        .map((r) => {
+          const trust = recordTrust(r);
+          const timeText = trust === "ok" ? fmtDateTime(r.ts) : trust === "suspect" ? `${fmtDateTime(r.ts)} · 不可信` : "时间待核";
+          return `<div class="mini-rec"><span>${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")} · ${r.result === "ok" ? "通行成功" : "验证拒绝"}</span><time>${timeText}</time></div>`;
+        })
+        .join("")
+    : `<p class="field__hint">暂无该人员的通行记录（仅基于已加载的最近记录）。</p>`;
+
+  return `<div class="pane">
+    <div class="pane__head">
+      <div class="pane__name">${escapeHtml(u.name)}</div>
+      <div class="pane__sub">编号 ${escapeHtml(id)} · 添加于 ${escapeHtml(u.createdAt ? fmtDateTime(u.createdAt) : "—")}</div>
+    </div>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">备注</h4>
+      <form class="inline-form" data-detail-label-form novalidate>
+        <label class="field field--grow"><span class="sr-only">备注</span><input class="input input--sm" data-detail-label-input maxlength="24" placeholder="用于列表识别（最多 24 字）" value="${escapeHtml(label)}" autocomplete="off" /></label>
+        <button class="btn btn--quiet btn--sm" type="submit">保存</button>
+      </form>
+      <p class="field__hint">备注只保存在网关；姓名由门锁登记，协议不支持改名。</p>
+    </section>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">设备侧核对</h4>
+      <div class="pane__actions">
+        <span class="note" data-detail-verify>尚未核对</span>
+        <button class="btn btn--quiet btn--sm" type="button" data-detail-verify-btn data-user-read>读取门锁登记的姓名</button>
+      </div>
+    </section>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">凭据绑定 · ${creds.length}</h4>
+      ${credHtml}
+      <div class="pane__actions">
+        <button class="btn btn--quiet btn--sm" type="button" data-goto-close="cards">去绑定卡片</button>
+        <button class="btn btn--quiet btn--sm" type="button" data-goto-close="finger">去绑定指纹</button>
+        <button class="btn btn--quiet btn--sm" type="button" data-goto-close="password">去关联密码</button>
+      </div>
+    </section>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">最近通行</h4>
+      ${recHtml}
+    </section>
+
+    <div class="pane__actions">
+      <button class="btn btn--danger-ghost btn--sm" type="button" data-detail-del data-user-del>删除人员</button>
+    </div>
+  </div>`;
+}
+
+/** 绑定详情面板内的交互；root 可以是右栏也可以是弹窗。 */
+function bindUserDetail(root, id) {
+  const form = root.querySelector("[data-detail-label-form]");
+  const input = root.querySelector("[data-detail-label-input]");
+  form?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (denyIfOffline()) return;
+    const value = input.value.trim();
+    if (value.length > 24) {
+      setFieldError(input, "备注最多 24 个字符");
+      return;
+    }
+    setFieldError(input, "");
+    const btn = form.querySelector('button[type="submit"]');
+    const epoch = sessionEpoch;
+    setBusy(btn, true, "保存中…");
+    const wait = waitLabels();
+    link.send({ type: "labels", set: true, kind: "users", key: String(id), value });
+    const ok = await wait;
+    if (epoch !== sessionEpoch) return;
+    setBusy(btn, false);
+    if (ok) {
+      toast("备注已保存", "ok");
+      render();
+    } else {
+      setFieldError(input, "保存超时，请重试");
+    }
+  });
+
+  root.querySelector("[data-detail-verify-btn]")?.addEventListener("click", async () => {
+    if (denyIfOffline()) return;
+    const epoch = sessionEpoch;
+    const btn = root.querySelector("[data-detail-verify-btn]");
+    setBusy(btn, true, "读取中…");
+    const res = await link.cmd("USER", [String(id)]);
+    if (epoch !== sessionEpoch) return;
+    setBusy(btn, false);
+    const out = root.querySelector("[data-detail-verify]");
+    if (out) out.textContent = res.ok ? `门锁回报：${res.args[0]}` : errText(res);
+  });
+
+  root.querySelectorAll("[data-goto-close]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const go = b.dataset.gotoClose;
+      closeModal();
+      goChapter(go, { source: "toc" });
+    });
+  });
+
+  root.querySelector("[data-detail-del]")?.addEventListener("click", () => {
+    closeModal();
+    deleteUser(id);
+  });
+}
+
+/** 桌面右栏：跟随当前选中人员重绘；未选中时只给一句指引。 */
+function renderUserPane() {
+  if (!els.userPane) return;
+  if (!state.usersLoaded) {
+    els.userPane.innerHTML = `<p class="pane--empty">正在读取人员列表…</p>`;
+    return;
+  }
+  const u = state.selectedUser == null ? null : state.users.find((x) => String(x.id) === String(state.selectedUser));
+  if (!u) {
+    els.userPane.innerHTML = `<p class="pane--empty">选择左侧人员，查看凭据绑定、备注与最近通行。</p>`;
+    return;
+  }
+  els.userPane.innerHTML = userDetailHtml(u);
+  bindUserDetail(els.userPane, u.id);
 }
 
 function waitLabels(timeout = 3000) {
@@ -1692,122 +1830,19 @@ function waitLabels(timeout = 3000) {
   });
 }
 
+/** 手机：列表点选后进弹窗看详情（窄屏下右栏不显示）。 */
 function openUserDetail(id) {
   const u = state.users.find((x) => String(x.id) === String(id));
   if (!u) {
     toast("该人员已不存在，请刷新列表", "err");
     return;
   }
-  const creds = boundCredentials(id);
-  const label = state.labels.users?.[String(id)] || "";
-  const recs = state.records.filter((r) => String(r.user) === String(id)).slice(0, 5);
-  const credHtml = creds.length
-    ? creds
-        .map(
-          (c) => `<div class="detail-cred">${icon(c.icon)}<div><div class="detail-cred__main">${escapeHtml(c.title)}</div><div class="row__meta">${escapeHtml(c.meta)}</div></div></div>`,
-        )
-        .join("")
-    : emptyState("shield", "尚未绑定任何凭据", "可在卡片、指纹或密码管理中关联该人员。");
-  const recHtml = recs.length
-    ? recs
-        .map((r) => {
-          const trust = recordTrust(r);
-          const timeText = trust === "ok" ? fmtDateTime(r.ts) : trust === "suspect" ? `${fmtDateTime(r.ts)} · 不可信` : "时间待核";
-          return `<div class="detail-record"><span class="detail-record__main">${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")} · ${r.result === "ok" ? "通行成功" : "验证拒绝"}</span><time>${timeText}</time></div>`;
-        })
-        .join("")
-    : `<p class="field__hint">暂无该人员的通行记录（仅基于已加载的最近记录）。</p>`;
-  const initial = escapeHtml(Array.from(String(u.name ?? ""))[0] ?? "?");
-
   openModal({
     title: "人员详情",
-    wide: true,
-    body: `<div class="detail-head">
-        <span class="avatar avatar--lg" aria-hidden="true">${initial}</span>
-        <div class="detail-head__id">
-          <div class="detail-name">${escapeHtml(u.name)}</div>
-          <div class="detail-sub">编号 ${escapeHtml(u.id)} · 添加于 ${escapeHtml(u.createdAt ? fmtDateTime(u.createdAt) : "—")}</div>
-        </div>
-        <span class="tag tag--${creds.length ? "ok" : "neutral"}">${creds.length ? `已绑定 ${creds.length} 项凭据` : "未绑定凭据"}</span>
-      </div>
-      <section class="detail-section">
-        <h4 class="detail-section__title">基本信息</h4>
-        <dl class="kv-list">
-          <div class="kv-row"><dt>姓名</dt><dd>${escapeHtml(u.name)}</dd></div>
-          <div class="kv-row"><dt>姓名来源</dt><dd>由门锁登记，协议不支持改名</dd></div>
-          <div class="kv-row"><dt>设备侧核对</dt><dd class="kv-mono"><span id="detail-verify">尚未核对</span> <button class="btn btn--sm btn--ghost" type="button" id="detail-verify-btn">读取</button></dd></div>
-        </dl>
-      </section>
-      <section class="detail-section">
-        <h4 class="detail-section__title">备注 <span class="field__hint">仅保存在网关，用于列表识别</span></h4>
-        <form class="inline-form" id="detail-label-form" novalidate>
-          <label class="field field--grow"><span class="sr-only">备注</span><input class="input input--sm" id="detail-label-input" maxlength="24" placeholder="添加备注（最多 24 字）" value="${escapeHtml(label)}" autocomplete="off" /></label>
-          <button class="btn btn--sm btn--soft" type="submit">保存备注</button>
-        </form>
-      </section>
-      <section class="detail-section">
-        <h4 class="detail-section__title">凭据绑定 <span class="count-badge">${creds.length}</span></h4>
-        ${credHtml}
-        <div class="detail-links">
-          <button class="btn btn--ghost" type="button" data-goto-close="cards">去卡片管理绑定</button>
-          <button class="btn btn--ghost" type="button" data-goto-close="finger">去指纹管理绑定</button>
-          <button class="btn btn--ghost" type="button" data-goto-close="password">去密码管理关联</button>
-        </div>
-      </section>
-      <section class="detail-section">
-        <h4 class="detail-section__title">最近通行记录</h4>
-        <div class="detail-records">${recHtml}</div>
-      </section>`,
-    foot: `<button class="btn btn--danger-ghost" type="button" id="detail-del">删除人员</button><button class="btn btn--ghost" type="button" data-modal-close>关闭</button>`,
+    body: userDetailHtml(u),
+    foot: `<button class="btn btn--quiet" type="button" data-modal-close>关闭</button>`,
     onOpen(box) {
-      const form = box.querySelector("#detail-label-form");
-      const input = box.querySelector("#detail-label-input");
-      form?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        if (denyIfOffline()) return;
-        const value = input.value.trim();
-        if (value.length > 24) {
-          setFieldError(input, "备注最多 24 个字符");
-          return;
-        }
-        setFieldError(input, "");
-        const btn = form.querySelector('button[type="submit"]');
-        const epoch = sessionEpoch;
-        setBusy(btn, true, "保存中…");
-        const wait = waitLabels();
-        link.send({ type: "labels", set: true, kind: "users", key: String(id), value });
-        const ok = await wait;
-        if (epoch !== sessionEpoch) return;
-        setBusy(btn, false);
-        if (ok) {
-          toast("备注已保存", "ok");
-          render();
-        } else {
-          setFieldError(input, "保存超时，请重试");
-        }
-      });
-      box.querySelector("#detail-verify-btn")?.addEventListener("click", async () => {
-        if (denyIfOffline()) return;
-        const epoch = sessionEpoch;
-        const btn = box.querySelector("#detail-verify-btn");
-        setBusy(btn, true, "读取中…");
-        const res = await link.cmd("USER", [String(id)]);
-        if (epoch !== sessionEpoch) return;
-        setBusy(btn, false);
-        const out = box.querySelector("#detail-verify");
-        if (out) out.textContent = res.ok ? res.args[0] : errText(res);
-      });
-      box.querySelectorAll("[data-goto-close]").forEach((b) => {
-        b.addEventListener("click", () => {
-          const go = b.dataset.gotoClose;
-          closeModal();
-          goChapter(go, { source: "toc" });
-        });
-      });
-      box.querySelector("#detail-del")?.addEventListener("click", () => {
-        closeModal();
-        deleteUser(id);
-      });
+      bindUserDetail(box, id);
     },
   });
 }
@@ -1843,26 +1878,15 @@ function renderAttendance() {
   const earliest = present.reduce((min, a) => (a.in && a.in < min ? a.in : min), Infinity);
   els.attCaption.textContent = state.attendanceLoaded ? `${date} · 共 ${items.length} 人` : `${date} · 读取中…`;
 
+  const cell = (k, v, n) =>
+    `<li class="tally__i"><span class="tally__k">${k}</span><span class="tally__v mono">${escapeHtml(v)}</span><span class="tally__n">${escapeHtml(n)}</span></li>`;
   els.attSummary.innerHTML = state.attendanceLoaded
     ? [
-        ["calendar", "tone-brand", "出勤人数", `${present.length} 人`, date],
-        ["check", "tone-teal", "已完成签退", `${done.length} 人`, "同时有上班与下班通行"],
-        ["clock", "tone-amber", "最早到岗", present.length ? fmtTime(earliest) : "—", "当日首次成功通行"],
-      ]
-        .map(
-          ([ico, tone, k, v, hint]) => `<article class="card stat">
-            <span class="stat__icon ${tone}">${icon(ico)}</span>
-            <div class="stat__body"><span class="stat__k">${k}</span><span class="stat__v stat__v--text">${escapeHtml(v)}</span><span class="stat__hint">${escapeHtml(hint)}</span></div>
-          </article>`,
-        )
-        .join("")
-    : ["出勤人数", "已完成签退", "最早到岗"]
-        .map(
-          (k) => `<article class="card stat">
-            <div class="stat__body"><span class="stat__k">${k}</span><span class="stat__v">—</span><span class="stat__hint">待获取</span></div>
-          </article>`,
-        )
-        .join("");
+        cell("出勤人数", String(present.length), present.length ? "当日有上班通行" : "当日无出勤"),
+        cell("已完成签退", String(done.length), "同时有上班与下班通行"),
+        cell("最早到岗", present.length ? fmtTime(earliest) : "—", present.length ? "当日首次成功通行" : "当日无出勤"),
+      ].join("")
+    : [cell("出勤人数", "—", "待获取"), cell("已完成签退", "—", "待获取"), cell("最早到岗", "—", "待获取")].join("");
 
   if (!state.attendanceLoaded) {
     els.attendanceList.innerHTML = canOperate() ? loadingState("正在读取考勤数据…") : emptyState("calendar", "暂不可用", "设备在线并就绪后自动读取考勤。");
@@ -1892,12 +1916,12 @@ function renderTemps() {
     const t = state.tempResult;
     const left = Math.max(0, Math.ceil((t.expireAt - Date.now()) / 60000));
     els.tempResult.hidden = false;
-    els.tempResult.innerHTML = `<div class="temp-result__head">
-        <span class="temp-result__label">临时密码已生成 · 仅本次显示</span>
-        <button class="btn btn--sm btn--ghost" type="button" data-temp-result-close>我已记录</button>
+    els.tempResult.innerHTML = `<div class="issued__head">
+        <span>临时密码已生成 · 仅本次显示</span>
+        <button class="btn btn--quiet btn--sm" type="button" data-temp-result-close>我已记录</button>
       </div>
-      <div class="temp-result__pin">${escapeHtml(t.pin)}</div>
-      <div class="temp-result__meta">有效期至 ${escapeHtml(fmtDateTime(t.expireAt))}（约 ${left} 分钟）· 可用次数 ${t.maxUses === 0 ? "不限" : `${t.maxUses} 次`}。离开、刷新或关闭后无法再次查看，请立即交给访客。</div>`;
+      <div class="issued__pin">${escapeHtml(t.pin)}</div>
+      <p class="issued__meta">有效期至 ${escapeHtml(fmtDateTime(t.expireAt))}（约 ${left} 分钟）· 可用次数 ${t.maxUses === 0 ? "不限" : `${t.maxUses} 次`}。离开、刷新或关闭后无法再次查看，请立即交给访客。</p>`;
   } else {
     els.tempResult.hidden = true;
     els.tempResult.innerHTML = "";
@@ -1908,26 +1932,28 @@ function renderTemps() {
     return;
   }
   if (!state.temps.length) {
-    els.tempList.innerHTML = emptyState("ticket", "没有有效临时密码", "在左侧生成后会出现在这里；列表只显示引用与余量，不回显密码。");
+    els.tempList.innerHTML = emptyState("ticket", "没有有效临时密码", "在上方生成后会出现在这里；列表只显示引用与余量，不回显密码。");
     return;
   }
+  // 突出有效期、余量与撤销入口；密码本体永不回显
   els.tempList.innerHTML = state.temps
     .map((t) => {
       const left = Math.max(0, t.expire - Date.now());
       const expired = left <= 0;
       const usedUp = t.maxUses > 0 && t.left <= 0;
-      const stateTag = expired
-        ? `<span class="tag tag--warn">已过期</span>`
-        : usedUp
-          ? `<span class="tag tag--warn">次数用尽</span>`
-          : `<span class="tag tag--ok">有效</span>`;
-      return `<div class="row row--simple">
-        <span class="row__index mono">${t.idx}</span>
+      const stateText = expired ? "已过期" : usedUp ? "次数用尽" : "有效";
+      return `<div class="row">
+        <span class="row__index">${t.idx}</span>
         <div class="row__main">
-          <span class="row__title mono">${escapeHtml(t.ref)} ${stateTag}</span>
-          <span class="row__meta">${expired ? "已过期" : `剩余约 ${Math.ceil(left / 60000)} 分钟`} · 至 ${escapeHtml(fmtDateTime(t.expire))} · 次数 ${t.maxUses === 0 ? "不限" : `${t.left}/${t.maxUses}`}</span>
+          <span class="row__title row__title--mono">${escapeHtml(t.ref)}</span>
+          <span class="row__meta">
+            <span class="row__state${expired || usedUp ? " row__state--warn" : ""}">${stateText}</span>
+            <span>${expired ? "已过期" : `剩余约 ${Math.ceil(left / 60000)} 分钟`}</span>
+            <span>至 ${escapeHtml(fmtDateTime(t.expire))}</span>
+            <span>次数 ${t.maxUses === 0 ? "不限" : `${t.left}/${t.maxUses}`}</span>
+          </span>
         </div>
-        <div class="row__actions"><button class="btn btn--sm btn--danger-ghost" data-temp-del="${escapeHtml(t.ref)}" type="button">删除</button></div>
+        <div class="row__actions"><button class="btn btn--sm btn--danger-ghost" data-temp-del="${escapeHtml(t.ref)}" type="button">撤销</button></div>
       </div>`;
     })
     .join("");
@@ -2486,26 +2512,15 @@ function bindEvents() {
     }
   });
 
-  els.usersList.addEventListener("click", async (ev) => {
-    const detail = ev.target.closest("[data-user-detail]");
-    if (detail) {
-      openUserDetail(detail.dataset.userDetail);
-      return;
-    }
-    const read = ev.target.closest("[data-user-read]");
-    if (read) {
-      if (denyIfOffline()) return;
-      const epoch = sessionEpoch;
-      const id = read.dataset.userRead;
-      setBusy(read, true, "核对…");
-      const res = await link.cmd("USER", [id]);
-      if (epoch !== sessionEpoch) return;
-      setBusy(read, false);
-      toast(res.ok ? `门锁回报 ${id} → ${res.args[0]}` : errText(res), res.ok ? "ok" : "err");
-      return;
-    }
-    const del = ev.target.closest("[data-user-del]");
-    if (del) await deleteUser(del.dataset.userDel);
+  els.usersList.addEventListener("click", (ev) => {
+    const row = ev.target.closest("[data-user-detail]");
+    if (!row) return;
+    const id = row.dataset.userDetail;
+    state.selectedUser = String(id);
+    renderUsers();
+    syncActionControls();
+    // 窄屏下右栏不显示，改为弹窗看详情
+    if (isNarrow()) openUserDetail(id);
   });
 
   els.userSearch.addEventListener("input", () => {
@@ -2542,15 +2557,15 @@ function bindEvents() {
     els.inpTempPw.focus();
   });
   els.tempExpQuick.addEventListener("click", (ev) => {
-    const chip = ev.target.closest(".chip[data-hours]");
-    if (!chip) return;
-    const hours = Number(chip.dataset.hours);
+    const opt = ev.target.closest(".quick__opt[data-hours]");
+    if (!opt) return;
+    const hours = Number(opt.dataset.hours);
     els.inpTempExp.value = toLocalInput(new Date(Date.now() + hours * 3600_000));
-    for (const c of $$(".chip", els.tempExpQuick)) c.setAttribute("aria-pressed", String(c === chip));
+    for (const c of $$(".quick__opt", els.tempExpQuick)) c.setAttribute("aria-pressed", String(c === opt));
     setFieldError(els.inpTempExp, "");
   });
   els.inpTempExp.addEventListener("input", () => {
-    for (const c of $$(".chip", els.tempExpQuick)) c.setAttribute("aria-pressed", "false");
+    for (const c of $$(".quick__opt", els.tempExpQuick)) c.setAttribute("aria-pressed", "false");
   });
   els.inpTempPw.addEventListener("input", () => setFieldError(els.inpTempPw, ""));
   els.inpTempUses.addEventListener("input", () => setFieldError(els.inpTempUses, ""));
@@ -2592,7 +2607,7 @@ function bindEvents() {
       // 只在创建成功时回显一次 PIN，列表与后续读取只显示 ref
       state.tempResult = { pin: pw, expireAt: expire * 1000, maxUses: Number(usesText) };
       els.inpTempPw.value = "";
-      for (const c of $$(".chip", els.tempExpQuick)) c.setAttribute("aria-pressed", "false");
+      for (const c of $$(".quick__opt", els.tempExpQuick)) c.setAttribute("aria-pressed", "false");
       toast(usedRandom ? "随机临时密码已生成（仅本次显示）" : "临时密码已生成（仅本次显示）", "ok");
     } else {
       setFieldError(els.inpTempPw, errText(res));
@@ -2859,9 +2874,6 @@ function toLocalInput(d) {
 
 function startClock() {
   const tick = () => {
-    const now = new Date();
-    els.clock.textContent = now.toTimeString().slice(0, 8);
-    els.coverTime.textContent = now.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" });
     updateSessionDisplay();
     if (state.enroll) {
       if (Date.now() >= state.enroll.until) {
@@ -2881,6 +2893,7 @@ function startClock() {
 function boot() {
   els.inpAttDate.value = state.attendanceDate;
   els.inpTempExp.value = toLocalInput(new Date(Date.now() + 3600_000));
+  enhanceControls();
   bindEvents();
   bindServerEvents();
   startClock();
