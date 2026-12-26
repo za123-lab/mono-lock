@@ -39,6 +39,7 @@ void sim_reboot(void);
 
 /* 主机内存存储后端控制（仅 SIM；默认启用并随 sim_reset 清空为首次启动）。 */
 void sim_store_set_enabled(int enabled); /* 0=注入 NULL store（演示路径） */
+void sim_fail_unlock_notify(int fail);   /* 1=模拟 rtos_app_notify_unlock 队列满/未就绪（返回 0） */
 void sim_store_fail_writes(int fail);    /* 1=模拟持久化写入失败 */
 void sim_store_corrupt(void);            /* 注入损坏快照（验证装载失败 fail-closed） */
 

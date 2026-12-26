@@ -189,7 +189,15 @@ run_case test_rfid_report \
     "${ROOT}/firmware/src/app/rfid_report.c" \
     "${ROOT}/firmware/test/host/test_rfid_report.c"
 
+# 05 离线事件窗口 C 单测与 C fixture（供 C→Node→TCP 联调复用）
+echo "[native] running lock_event_window C unit tests ..."
+bash "${ROOT}/tools/run-lock_event_window_c.sh"
+
+# 四模块真实实现联合冒烟（02/03/04/05，不依赖相邻工作树）
+echo "[native] running 4-module joint smoke ..."
+bash "${ROOT}/tools/run-lock-joint.sh"
+
 echo "[native] all host tests passed"
-# P0 固件命令行模拟器 SIM-1：真实 lock_integ 编排 + BSP 替身，跑 S1~S5 回归。
-echo "[native] running SIM-1 lock simulator (S1~S5) ..."
+# P0 固件命令行模拟器 SIM-1：真实 lock_integ 编排 + BSP 替身，跑 S1~S9 回归。
+echo "[native] running SIM-1 lock simulator (S1~S10) ..."
 bash "${ROOT}/tools/run-lock-sim.sh" --test

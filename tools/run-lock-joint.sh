@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
 # 四模块真实实现联合编译/冒烟（非内存替身）。
-# 链接 02 lock_access.c、03 lock_pin_policy.c、04 lock_alert.c、05 lock_event_window.c + 依赖
-# lock_deadline.c；头取自各组工作树(../a..d)，公共聚合头用本工作树 lock_iface.h。
-# 验证接口统一后四组真实实现可一起编译、链接、运行（docs/27 §8）。
+# 直接链接当前仓库的 02 lock_access.c、03 lock_pin_policy.c、04 lock_alert.c、
+# 05 lock_event_window.c 与依赖 lock_deadline.c（不再依赖相邻 ../a..d 工作树）。
+# 验证四组真实实现可一起编译、链接、运行（docs/27 §8）。
 #
-# 前提：a/b/c/d 工作树存在对应暂存实现（02/03/04/05 第一轮验收产物）。
-# 用法（在 sim 工作树根）：bash tools/run-lock-joint.sh
-# Windows 用 WSL：wsl -d Ubuntu-24.04 -- bash tools/run-lock-joint.sh
+# 用法（在仓库根目录或任意目录）：
+#   bash tools/run-lock-joint.sh
+#   CC=clang bash tools/run-lock-joint.sh
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # sim 工作树根
-WT="$(cd "$ROOT/.." && pwd)"               # _scratch/wt
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # 本仓库根
 
 CC="${CC:-gcc}"
 CFLAGS=(
     -std=c11 -Wall -Wextra -Werror
-    -DLOCK_ACCESS_HOST_TEST -DLOCK_PIN_POLICY_HOST_TEST -DLOCK_ALERT_HOST_TEST
+    -DLOCK_ACCESS_HOST_TEST -DLOCK_PIN_POLICY_HOST_TEST -DLOCK_ALERT_HOST_TEST -DLOCK_EVENT_WINDOW_HOST_TEST
     -I"$ROOT/firmware/include"
-    -I"$WT/a/firmware/include"
-    -I"$WT/b/firmware/include"
-    -I"$WT/c/firmware/include"
-    -I"$WT/d/firmware/include"
 )
 
 BUILD="$ROOT/firmware/build/joint"
 mkdir -p "$BUILD"
-BIN="$BUILD/lock_joint"
+
+EXE_SUFFIX=""
+case "${OSTYPE:-}" in
+    msys*|cygwin*|win32*) EXE_SUFFIX=".exe" ;;
+esac
+BIN="$BUILD/lock_joint${EXE_SUFFIX}"
 
 SRC=(
-    "$WT/a/firmware/src/app/lock_access.c"
-    "$WT/b/firmware/src/app/lock_pin_policy.c"
-    "$WT/c/firmware/src/app/lock_alert.c"
-    "$WT/d/firmware/src/app/lock_event_window.c"
+    "$ROOT/firmware/src/app/lock_access.c"
+    "$ROOT/firmware/src/app/lock_pin_policy.c"
+    "$ROOT/firmware/src/app/lock_alert.c"
+    "$ROOT/firmware/src/app/lock_event_window.c"
     "$ROOT/firmware/src/app/lock_deadline.c"
     "$ROOT/firmware/test/host/test_lock_joint.c"
 )

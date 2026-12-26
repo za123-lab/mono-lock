@@ -262,6 +262,7 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
                           uint32_t cred_ref)
 {
     int fired;
+    int notified = 0;
 
     g_integ_attempts++;
     fired = lock_auth_attempt(&s_auth, m, credential_ok, now);
@@ -269,14 +270,14 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
     if (fired != 0)
     {
         /* 触发一次开锁：通知 Lock 任务点亮模拟输出（其内部 5 s 自动回锁、期内重复不续期）。 */
-        (void)rtos_app_notify_unlock((uint32_t)m);
+        notified = (rtos_app_notify_unlock((uint32_t)m) != 0) ? 1 : 0;
         g_integ_ok++;
         integ_queue_beep(200u);
         integ_queue_tts((uint8_t)TTS_ID_UNLOCKED);
     }
     else if (credential_ok != 0)
     {
-        /* 解锁窗口内重复正确凭据：不续期、不重复反馈。 */
+        /* 解锁窗口内重复正确凭据（或锁定期正确凭据静默分支）：不续期、不重复反馈。 */
     }
     else if (lock_auth_is_locked_out(&s_auth) != 0)
     {
@@ -290,9 +291,20 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
         integ_queue_beep(400u);
         integ_queue_tts((uint8_t)TTS_ID_DENIED);
     }
-    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
-        (credential_ok != 0) ? (uint8_t)LOCK_EVENT_RESULT_OK : (uint8_t)LOCK_EVENT_RESULT_DENY,
-        0u); /* SIM/板端无 RTC：time_trusted=0，occurred 用单调毫秒 */
+
+    /* 05 事件：仅真实触发开锁裁决且通知 Lock 任务成功入队才记一次 UNLOCK（OK）；
+     * 窗口内重复正确凭据按不续期忽略（不写事件）；锁定期正确凭据、凭据错误、
+     * 以及触发但通知入队失败均未成功开锁，按 docs/04 记 DENY，不再用 credential_ok 充当成功。 */
+    if (fired != 0 && notified != 0)
+    {
+        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
+            (uint8_t)LOCK_EVENT_RESULT_OK, 0u); /* SIM/板端无 RTC：time_trusted=0，occurred 用单调毫秒 */
+    }
+    else if ((fired != 0) || (lock_auth_is_locked_out(&s_auth) != 0) || (credential_ok == 0))
+    {
+        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
+            (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+    }
     integ_report_attempt(mch, credential_ok);
 }
 
@@ -314,7 +326,8 @@ static void integ_reject_noauth(char mch, uint8_t ev_method, uint32_t now, uint3
     integ_report_attempt(mch, 0);
 }
 
-/* 03 返回 IGNORED_*（锁定中/开锁窗口内）：不匹配、不续期、不调用 lock_auth_attempt、不计失败。 */
+/* 03 返回 IGNORED_*（锁定中/开锁窗口内）：不匹配、不续期、不调用 lock_auth_attempt、不计失败。
+ * 事件区分：锁定拒绝记 DENY；解锁窗口内忽略不写事件（避免把忽略当拒绝或成功）。 */
 static void integ_ignored(char mch, uint8_t ev_method, uint32_t now, int locked)
 {
     g_integ_attempts++;
@@ -322,9 +335,9 @@ static void integ_ignored(char mch, uint8_t ev_method, uint32_t now, int locked)
     {
         g_integ_deny++;
         integ_queue_tts((uint8_t)TTS_ID_LOCKED);
+        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, 0u, 0u,
+            (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
     }
-    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, 0u, 0u,
-        (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
     integ_report_attempt(mch, 0);
 }
 
@@ -783,6 +796,29 @@ uint32_t lock_integ_event_count(void)
     return (uint32_t)lock_event_window_count(&s_evwin);
 }
 
+/* 只读统计窗口中指定结果（LOCK_EVENT_RESULT_OK/DENY）的条数；供测试与 05 对账。 */
+uint32_t lock_integ_event_result_count(uint8_t result)
+{
+    lock_event_t e;
+    uint32_t i;
+    uint32_t n = (uint32_t)lock_event_window_count(&s_evwin);
+    uint32_t cnt = 0u;
+
+    for (i = 0u; i < n; i++)
+    {
+        if (lock_event_window_peek_at(&s_evwin, i, &e) == 0 && e.result == result)
+        {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+/* 只读按索引读取窗口事件（转发 lock_event_window_peek_at），供 05 回放对账。 */
+int lock_integ_event_peek_at(uint32_t index, lock_event_t *out)
+{
+    return lock_event_window_peek_at(&s_evwin, index, out);
+}
 void lock_integ_set_access_store(const lock_access_store_t *store)
 {
     /* 仅用于 SIM/未来板端在初始化前注入；初始化后替换不热重载。 */

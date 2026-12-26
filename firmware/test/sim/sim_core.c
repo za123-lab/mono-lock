@@ -44,6 +44,7 @@ static uint8_t  g_rgb_bits = 0u;   /* 当前 RGB 逻辑位 */
 static uint8_t  g_rgb_last_color = 0u; /* 最近一次非零颜色（用于去抖事件） */
 static int      g_last_voice = -1; /* 最近 TTS 提示号 */
 static uint32_t g_unlock_notify = 0u; /* rtos_app_notify_unlock 次数 */
+static int g_notify_fail = 0;         /* 1=模拟通知入队失败（返回 0，不增加 g_unlock_notify） */
 static int      g_fp_pending = 0;  /* 指纹替身一次性结论 */
 static uint16_t g_fp_page = FP_AUTH_PAGE_NONE; /* 指纹替身一次性命中页号 */
 
@@ -92,6 +93,11 @@ static const lock_access_store_t g_sim_store = { sim_store_read, sim_store_write
 void sim_store_set_enabled(int enabled)
 {
     g_store_enabled = (enabled != 0) ? 1u : 0u;
+}
+
+void sim_fail_unlock_notify(int fail)
+{
+    g_notify_fail = (fail != 0) ? 1 : 0;
 }
 
 void sim_store_fail_writes(int fail)
@@ -425,6 +431,7 @@ void bsp_beep_set(int on)
 int rtos_app_notify_unlock(uint32_t src)
 {
     (void)src;
+    if (g_notify_fail != 0) { return 0; }
     g_unlock_notify++;
     sim_enqueue("unlock", "notify");
     return 1;
@@ -570,6 +577,7 @@ static void sim_reset_internal(int keep_store)
     g_rgb_last_color = 0u;
     g_last_voice = -1;
     g_unlock_notify = 0u;
+    g_notify_fail = 0;
     g_fp_pending = FP_AUTH_NONE;
     g_fp_page = FP_AUTH_PAGE_NONE;
     g_card_present = 0u;

@@ -30,3 +30,22 @@ jobs:
       - name: Run server tests
         working-directory: server
         run: npm test
+
+  host-c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run host C unit tests, joint smoke and SIM
+        run: |
+          bash tools/run-native-tests.sh
+          bash tools/run-lock_access.sh
+          bash tools/run-lock_access_fault.sh
+          bash tools/run-lock_pin_policy.sh
+          bash tools/run-lock-pin-bridge.sh
+          bash tools/run-lock_alert_port.sh
+          bash tools/run-lock_alert.sh
+      - name: Run event window C to Node bridge tests (C-B1~B3 no skips)
+        run: bash tools/run-lock_event_window_node.sh

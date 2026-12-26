@@ -2,8 +2,9 @@
  * test_lock_joint.c — 四模块「真实实现」联合编译/冒烟测试（非内存替身）。
  *
  * 链接真实源：02 lock_access.c、03 lock_pin_policy.c、04 lock_alert.c、05 lock_event_window.c
- * （+ 依赖 lock_deadline.c），头取自各组工作树。验证 lock_iface.h 聚合后四组真实实现可一起
- * 编译、链接、运行，并做基本数据交接与适配函数检查。见 tools/run-lock-joint.sh。
+ * （+ 依赖 lock_deadline.c），头均取当前仓库 firmware/include（不依赖相邻工作树）。
+ * 验证 lock_iface.h 聚合后四组真实实现可一起编译、链接、运行，并做基本数据交接与适配函数检查。
+ * 见 tools/run-lock-joint.sh。
  *
  * 说明：四组仍在整改，本冒烟不覆盖完整业务闭环（临时码整份快照跨 02/03 落盘、05 跨语言回放等），
  * 那属整改完成后的最终联合验收（docs/27 §8）。

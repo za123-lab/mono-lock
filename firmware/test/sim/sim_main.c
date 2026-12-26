@@ -85,6 +85,7 @@ static void scenario_s2(void)
     sim_flush_events();
     sim_snapshot(&s);
     chk("S2 4990ms 再认证不重复开锁", s.unlock_notify == 1u);
+    chk("S2 窗口内重复指纹 UNLOCK 事件总数为 1", lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u);
     chk("S2 4990ms 截止时刻不续期", s.deadline_ms == d);
     chk("S2 4990ms 仍在已开锁窗口", s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED);
 
@@ -93,6 +94,7 @@ static void scenario_s2(void)
     sim_snapshot(&s);
     chk("S2 5000ms 到期回待机", s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE);
     chk("S2 全程只一次开锁", s.unlock_notify == 1u);
+    chk("S2 回锁后 UNLOCK 事件仍仅一次", lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u);
 
     /* 单元测试：直接传毫秒，另查 4999 ms。 */
     lock_auth_init(&a, 1000u);
@@ -261,6 +263,7 @@ static void scenario_s5(void)
     chk("S5 进入锁定发出 04 告警事件脱敏行", sim_uart_log_contains("AL ev=LOCKOUT_ALARM") != 0);
     before = s.unlock_notify;
     d = s.deadline_ms;
+    chk("S5 混合五错刚锁定 UNLOCK 事件为 0", lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u);
 
     /* 锁定期输入正确码：仍拒绝 */
     sim_type_digits("123456");
@@ -268,6 +271,23 @@ static void scenario_s5(void)
     sim_flush_events();
     sim_snapshot(&s);
     chk("S5 锁定期正确码仍拒绝", (s.unlock_notify == before) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_LOCKOUT));
+
+    /* 锁定期追加正确指纹与已登记卡：均不得产生 UNLOCK 事件、不额外扣 fail_count */
+    sim_finger(FP_AUTH_OK);
+    sim_advance_ms(20u);
+    sim_flush_events();
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(180u);
+    sim_flush_events();
+    sim_card_remove();
+    sim_advance_ms(80u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S5 锁定期正确指纹/卡/PIN 后开锁通知不变",
+        (s.unlock_notify == before) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_LOCKOUT));
+    chk("S5 锁定期间正确指纹/卡/PIN 的 UNLOCK 事件为 0",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u);
+    chk("S5 锁定期间失败计数仍为 5（不重复扣失败）", s.fail_count == 5u);
 
     /* 推进到到期前 10 ms，仍锁定；再 +10 ms 到期恢复 */
     now = sim_now_ms();
@@ -279,14 +299,17 @@ static void scenario_s5(void)
     sim_flush_events();
     sim_snapshot(&s);
     chk("S5 到期回待机并清空失败", (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) && (s.fail_count == 0u));
+    chk("S5 到期未操作前仍无 UNLOCK 事件", lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u);
 
-    /* 到期后正确码恢复开锁 */
+    /* 到期后首次合法操作新增且只新增一次 UNLOCK */
     sim_type_digits("123456");
     sim_press_hash();
     sim_flush_events();
     sim_snapshot(&s);
     chk("S5 到期后正确码恢复开锁", (s.unlock_notify == before + 1u) &&
         (s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED));
+    chk("S5 到期后首次合法操作新增一次 UNLOCK 事件",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u);
     sim_print_status();
 }
 
@@ -615,6 +638,80 @@ static void scenario_s9_alert_dnd(void)
         (int)lock_integ_event_count() == ev_before);
 }
 
+/* S10：05 事件与开锁裁决对账（通知入队失败、03 桥窗口忽略、只读 peek 对账）。 */
+static void scenario_s10_event_reconcile(void)
+{
+    lock_event_t e;
+    uint32_t i;
+    uint32_t ok_seen = 0u;
+    uint32_t n_before;
+    uint32_t d_before;
+
+    fprintf(stderr, "== S10 事件与开锁裁决对账（通知失败 / 03 窗口忽略 / peek 只读） ==\n");
+
+    /* A. 演示路径：notify 入队失败 → 不记 UNLOCK 成功事件 */
+    sim_store_set_enabled(0);
+    sim_reset();
+    sim_fail_unlock_notify(1);
+    type_pin_hash("123456");
+    sim_advance_ms(300u);
+    sim_flush_events();
+    chk("S10 notify 返回 0 时不记 UNLOCK 事件",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u);
+    sim_fail_unlock_notify(0);
+
+    /* B. 演示路径：解锁窗口内重复提交 PIN 被忽略 → 不写 OK 也不写 DENY */
+    sim_reset();
+    type_pin_hash("123456");
+    sim_flush_events();
+    chk("S10 首次 PIN 产生 1 次 UNLOCK 事件",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u);
+    sim_advance_ms(100u);
+    sim_flush_events();
+    n_before = lock_integ_event_count();
+    d_before = lock_integ_event_result_count(LOCK_EVENT_RESULT_DENY);
+    type_pin_hash("123456");
+    sim_advance_ms(50u);
+    sim_flush_events();
+    chk("S10 演示路径窗口内重复 PIN 忽略且不写新事件",
+        (lock_integ_event_count() == n_before) &&
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_DENY) == d_before) &&
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u));
+
+    /* C. 持久路径（03 桥）：窗口内重复 PIN 返回 IGNORED_UNLOCKED → 不写事件；并用 peek 核对 OK 方法 */
+    sim_store_set_enabled(1);
+    sim_reset();
+    type_pin_hash("123456");
+    sim_flush_events();
+    chk("S10 桥接路径首次 PIN 产生 1 次 UNLOCK 事件",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u);
+    sim_advance_ms(100u);
+    sim_flush_events();
+    n_before = lock_integ_event_count();
+    d_before = lock_integ_event_result_count(LOCK_EVENT_RESULT_DENY);
+    type_pin_hash("123456");
+    sim_advance_ms(50u);
+    sim_flush_events();
+    chk("S10 03 桥 IGNORED_UNLOCKED 不新增 DENY/OK 事件",
+        (lock_integ_event_count() == n_before) &&
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_DENY) == d_before) &&
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u));
+
+    for (i = 0u; i < lock_integ_event_count(); i++)
+    {
+        if (lock_integ_event_peek_at(i, &e) == 0 && e.result == LOCK_EVENT_RESULT_OK)
+        {
+            ok_seen++;
+            chk("S10 peek 出的 UNLOCK 事件方法为 PIN",
+                (e.method == LOCK_EVENT_METHOD_PIN));
+        }
+    }
+    chk("S10 peek 对账的 UNLOCK 总数与 result_count 一致",
+        ok_seen == lock_integ_event_result_count(LOCK_EVENT_RESULT_OK));
+
+    sim_store_set_enabled(1);
+}
+
 static int run_tests(void)
 {
     fprintf(stderr, "[sim] 链接真实固件：lock_integ.c / lock_auth.c / lock_access.c / lock_pin_policy.c /\n");
@@ -631,8 +728,9 @@ static int run_tests(void)
     scenario_s7_temp_policy();
     scenario_s8_demo_null_store();
     scenario_s9_alert_dnd();
+    scenario_s10_event_reconcile();
 
-    fprintf(stderr, "\n[sim] S1~S9 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
+    fprintf(stderr, "\n[sim] S1~S10 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
 
