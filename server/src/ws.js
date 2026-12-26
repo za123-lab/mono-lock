@@ -38,6 +38,10 @@ export class BrowserHub {
     this.protocol = deps.protocol;
     this.store = deps.store;
     this.sessionMs = cfg.sessionMs;
+    /** 本地维护恢复口令（仅回环）；未配置则维护恢复入口禁用。 */
+    this.maintPassword = typeof cfg.maintPassword === "string" && cfg.maintPassword.length ? cfg.maintPassword : null;
+    /** 每连接维护口令失败计数（防暴力）。 */
+    this._maintFails = new WeakMap();
 
     /** @type {WebSocketServer|null} */
     this.wss = null;
@@ -220,14 +224,16 @@ export class BrowserHub {
     // 4. 会话有效性：过期或设备断开后立即失效；未登录只放行白名单类型
     const openTypes = new Set(["login", "resume", "logout", "ping"]);
     const isPreloginCmd = msg.type === "cmd" && PRELOGIN_CMDS.has(String(msg.cmd ?? "").toUpperCase());
+    // CONFLICT 维护恢复入口：允许在本机携带维护口令发起，授权校验在处理器内完成（非匿名）。
+    const isRecovery = msg.type === "resolveConflict";
     if (ws.authed && !this._isSessionValid(ws)) {
       this._clearWsSession(ws);
-      if (!openTypes.has(msg.type) && !isPreloginCmd) {
+      if (!openTypes.has(msg.type) && !isPreloginCmd && !isRecovery) {
         this._send(ws, { type: "error", code: 8, msg: "会话已失效，请重新登录" });
         return;
       }
     }
-    if (!ws.authed && !openTypes.has(msg.type) && !isPreloginCmd) {
+    if (!ws.authed && !openTypes.has(msg.type) && !isPreloginCmd && !isRecovery) {
       this._send(ws, { type: "error", code: 8, msg: "未登录" });
       return;
     }
@@ -525,21 +531,64 @@ export class BrowserHub {
   }
 
   /**
-   * CONFLICT 恢复受控入口：仅当设备当前确处于 SYNC 记录缺口（syncError==="CONFLICT"）且请求
-   * 显式 confirm=true 时，才由网关内部从 0 重新 SYNC；浏览器始终不能直接发 SYNC（FORBIDDEN_VIA_CMD）。
+   * CONFLICT 人工恢复受控入口（P0-1 整改）。
+   * 授权（两者其一，绝不匿名）：
+   *   a) 已登录且会话有效的管理员；
+   *   b) 本地维护口令（仅回环、独立于设备 AUTH）——用于设备未就绪、无法走常规登录的缺口场景。
+   * 仍必须：显式 confirm=true、设备当前确为 CONFLICT 缺口；否则拒绝。浏览器始终不能经 cmd 直接发 SYNC。
+   * 仅“发起”从 0 重拉；是否就绪由回放完成 + STAT 校准决定（失败/超时/断线不置 ready）。
    */
   _onResolveConflict(ws, msg) {
     if (msg.confirm !== true) {
       this._send(ws, { type: "conflictResult", ok: false, code: 7, msg: "缺少 confirm" });
       return;
     }
+    const sessionOk = Boolean(ws.authed) && this._isSessionValid(ws);
+    const maintOk = !sessionOk && this._checkMaintAuth(ws, msg.password);
+    if (!sessionOk && !maintOk) {
+      if (typeof msg.password === "string") this._noteMaintFail(ws);
+      log.warn("WS", "CONFLICT 恢复被拒绝：未授权");
+      this._send(ws, { type: "conflictResult", ok: false, code: 8, msg: "未授权（需管理员会话或本地维护口令）" });
+      return;
+    }
     if (this.device.syncError !== "CONFLICT") {
       this._send(ws, { type: "conflictResult", ok: false, code: 1, msg: "当前无记录缺口" });
       return;
     }
+    const gap = { afterId: this.device.lastConflictAfter ?? null, at: this.device.lastConflictAt ?? null };
+    const mode = sessionOk ? "admin" : "maintenance";
     const started = this.device.resyncFromZero();
-    log.warn("WS", `CONFLICT 恢复：${started ? "已发起从 0 重拉" : "设备未就绪"}`);
-    this._send(ws, { type: "conflictResult", ok: started, ...(started ? {} : { code: 6, msg: "设备未就绪" }) });
+    log.warn("WS", `CONFLICT 恢复（${mode}）：${started ? "已发起从 0 重拉" : "设备未就绪"} 缺口=${JSON.stringify(gap)}`);
+    this._send(ws, {
+      type: "conflictResult", ok: started, mode, gap,
+      ...(started ? { msg: "已发起从 0 重拉，等待回放与 STAT 校准" } : { code: 6, msg: "设备未就绪" }),
+    });
+  }
+
+  /** 维护口令校验：仅回环 + 常量时间比较；未配置维护口令时恒 false。 */
+  _checkMaintAuth(ws, password) {
+    if (!this.maintPassword) return false;
+    if (!this._isLoopback(ws?.remote)) return false;
+    if (typeof password !== "string" || password.length === 0) return false;
+    const a = Buffer.from(password, "utf8");
+    const b = Buffer.from(this.maintPassword, "utf8");
+    if (a.length !== b.length) return false;
+    try { return crypto.timingSafeEqual(a, b); } catch { return false; }
+  }
+
+  _isLoopback(remote) {
+    const r = String(remote ?? "");
+    return r === "127.0.0.1" || r === "::1" || r === "::ffff:127.0.0.1" || r === "localhost" || r.startsWith("127.");
+  }
+
+  /** 维护口令失败计数：达阈值断开连接，防暴力猜测。 */
+  _noteMaintFail(ws) {
+    const n = (this._maintFails.get(ws) ?? 0) + 1;
+    this._maintFails.set(ws, n);
+    if (n >= 5) {
+      log.warn("WS", "维护口令失败次数过多，断开连接");
+      try { ws.close(1008, "maint auth failed"); } catch { /* 已断开 */ }
+    }
   }
 
   _onAttendance(ws, msg) {

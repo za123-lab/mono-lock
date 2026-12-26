@@ -203,6 +203,10 @@ run_case test_rfid_report \
 echo "[native] running lock_event_window C unit tests ..."
 bash "${ROOT}/tools/run-lock_event_window_c.sh"
 
+# 05 事件编号高水位持久化 + 缺口检测（P0-2/P1-3）
+echo "[native] running lock_event_persist C unit tests ..."
+bash "${ROOT}/tools/run-lock_event_persist.sh"
+
 # 四模块真实实现联合冒烟（02/03/04/05，不依赖相邻工作树）
 echo "[native] running 4-module joint smoke ..."
 bash "${ROOT}/tools/run-lock-joint.sh"

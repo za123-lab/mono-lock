@@ -20,6 +20,9 @@ export class DeviceLink extends EventEmitter {
     this.syncDone = false;
     this.syncTimer = null;
     this.syncError = null;
+    // CONFLICT 缺口审计信息（供维护恢复入口记录；不参与鉴权）。
+    this.lastConflictAfter = null;
+    this.lastConflictAt = null;
   }
 
   async start() {
@@ -220,6 +223,8 @@ export class DeviceLink extends EventEmitter {
       if (!res.ok) {
         if (res.code === 10) {
           this.syncError = "CONFLICT";
+          this.lastConflictAfter = Number(after);
+          this.lastConflictAt = Date.now();
           log.error("NET", `SYNC 游标缺口（afterId=${after}），需人工核对后从 0 重新拉取`);
         } else {
           this.socket?.destroy();

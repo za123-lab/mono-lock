@@ -446,11 +446,15 @@ static void test_cursor_64bit_and_reboot_restore(void)
     CHECK(lock_event_window_record(&rebooted, 20u, LOCK_EVENT_METHOD_PIN, 7u, 0u,
                                    LOCK_EVENT_RESULT_OK, 1u) == 0x100000006ULL);
     CHECK(lock_event_window_find(&rebooted, 0x100000006ULL, &ev) == 1);
-    /* 重启前已淘汰区间之后仍报缺口，不因进程重启丢失缺口识别。 */
+    /* P1-3：重启前已分配但正文丢失的 0x100000000..0x100000005 亦须报缺口，不能静默成功。 */
     CHECK(lock_event_window_sync_plan(&rebooted, 0xFFFFFFFEULL - 1u, &plan) == LOCK_EVENT_CONFLICT);
-    CHECK(plan.gap_from == 0xFFFFFFFEULL && plan.gap_to == 0xFFFFFFFFULL);
-    CHECK(lock_event_window_sync_plan(&rebooted, 0xFFFFFFFFULL, &plan) == LOCK_EVENT_OK);
-    CHECK(plan.count == 1u && plan.first_pending_id == 0x100000006ULL);
+    CHECK(plan.gap_from == 0xFFFFFFFEULL && plan.gap_to == 0x100000005ULL);
+    /* 游标 0xFFFFFFFF 之后仍有已分配但正文丢失的事件（0x100000000..5）-> 仍 CONFLICT。 */
+    CHECK(lock_event_window_sync_plan(&rebooted, 0xFFFFFFFFULL, &plan) == LOCK_EVENT_CONFLICT);
+    CHECK(plan.gap_from == 0x100000000ULL && plan.gap_to == 0x100000005ULL);
+    /* 已到最新 0x100000006（本窗口唯一保留事件）：无缺口、无待发。 */
+    CHECK(lock_event_window_sync_plan(&rebooted, 0x100000006ULL, &plan) == LOCK_EVENT_OK);
+    CHECK(plan.count == 0u);
 
     /* 非法恢复状态拒绝且不修改窗口。 */
     st.evicted_through = st.last_id + 1u;

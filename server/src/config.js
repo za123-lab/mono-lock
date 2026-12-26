@@ -88,6 +88,8 @@ export function loadConfig(argv = process.argv.slice(2)) {
     ca: process.env.LOCK_CA,
     cert: process.env.LOCK_CERT,
     key: process.env.LOCK_KEY,
+    /** 本地维护恢复口令（仅回环、独立于管理口令）：CONFLICT 人工确认后从 0 重拉用；未配置则禁用维护入口。 */
+    maintPassword: process.env.LOCK_MAINT_PASSWORD || undefined,
     /**
      * 允许跨源访问管理页面的 Origin 白名单（04 §7、07 §2）。
      * 默认空 = 只允许同源；扩展来源逐个显式填写，不接受通配符。

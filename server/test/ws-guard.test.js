@@ -95,9 +95,9 @@ test("未授权网页不能直接触发设备 SYNC / CONFLICT 恢复；SYNC 经 
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
 
-    // 未登录：resolveConflict / alerts 均拒绝
+    // 未登录：resolveConflict 返回 conflictResult 未授权(code8)；alerts 返回 error(code8)
     c.send({ type: "resolveConflict", confirm: true });
-    assert.equal((await c.waitFor((m) => m.type === "error" && m.code === 8)).code, 8);
+    assert.equal((await c.waitFor((m) => m.type === "conflictResult" && m.code === 8)).code, 8);
     c.send({ type: "alerts" });
     assert.equal((await c.waitFor((m) => m.type === "error" && m.code === 8)).code, 8);
 
@@ -108,8 +108,9 @@ test("未授权网页不能直接触发设备 SYNC / CONFLICT 恢复；SYNC 经 
     assert.equal((await c.waitFor((m) => m.type === "reply" && m.id === 1)).code, 8);
 
     // 登录后 resolveConflict：当前无缺口 → 拒绝（code 1），不触发同步
+    const nBefore = c.msgs.length;
     c.send({ type: "resolveConflict", confirm: true });
-    const cr = await c.waitFor((m) => m.type === "conflictResult");
+    const cr = await c.waitFor((m) => m.type === "conflictResult", 4000, nBefore);
     assert.equal(cr.ok, false);
     assert.equal(cr.code, 1);
 
