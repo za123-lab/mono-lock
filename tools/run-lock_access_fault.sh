@@ -2,7 +2,7 @@
 # lock_access 存储帧完整性 + 故障注入 主机单元测试构建/运行器（主机侧，WSL Ubuntu gcc）。
 #
 # 编译真实模块 firmware/src/app/lock_access.c（-DLOCK_ACCESS_HOST_TEST）、
-# 介质无关存储帧层 firmware/src/app/lock_store_frame.c 与故障注入套件
+# 可上板存储帧层 firmware/src/app/lock_store_frame.c 与故障注入套件
 # firmware/test/host/test_lock_access_fault.c，验证创建/绑卡/绑指纹/撤销/防窥/
 # 临时码余量/重启/写失败/介质损坏下：正常恢复、写失败一致、损坏不静默装载默认权限、
 # 越界拒绝。真实 W25Q128 隔离区接入与断电实测由 01/H1 核实布局后完成（见 docs/32）。

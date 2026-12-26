@@ -1,15 +1,15 @@
 #if defined(LOCK_INTEG) || defined(LOCK_ACCESS_INTEG) || defined(LOCK_ACCESS_HOST_TEST)
 /*
  * lock_store_w25q.c — 人员凭据快照的 W25Q128 隔离区存储适配器实现。
+ * 默认构建不定义启用宏 → 空翻译单元，不改变默认镜像（01 Keil 集成隔离）。
  * 说明与边界见 lock_store_w25q.h。纯 C，无 HAL/RTOS/动态分配。
- * 默认构建不定义启用宏 → 空翻译单元，不改变默认镜像。
  *
  * 关键不变量：
  *   1) 未确认分区（partition_confirmed=0）或几何非法：init 失败，绝不访问 Flash。
- *   2) 所有 Flash 事务都在调用方注入的 bus_lock/bus_unlock 之间完成；锁失败即错误，
- *      不把读错误当成空白。
- *   3) 写入顺序：先置已写标记（仅首次）→ 擦数据扇区 → 按 256 B 页编程 → 读回校验。
- *      任一步失败返回错误（上层 lock_access_flush 返回 ERR_STORE，不报保存成功）。
+ *   2) 所有 Flash 事务经注入的 lock_store_w25q_io_t（已协调 SPI1 访问路径）完成；
+ *      适配器不跨回调持有总线，也不把读错误当成空白。
+ *   3) 写入顺序：先置已写标记（仅首次）→ 擦数据扇区 → 按 256 B 页编程帧头+载荷 →
+ *      读回校验。任一步失败返回错误（上层 lock_access_flush 返回 ERR_STORE，不报保存成功）。
  *   4) read 只有在「标记扇区与数据区都全 0xFF」时才返回 1（空白）；只要写标记存在，
  *      数据区即使全 FF 或半写也返回 0（内容），由 lock_store_frame 判损坏并 fail-closed。
  */
@@ -30,52 +30,28 @@ static int w25q_store_ok(const lock_store_w25q_t *w)
     return (w != NULL) && (w->ready != 0u);
 }
 
-static int w25q_lock(lock_store_w25q_t *w)
-{
-    if ((w == NULL) || (w->cfg.bus_lock == NULL) || (w->cfg.bus_unlock == NULL))
-    {
-        return LOCK_STORE_W25Q_ERR_ARG;
-    }
-    if (w->busy != 0u)
-    {
-        return LOCK_STORE_W25Q_ERR_BUSY;
-    }
-    if (w->cfg.bus_lock(w->cfg.lock_ctx) != 0)
-    {
-        return LOCK_STORE_W25Q_ERR_LOCK;
-    }
-    w->busy = 1u;
-    return LOCK_STORE_W25Q_OK;
-}
-
-static void w25q_unlock(lock_store_w25q_t *w)
-{
-    if ((w != NULL) && (w->busy != 0u))
-    {
-        if (w->cfg.bus_unlock != NULL)
-        {
-            w->cfg.bus_unlock(w->cfg.lock_ctx);
-        }
-        w->busy = 0u;
-    }
-}
-
-static int w25q_check_jedec(lock_store_w25q_t *w)
+static int w25q_check_jedec(const lock_store_w25q_t *w)
 {
     uint8_t id[3];
+    int rc;
 
     id[0] = 0u;
     id[1] = 0u;
     id[2] = 0u;
-    if (w25q128_read_jedec(w->cfg.bus, w->cfg.bus_ctx, id) != W25Q128_OK)
+    rc = w->cfg.io->jedec(w->cfg.io->ctx, id);
+    if (rc != 0)
     {
         return LOCK_STORE_W25Q_ERR_FLASH;
+    }
+    if ((id[0] != 0xEFu) || (id[1] != 0x40u) || (id[2] != 0x18u))
+    {
+        return LOCK_STORE_W25Q_ERR_FLASH; /* 不是 W25Q128JV：拒绝读写 */
     }
     return LOCK_STORE_W25Q_OK;
 }
 
 /* 扫描标记扇区：只要发现任一非 0xFF 字节即判定「曾写入」。 */
-static int w25q_marker_dirty(lock_store_w25q_t *w, int *out_dirty)
+static int w25q_marker_dirty(const lock_store_w25q_t *w, int *out_dirty)
 {
     uint8_t chunk[W25Q_SCAN_CHUNK];
     uint32_t off = 0u;
@@ -88,9 +64,8 @@ static int w25q_marker_dirty(lock_store_w25q_t *w, int *out_dirty)
         int rc;
 
         if (n > W25Q_SCAN_CHUNK) { n = W25Q_SCAN_CHUNK; }
-        rc = w25q128_read(w->cfg.bus, w->cfg.bus_ctx, w->mark_addr + off,
-                          chunk, (uint16_t)n);
-        if (rc != W25Q128_OK)
+        rc = w->cfg.io->read(w->cfg.io->ctx, w->mark_addr + off, chunk, (uint16_t)n);
+        if (rc != 0)
         {
             return LOCK_STORE_W25Q_ERR_FLASH;
         }
@@ -108,7 +83,7 @@ static int w25q_marker_dirty(lock_store_w25q_t *w, int *out_dirty)
 }
 
 /* 扫描数据区：复制到 buf（至多 cap），记录最后一个非 0xFF 字节后的长度。 */
-static int w25q_data_scan(lock_store_w25q_t *w, uint8_t *buf, uint32_t cap,
+static int w25q_data_scan(const lock_store_w25q_t *w, uint8_t *buf, uint32_t cap,
                           uint32_t *out_len, int *out_dirty)
 {
     uint8_t chunk[W25Q_SCAN_CHUNK];
@@ -123,9 +98,8 @@ static int w25q_data_scan(lock_store_w25q_t *w, uint8_t *buf, uint32_t cap,
         int rc;
 
         if (n > W25Q_SCAN_CHUNK) { n = W25Q_SCAN_CHUNK; }
-        rc = w25q128_read(w->cfg.bus, w->cfg.bus_ctx, w->data_addr + off,
-                          chunk, (uint16_t)n);
-        if (rc != W25Q128_OK)
+        rc = w->cfg.io->read(w->cfg.io->ctx, w->data_addr + off, chunk, (uint16_t)n);
+        if (rc != 0)
         {
             return LOCK_STORE_W25Q_ERR_FLASH;
         }
@@ -155,12 +129,62 @@ static int w25q_data_scan(lock_store_w25q_t *w, uint8_t *buf, uint32_t cap,
     return LOCK_STORE_W25Q_OK;
 }
 
-/* 写入（调用方已持总线锁）。 */
-static int w25q_write_locked(lock_store_w25q_t *w, const uint8_t *buf, uint32_t len)
+/* 按 256 B 页边界拆分编程一段数据；驱动拒绝跨页，适配器不依赖隐式回绕。 */
+static int w25q_program_seg(const lock_store_w25q_t *w, uint32_t addr,
+                            const uint8_t *data, uint32_t len)
+{
+    uint32_t off = 0u;
+
+    while (off < len)
+    {
+        uint32_t page_off = (addr + off) % W25Q128_PAGE_SIZE;
+        uint32_t chunk = W25Q128_PAGE_SIZE - page_off;
+        int rc;
+
+        if (chunk > (len - off)) { chunk = len - off; }
+        rc = w->cfg.io->page_program(w->cfg.io->ctx, addr + off, &data[off], (uint16_t)chunk);
+        if (rc != 0)
+        {
+            return LOCK_STORE_W25Q_ERR_FLASH;
+        }
+        off += chunk;
+    }
+    return LOCK_STORE_W25Q_OK;
+}
+
+/* 写后读回校验一段数据（64 B 分块，常数级栈）。 */
+static int w25q_verify_seg(const lock_store_w25q_t *w, uint32_t addr,
+                           const uint8_t *data, uint32_t len)
+{
+    uint8_t chunk[W25Q_SCAN_CHUNK];
+    uint32_t off = 0u;
+
+    while (off < len)
+    {
+        uint32_t n = len - off;
+        int rc;
+
+        if (n > W25Q_SCAN_CHUNK) { n = W25Q_SCAN_CHUNK; }
+        rc = w->cfg.io->read(w->cfg.io->ctx, addr + off, chunk, (uint16_t)n);
+        if (rc != 0)
+        {
+            return LOCK_STORE_W25Q_ERR_FLASH;
+        }
+        if (memcmp(chunk, &data[off], n) != 0)
+        {
+            return LOCK_STORE_W25Q_ERR_VERIFY;
+        }
+        off += n;
+    }
+    return LOCK_STORE_W25Q_OK;
+}
+
+/* 写入（两段式：帧头 + 载荷；调用方已做容量/重入校验）。 */
+static int w25q_write_frame(lock_store_w25q_t *w, const uint8_t *head, uint32_t head_len,
+                            const uint8_t *body, uint32_t body_len)
 {
     uint32_t data_sectors;
     uint32_t i;
-    uint32_t off;
     int dirty = 0;
     int rc;
 
@@ -172,42 +196,32 @@ static int w25q_write_locked(lock_store_w25q_t *w, const uint8_t *buf, uint32_t 
     if (rc != LOCK_STORE_W25Q_OK) { return rc; }
     if (dirty == 0)
     {
-        rc = w25q128_page_program(w->cfg.bus, w->cfg.bus_ctx, w->mark_addr,
-                                  s_mark_magic, (uint16_t)sizeof(s_mark_magic));
-        if (rc != W25Q128_OK) { return LOCK_STORE_W25Q_ERR_FLASH; }
-        rc = w25q128_verify(w->cfg.bus, w->cfg.bus_ctx, w->mark_addr,
-                            s_mark_magic, (uint16_t)sizeof(s_mark_magic));
-        if (rc == W25Q128_ERR_VERIFY) { return LOCK_STORE_W25Q_ERR_VERIFY; }
-        if (rc != W25Q128_OK) { return LOCK_STORE_W25Q_ERR_FLASH; }
+        rc = w->cfg.io->page_program(w->cfg.io->ctx, w->mark_addr,
+                                     s_mark_magic, (uint16_t)sizeof(s_mark_magic));
+        if (rc != 0) { return LOCK_STORE_W25Q_ERR_FLASH; }
+        rc = w25q_verify_seg(w, w->mark_addr, s_mark_magic, (uint32_t)sizeof(s_mark_magic));
+        if (rc != LOCK_STORE_W25Q_OK) { return rc; }
     }
 
-    /* 2) 擦除数据扇区（可能 1 或 2 个）。 */
+    /* 2) 擦除数据扇区。 */
     data_sectors = w->capacity / LOCK_STORE_W25Q_SECTOR_SIZE;
     for (i = 0u; i < data_sectors; i++)
     {
-        rc = w25q128_erase_sector(w->cfg.bus, w->cfg.bus_ctx,
-                                  w->data_addr + i * LOCK_STORE_W25Q_SECTOR_SIZE);
-        if (rc != W25Q128_OK) { return LOCK_STORE_W25Q_ERR_FLASH; }
+        rc = w->cfg.io->erase_sector(w->cfg.io->ctx,
+                                     w->data_addr + i * LOCK_STORE_W25Q_SECTOR_SIZE);
+        if (rc != 0) { return LOCK_STORE_W25Q_ERR_FLASH; }
     }
 
-    /* 3) 按 256 B 页边界拆分编程；驱动拒绝跨页，适配器不依赖隐式回绕。 */
-    off = 0u;
-    while (off < len)
-    {
-        uint32_t page_off = (w->data_addr + off) % W25Q128_PAGE_SIZE;
-        uint32_t chunk = W25Q128_PAGE_SIZE - page_off;
-        if (chunk > (len - off)) { chunk = len - off; }
-        rc = w25q128_page_program(w->cfg.bus, w->cfg.bus_ctx, w->data_addr + off,
-                                  &buf[off], (uint16_t)chunk);
-        if (rc != W25Q128_OK) { return LOCK_STORE_W25Q_ERR_FLASH; }
-        off += chunk;
-    }
+    /* 3) 按页边界编程帧头与载荷（两段紧邻，构成同一槽）。 */
+    rc = w25q_program_seg(w, w->data_addr, head, head_len);
+    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
+    rc = w25q_program_seg(w, w->data_addr + head_len, body, body_len);
+    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
 
-    /* 4) 写后读回校验：校验失败不得报告成功。len <= capacity <= 8192 < 65536。 */
-    rc = w25q128_verify(w->cfg.bus, w->cfg.bus_ctx, w->data_addr, buf, (uint16_t)len);
-    if (rc == W25Q128_ERR_VERIFY) { return LOCK_STORE_W25Q_ERR_VERIFY; }
-    if (rc != W25Q128_OK) { return LOCK_STORE_W25Q_ERR_FLASH; }
-    return LOCK_STORE_W25Q_OK;
+    /* 4) 写后读回校验：校验失败不得报告成功。 */
+    rc = w25q_verify_seg(w, w->data_addr, head, head_len);
+    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
+    return w25q_verify_seg(w, w->data_addr + head_len, body, body_len);
 }
 
 static int w25q_medium_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out_len)
@@ -222,8 +236,11 @@ static int w25q_medium_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out
     {
         return LOCK_STORE_W25Q_ERR_ARG;
     }
-    rc = w25q_lock(w);
-    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
+    if (w->busy != 0u)
+    {
+        return LOCK_STORE_W25Q_ERR_BUSY;
+    }
+    w->busy = 1u;
 
     rc = w25q_check_jedec(w);
     if (rc == LOCK_STORE_W25Q_OK)
@@ -234,7 +251,7 @@ static int w25q_medium_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out
     {
         rc = w25q_data_scan(w, buf, cap, &data_len, &data_dirty);
     }
-    w25q_unlock(w);
+    w->busy = 0u;
 
     if (rc != LOCK_STORE_W25Q_OK) { return rc; }
     if ((marker_dirty == 0) && (data_dirty == 0))
@@ -251,31 +268,41 @@ static int w25q_medium_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out
     return 0;
 }
 
-static int w25q_medium_write(void *ctx, const uint8_t *buf, uint32_t len)
+static int w25q_medium_write(void *ctx, const uint8_t *head, uint32_t head_len,
+                             const uint8_t *body, uint32_t body_len)
 {
     lock_store_w25q_t *w = (lock_store_w25q_t *)ctx;
+    uint32_t total;
     int rc;
 
-    if (!w25q_store_ok(w) || (buf == NULL) || (len == 0u))
+    if (!w25q_store_ok(w))
     {
         return LOCK_STORE_W25Q_ERR_ARG;
     }
-    if (len > w->capacity)
+    if (((head == NULL) && (head_len != 0u)) || ((body == NULL) && (body_len != 0u)))
+    {
+        return LOCK_STORE_W25Q_ERR_ARG;
+    }
+    total = head_len + body_len;
+    if ((total == 0u) || (total > w->capacity))
     {
         return LOCK_STORE_W25Q_ERR_CAP; /* 越界保护：不写隔离区之外 */
     }
-    rc = w25q_lock(w);
-    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
-    rc = w25q_write_locked(w, buf, len);
-    w25q_unlock(w);
+    if (w->busy != 0u)
+    {
+        return LOCK_STORE_W25Q_ERR_BUSY;
+    }
+    w->busy = 1u;
+    rc = w25q_write_frame(w, head, head_len, body, body_len);
+    w->busy = 0u;
     return (rc == LOCK_STORE_W25Q_OK) ? 0 : rc;
 }
 
 int lock_store_w25q_init(lock_store_w25q_t *w, const lock_store_w25q_cfg_t *cfg)
 {
     uint32_t span;
+    uint32_t allowed_start;
     uint32_t reserved_start;
-    uint32_t data_sectors;
 
     if ((w == NULL) || (cfg == NULL))
     {
@@ -283,12 +310,8 @@ int lock_store_w25q_init(lock_store_w25q_t *w, const lock_store_w25q_cfg_t *cfg)
     }
     memset(w, 0, sizeof(*w));
 
-    if ((cfg->bus == NULL) || (cfg->bus->cs == NULL) || (cfg->bus->transfer == NULL) ||
-        (cfg->bus_lock == NULL) || (cfg->bus_unlock == NULL))
-    {
-        return LOCK_STORE_W25Q_ERR_ARG;
-    }
-    if (w25q128_init(cfg->bus, cfg->bus_ctx) != W25Q128_OK)
+    if ((cfg->io == NULL) || (cfg->io->jedec == NULL) || (cfg->io->read == NULL) ||
+        (cfg->io->erase_sector == NULL) || (cfg->io->page_program == NULL))
     {
         return LOCK_STORE_W25Q_ERR_ARG;
     }
@@ -298,8 +321,7 @@ int lock_store_w25q_init(lock_store_w25q_t *w, const lock_store_w25q_cfg_t *cfg)
         return LOCK_STORE_W25Q_ERR_UNCONFIRMED;
     }
     if (((cfg->base_addr % LOCK_STORE_W25Q_SECTOR_SIZE) != 0u) ||
-        (cfg->sector_count < LOCK_STORE_W25Q_MIN_SECTORS) ||
-        (cfg->sector_count > LOCK_STORE_W25Q_MAX_SECTORS))
+        (cfg->sector_count != LOCK_STORE_W25Q_SECTOR_COUNT))
     {
         return LOCK_STORE_W25Q_ERR_GEOMETRY;
     }
@@ -309,21 +331,21 @@ int lock_store_w25q_init(lock_store_w25q_t *w, const lock_store_w25q_cfg_t *cfg)
     {
         return LOCK_STORE_W25Q_ERR_GEOMETRY;
     }
+    allowed_start = LOCK_STORE_W25Q_RESERVED_HEAD;
     reserved_start = W25Q128_CAPACITY_BYTES - LOCK_STORE_W25Q_RESERVED_TAIL;
-    if ((cfg->base_addr + span) > reserved_start)
+    if ((cfg->base_addr < allowed_start) || ((cfg->base_addr + span) > reserved_start))
     {
-        /* 覆盖末尾保留 2 MiB（含 M1 自检/只读复核的 0xFFF000 扇区）。 */
+        /* 覆盖前 1 MiB 事件环预算或末尾 2 MiB 保留区（含 M1 自检 0xFFF000 扇区）。 */
         return LOCK_STORE_W25Q_ERR_OVERLAP;
     }
-    data_sectors = (uint32_t)cfg->sector_count - 1u;
-    if ((data_sectors * LOCK_STORE_W25Q_SECTOR_SIZE) > (uint32_t)LOCK_STORE_MEDIUM_MAX)
+    if ((LOCK_STORE_W25Q_CAPACITY > (uint32_t)LOCK_STORE_MEDIUM_MAX))
     {
         return LOCK_STORE_W25Q_ERR_GEOMETRY;
     }
 
     w->cfg = *cfg;
     w->data_addr = cfg->base_addr;
-    w->capacity = data_sectors * LOCK_STORE_W25Q_SECTOR_SIZE;
+    w->capacity = LOCK_STORE_W25Q_CAPACITY;
     w->mark_addr = cfg->base_addr + w->capacity;
     w->ready = 1u;
     w->busy = 0u;

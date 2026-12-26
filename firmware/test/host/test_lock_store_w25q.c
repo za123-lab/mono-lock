@@ -1,13 +1,15 @@
 /*
  * test_lock_store_w25q.c — W25Q128 隔离区存储适配器主机测试（Agent 02 / L2）。
  *
- * 目的（docs/37 02 提示词、docs/32 §6/§8）：
+ * 目的（docs/17 §3 02 提示词、docs/32 §6/§8）：
  *   1) 用 WSL gcc 证明：保存后重新初始化能读回人员、密码、卡/指纹授权；
  *   2) 撤销后重载仍拒绝（已撤销凭据不复活，他人不受影响）；
- *   3) 写失败（总线锁失败/擦除失败/半写）不报保存成功，且重载 fail-closed；
+ *   3) 写失败（协调路径锁失败/擦除失败/半写）不报保存成功；写失败后重载不得回退成
+ *      演示默认权限（空白介质上写失败也必须 fail-closed）；
  *   4) 未确认分区不读不写、不把未知区域或 AT24C02 当空白；保留区重叠被拒绝；
- *   5) 复用 W25Q 驱动与 SPI1 协调钩子：每次 Flash 事务都在 bus_lock 内、RC522 片选已释放；
- *      首次写入先置标记，写后数据区被擦除也不被当成空白。
+ *   5) 所有 Flash 事务经注入的已协调 SPI1 访问路径（io 回调）完成，每次回调取/放协调权，
+ *      RC522 片选不选中；首次写入先置标记，写后数据区被擦除也不被当成空白；
+ *   6) 帧层位于 firmware/src/app + firmware/include，读写无 8 KiB 局部数组（常数级栈）。
  *
  * 仅主机假 Flash（16 MiB 静态数组）；真实板端写入待 H1/01 确认隔离区后由 01 接线。
  */
@@ -27,11 +29,11 @@ static int g_failures = 0;
     do { g_checks++; if (!(cond)) { g_failures++; \
         printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
-/* 测试隔离区：1 MiB 处，2 扇区（4 KiB 数据 + 4 KiB 标记）；避开末尾 2 MiB 保留区。 */
+/* 测试隔离区：1 MiB 处（允许区间下界），2 扇区（4 KiB 数据 + 4 KiB 标记）。 */
 #define TEST_BASE   0x00100000u
-#define TEST_SECTORS 2u
+#define TEST_SECTORS LOCK_STORE_W25Q_SECTOR_COUNT
 
-/* ---- 假 W25Q128 + SPI1 锁模型 ---- */
+/* ---- 假 W25Q128 + 已协调 SPI1 访问路径模型 ---- */
 typedef struct
 {
     uint8_t jedec[3];
@@ -49,7 +51,7 @@ typedef struct
     uint8_t write_enabled;
     int write_without_wren;
 
-    /* SPI1 协调钩子状态 */
+    /* 已协调 SPI1 路径状态（模拟 01 的 Bus 任务/共享仲裁） */
     int lock_held;
     int lock_count;
     int unlock_count;
@@ -90,7 +92,7 @@ static void fake_reset(void)
     g_fake.jedec[2] = 0x18u;
     g_fake.fail_program_after = -1;
     g_fake.write_min = 0xFFFFFFFFu;
-    g_fake.rfid_cs_active = 1; /* 初始模拟 RC522 片选未释放，锁钩子必须先释放 */
+    g_fake.rfid_cs_active = 1; /* 初始模拟 RC522 片选未释放，协调路径必须先释放 */
     memset(g_flash, 0xFF, sizeof(g_flash));
 }
 
@@ -228,29 +230,80 @@ static const w25q128_bus_t g_bus =
     fake_millis
 };
 
-static int fake_lock(void *ctx)
+/* ---- 已协调 SPI1 访问路径（01 在 Bus 任务/共享仲裁中实现；测试用假锁模拟） ---- */
+static int io_begin(void)
 {
-    fake_t *f = (fake_t *)ctx;
-
-    if (f->fail_lock != 0) { return -1; }
-    if (f->lock_held != 0)
+    if (g_fake.fail_lock != 0) { return -1; }
+    if (g_fake.lock_held != 0)
     {
-        f->double_lock++;
+        g_fake.double_lock++;
         return -1;
     }
-    f->lock_held = 1;
-    f->lock_count++;
-    f->rfid_cs_active = 0; /* 01 的锁钩子职责：Flash 事务前释放 RC522 片选 */
+    g_fake.lock_held = 1;
+    g_fake.lock_count++;
+    g_fake.rfid_cs_active = 0; /* 协调路径职责：Flash 事务前释放 RC522 片选 */
     return 0;
 }
 
-static void fake_unlock(void *ctx)
+static void io_end(void)
 {
-    fake_t *f = (fake_t *)ctx;
-
-    if (f->lock_held != 0) { f->lock_held = 0; }
-    f->unlock_count++;
+    if (g_fake.lock_held != 0) { g_fake.lock_held = 0; }
+    g_fake.unlock_count++;
 }
+
+static int io_jedec(void *ctx, uint8_t id[3])
+{
+    int rc;
+
+    (void)ctx;
+    if (io_begin() != 0) { return -1; }
+    rc = w25q128_read_jedec(&g_bus, &g_fake, id);
+    io_end();
+    if ((rc == W25Q128_OK) || (rc == W25Q128_ERR_JEDEC)) { return 0; } /* 适配器自行核对 ID */
+    return -1;
+}
+
+static int io_read(void *ctx, uint32_t addr, uint8_t *buf, uint16_t len)
+{
+    int rc;
+
+    (void)ctx;
+    if (io_begin() != 0) { return -1; }
+    rc = w25q128_read(&g_bus, &g_fake, addr, buf, len);
+    io_end();
+    return (rc == W25Q128_OK) ? 0 : -1;
+}
+
+static int io_erase(void *ctx, uint32_t addr)
+{
+    int rc;
+
+    (void)ctx;
+    if (io_begin() != 0) { return -1; }
+    rc = w25q128_erase_sector(&g_bus, &g_fake, addr);
+    io_end();
+    return (rc == W25Q128_OK) ? 0 : -1;
+}
+
+static int io_program(void *ctx, uint32_t addr, const uint8_t *data, uint16_t len)
+{
+    int rc;
+
+    (void)ctx;
+    if (io_begin() != 0) { return -1; }
+    rc = w25q128_page_program(&g_bus, &g_fake, addr, data, len);
+    io_end();
+    return (rc == W25Q128_OK) ? 0 : -1;
+}
+
+static const lock_store_w25q_io_t g_io =
+{
+    io_jedec,
+    io_read,
+    io_erase,
+    io_program,
+    NULL
+};
 
 static void fill_cfg(lock_store_w25q_cfg_t *cfg, uint32_t base, uint16_t sectors,
                      uint8_t confirmed)
@@ -259,11 +312,7 @@ static void fill_cfg(lock_store_w25q_cfg_t *cfg, uint32_t base, uint16_t sectors
     cfg->base_addr = base;
     cfg->sector_count = sectors;
     cfg->partition_confirmed = confirmed;
-    cfg->bus = &g_bus;
-    cfg->bus_ctx = &g_fake;
-    cfg->bus_lock = fake_lock;
-    cfg->bus_unlock = fake_unlock;
-    cfg->lock_ctx = &g_fake;
+    cfg->io = &g_io;
 }
 
 static int env_init(uint32_t base, uint16_t sectors, uint8_t confirmed)
@@ -304,12 +353,13 @@ static int pin_eq(const uint8_t *digits, uint8_t n, const char *s)
 }
 
 /* ================================================================== */
-/* T1 未确认分区/非法几何：不访问 Flash，不把未知区域当空白            */
+/* T1 未确认分区/非法几何/保留区：不访问 Flash，不把未知区域当空白     */
 /* ================================================================== */
 static void test_unconfirmed_and_geometry(void)
 {
     lock_store_w25q_cfg_t cfg;
     lock_store_medium_t med;
+    lock_store_w25q_io_t bad_io;
 
     printf("== T1 未确认分区/几何/保留区拒绝，不访问 Flash ==\n");
     fake_reset();
@@ -324,41 +374,71 @@ static void test_unconfirmed_and_geometry(void)
     CHECK(lock_store_w25q_medium(&g_w, &med) == LOCK_STORE_W25Q_ERR_ARG);
     CHECK(g_fake.transfer_calls == 0);
 
-    /* 非法几何：未对齐 / 扇区数不足或过多 / 越界。 */
+    /* 非法几何：未对齐 / 扇区数不足、过多 / 越界。 */
     fill_cfg(&cfg, TEST_BASE + 1u, TEST_SECTORS, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_GEOMETRY);
     fill_cfg(&cfg, TEST_BASE, 1u, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_GEOMETRY);
+    fill_cfg(&cfg, TEST_BASE, 3u, 1u);
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_GEOMETRY);
     fill_cfg(&cfg, TEST_BASE, 4u, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_GEOMETRY);
-    fill_cfg(&cfg, 0x00FFF000u, 2u, 1u);
+    fill_cfg(&cfg, 0x00FFF000u, TEST_SECTORS, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_GEOMETRY);
 
-    /* 覆盖末尾 2 MiB 保留区（含 M1 自检/只读复核的 0xFFF000 扇区）。 */
-    fill_cfg(&cfg, 0x00DFF000u, 2u, 1u);
+    /* 覆盖末尾 2 MiB 保留区（含 M1 自检 0xFFF000 扇区）。 */
+    fill_cfg(&cfg, 0x00DFF000u, TEST_SECTORS, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_OVERLAP);
-    fill_cfg(&cfg, 0x00FFE000u, 2u, 1u);
+    fill_cfg(&cfg, 0x00FFE000u, TEST_SECTORS, 1u);
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_OVERLAP);
 
-    /* 缺总线/锁回调。 */
+    /* 覆盖前 1 MiB 事件环预算区。 */
+    fill_cfg(&cfg, 0x00000000u, TEST_SECTORS, 1u);
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_OVERLAP);
+    fill_cfg(&cfg, 0x000FF000u, TEST_SECTORS, 1u);
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_OVERLAP);
+
+    /* 缺协调路径/回调。 */
     fill_cfg(&cfg, TEST_BASE, TEST_SECTORS, 1u);
-    cfg.bus = NULL;
+    cfg.io = NULL;
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_ARG);
+    bad_io = g_io;
+    bad_io.jedec = NULL;
     fill_cfg(&cfg, TEST_BASE, TEST_SECTORS, 1u);
-    cfg.bus_lock = NULL;
+    cfg.io = &bad_io;
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_ARG);
+    bad_io = g_io;
+    bad_io.read = NULL;
     fill_cfg(&cfg, TEST_BASE, TEST_SECTORS, 1u);
-    cfg.bus_unlock = NULL;
+    cfg.io = &bad_io;
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_ARG);
+    bad_io = g_io;
+    bad_io.erase_sector = NULL;
+    fill_cfg(&cfg, TEST_BASE, TEST_SECTORS, 1u);
+    cfg.io = &bad_io;
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_ARG);
+    bad_io = g_io;
+    bad_io.page_program = NULL;
+    fill_cfg(&cfg, TEST_BASE, TEST_SECTORS, 1u);
+    cfg.io = &bad_io;
     CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_ERR_ARG);
 
     CHECK(g_fake.transfer_calls == 0);
     CHECK(g_fake.lock_count == 0);
 
-    /* 合法分区下，介质写超容量在取锁前拒绝，不写隔离区之外。 */
+    /* 允许区间上/下边界可用（仅 init，不访问 Flash）。 */
+    fill_cfg(&cfg, 0x00100000u, TEST_SECTORS, 1u);
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_OK);
+    fill_cfg(&cfg, 0x00DFE000u, TEST_SECTORS, 1u);
+    CHECK(lock_store_w25q_init(&g_w, &cfg) == LOCK_STORE_W25Q_OK);
+    CHECK(g_fake.transfer_calls == 0);
+
+    /* 合法分区下，介质写超容量在发起任何 Flash 事务前拒绝。 */
     CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
     CHECK(lock_store_w25q_medium(&g_w, &med) == LOCK_STORE_W25Q_OK);
-    memset(g_snap, 0x11, g_w.capacity + 1u);
-    CHECK(med.write(med.ctx, (const uint8_t *)g_snap, g_w.capacity + 1u) < 0);
+    memset(g_snap, 0x11, sizeof(g_snap));
+    CHECK(med.write(med.ctx, (const uint8_t *)g_snap, LOCK_STORE_FRAME_HEADER,
+                    (const uint8_t *)g_snap, g_w.capacity) < 0);
     CHECK(g_fake.transfer_calls == 0);
     CHECK(g_fake.write_count == 0);
     check_bus_clean();
@@ -379,6 +459,11 @@ static void test_save_reload(void)
     char name[32];
 
     printf("== T2 保存后重新初始化读回人员/密码/卡/指纹 ==\n");
+    printf("[w25q] sizeof(frame)=%u sizeof(adapter)=%u\n",
+           (unsigned)sizeof(lock_store_frame_t), (unsigned)sizeof(lock_store_w25q_t));
+    CHECK(sizeof(lock_store_frame_t) <= 64u);
+    CHECK(sizeof(lock_store_w25q_t) <= 128u);
+
     fake_reset();
     CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
     CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK); /* 全 FF → 首次装演示 */
@@ -406,8 +491,11 @@ static void test_save_reload(void)
            (unsigned)len, (unsigned)(len + LOCK_STORE_FRAME_HEADER));
     CHECK((len + LOCK_STORE_FRAME_HEADER) <= g_w.capacity);
 
+    g_fake.lock_count = 0;
+    g_fake.unlock_count = 0;
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
     CHECK(g_fake.write_count > 0);
+    CHECK(g_fake.lock_count >= 2); /* 经已协调路径按事务分次取/放，不整段独占 */
     CHECK(g_fake.write_min >= TEST_BASE);
     CHECK(g_fake.write_max <= (TEST_BASE + TEST_SECTORS * LOCK_STORE_W25Q_SECTOR_SIZE));
     check_bus_clean();
@@ -487,7 +575,7 @@ static void test_write_failure(void)
     const uint8_t C1[4] = { 0x41u, 0x42u, 0x43u, 0x44u };
     const uint8_t C2[4] = { 0x51u, 0x52u, 0x53u, 0x54u };
 
-    printf("== T4 写失败不报保存成功（锁/擦/半写/读错）==\n");
+    printf("== T4 写失败不报保存成功（协调锁/擦/半写/读错）==\n");
     fake_reset();
     CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
     CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
@@ -496,13 +584,12 @@ static void test_write_failure(void)
     CHECK(lock_access_card_add(&g_acc, C1, 4u, u1) == LOCK_ACCESS_OK);
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK); /* 提交 S1 */
 
-    /* 4.1 总线锁失败：flush 必须 ERR_STORE，Flash 未改，重载仍是 S1。 */
+    /* 4.1 协调路径取锁失败：flush 必须 ERR_STORE，Flash 未改；同一实例重载仍是 S1。 */
     g_fake.fail_lock = 1;
     CHECK(lock_access_card_add(&g_acc, C2, 4u, u1) == LOCK_ACCESS_OK);
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
     g_fake.fail_lock = 0;
-    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
-    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_OK); /* 旧快照仍在，可回滚 */
     CHECK(lock_access_card_authorize(&g_acc, C1, 4u) == 1);
     CHECK(lock_access_card_authorize(&g_acc, C2, 4u) == 0);
 
@@ -512,8 +599,7 @@ static void test_write_failure(void)
     CHECK(lock_access_user_revoke(&g_acc, u1, &removed, &pin_reset) == LOCK_ACCESS_OK);
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
     g_fake.fail_erase = 0;
-    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
-    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_OK);
     CHECK(lock_access_card_authorize(&g_acc, C1, 4u) == 1);
 
     /* 4.3 半写失败：flush ERR_STORE；重载发现帧损坏 → ERR_STORE（不装演示/不虚报）。 */
@@ -522,10 +608,12 @@ static void test_write_failure(void)
     CHECK(lock_access_card_add(&g_acc, C2, 4u, u1) == LOCK_ACCESS_OK);
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
     g_fake.fail_program_after = -1;
+    CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_ERR_STORE); /* 旧快照已损坏：失败关闭 */
+    CHECK(lock_access_card_count(&g_acc) == 0u);
+    CHECK(lock_access_pin_is_set(&g_acc) == 0);
     CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
     CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_ERR_STORE);
     CHECK(lock_access_card_count(&g_acc) == 0u);
-    CHECK(lock_access_pin_is_set(&g_acc) == 0);
     check_bus_clean();
 
     /* 4.4 读总线错误不得当空白：init 返回 ERR_STORE，不装演示。 */
@@ -584,6 +672,45 @@ static void test_marker_and_first_write_failure(void)
     check_bus_clean();
 }
 
+/* ================================================================== */
+/* T6 保存失败/重载语义：空白介质写失败不得回退成演示默认权限          */
+/* ================================================================== */
+static void test_save_failure_reload_semantics(void)
+{
+    uint32_t u1 = 0u;
+    int rc;
+
+    printf("== T6 空白介质写失败后重载不得恢复演示默认 ==\n");
+
+    /* 6.1 首次保存前协调路径取锁失败：Flash 仍全 FF，但同实例重载必须 ERR_STORE。 */
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK); /* 空白首启装演示 */
+    lock_access_admin_set_online(&g_acc, 1);
+    CHECK(lock_access_user_add(&g_acc, "空白写失败", &u1) == LOCK_ACCESS_OK);
+    g_fake.fail_lock = 1;
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
+    g_fake.fail_lock = 0;
+    CHECK(g_fake.write_count == 0); /* 未触碰 Flash */
+    rc = lock_access_load(&g_acc);
+    CHECK(rc == LOCK_ACCESS_ERR_STORE); /* 不是 OK/NOTFOUND，不装演示 */
+    CHECK(lock_access_card_count(&g_acc) == 0u);
+    CHECK(lock_access_pin_is_set(&g_acc) == 0u);
+    check_bus_clean();
+
+    /* 6.2 帧超容量被拒绝（写失败）：重载同样不得把空白介质当首次。 */
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    memset(g_snap, 0x22, sizeof(g_snap));
+    CHECK(g_store.write(g_store.ctx, g_snap, LOCK_STORE_MEDIUM_MAX) < 0);
+    rc = lock_access_load(&g_acc);
+    CHECK(rc == LOCK_ACCESS_ERR_STORE);
+    CHECK(lock_access_card_count(&g_acc) == 0u);
+    CHECK(lock_access_pin_is_set(&g_acc) == 0u);
+    check_bus_clean();
+}
+
 int main(void)
 {
     test_unconfirmed_and_geometry();
@@ -591,6 +718,7 @@ int main(void)
     test_revoke_reload();
     test_write_failure();
     test_marker_and_first_write_failure();
+    test_save_failure_reload_semantics();
     printf("test_lock_store_w25q: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;
