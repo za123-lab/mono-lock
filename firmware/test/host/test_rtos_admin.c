@@ -1,0 +1,500 @@
+/*
+ * test_rtos_admin.c — 01 RTOS 共享接线单测（主机替身）。
+ *
+ * 验证 rtos_admin.c 的契约：
+ *   1) 未绑定/不匹配/无权限会话 → rc=-8，不执行、不报成功；
+ *   2) 会话绑定调用 lock_integ_bind_admin_guard，关闭后解绑；
+ *   3) 存储未就绪/写失败 → rc=-5，不报成功；
+ *   4) 异步 _begin 返回 0 仅受理：active 期间无完成结果；终态才按 last_rc/last_page 回报；
+ *   5) 同步/异步串行执行，req_id/op 原样回填；队列满/参数非法拒绝入队；
+ *   6) 完成通知计数、PIN 缓冲强制 NUL 结尾。
+ */
+#include <stdio.h>
+#include <string.h>
+#include "rtos_admin.h"
+#include "lock_access.h"
+
+volatile uint32_t g_stub_notify_count;
+
+/* ---------------- lock_integ 管理 API 替身 ---------------- */
+static lock_integ_admin_guard_fn g_guard_fn;
+static void *g_guard_ctx;
+static int g_bind_calls;
+static int g_store_ready = 1;
+static int g_write_fail;
+static int g_pin_rc;
+static int g_sync_rc;
+static int g_begin_rc;
+static uint32_t g_exec_count;
+static uint8_t g_exec_ops[16];
+static char g_last_pin[8];
+static uint32_t g_last_user;
+static uint16_t g_last_page;
+static uint8_t g_last_uid[10];
+static uint8_t g_last_uid_len;
+
+static uint8_t g_async_active;
+static uint8_t g_async_op;
+static int g_async_last_rc;
+static uint16_t g_async_last_page;
+
+static void reset_fakes(void)
+{
+    g_guard_fn = NULL;
+    g_guard_ctx = NULL;
+    g_bind_calls = 0;
+    g_store_ready = 1;
+    g_write_fail = 0;
+    g_pin_rc = 0;
+    g_sync_rc = 0;
+    g_begin_rc = 0;
+    g_exec_count = 0u;
+    memset(g_exec_ops, 0, sizeof(g_exec_ops));
+    memset(g_last_pin, 0, sizeof(g_last_pin));
+    g_last_user = 0u;
+    g_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    memset(g_last_uid, 0, sizeof(g_last_uid));
+    g_last_uid_len = 0u;
+    g_async_active = 0u;
+    g_async_op = 0u;
+    g_async_last_rc = 0;
+    g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    g_stub_notify_count = 0u;
+}
+
+static void record_exec(uint8_t op)
+{
+    if (g_exec_count < 16u)
+    {
+        g_exec_ops[g_exec_count] = op;
+    }
+    g_exec_count++;
+}
+
+static int fake_authorized(uint32_t session_id, uint8_t op)
+{
+    if (g_guard_fn == NULL)
+    {
+        return 0;
+    }
+    return (g_guard_fn(g_guard_ctx, session_id, op) != 0) ? 1 : 0;
+}
+
+static int fake_store_ready(void)
+{
+    if ((g_store_ready == 0) || (g_write_fail != 0))
+    {
+        return LOCK_ACCESS_ERR_STORE;
+    }
+    return 0;
+}
+
+void lock_integ_bind_admin_guard(lock_integ_admin_guard_fn fn, void *ctx)
+{
+    g_guard_fn = fn;
+    g_guard_ctx = (fn != NULL) ? ctx : NULL;
+    g_bind_calls++;
+}
+
+void lock_integ_admin_status(lock_integ_admin_status_t *out)
+{
+    out->active = g_async_active;
+    out->op = g_async_op;
+    out->stage = 0u;
+    out->last_rc = g_async_last_rc;
+    out->last_page = g_async_last_page;
+}
+
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_PIN_SET) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0)
+    {
+        return ready;
+    }
+    record_exec(LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memset(g_last_pin, 0, sizeof(g_last_pin));
+    if (pin6 != NULL)
+    {
+        strncpy(g_last_pin, pin6, sizeof(g_last_pin) - 1u);
+    }
+    g_last_user = user_id;
+    return g_pin_rc;
+}
+
+int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_USER_UNBIND) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0)
+    {
+        return ready;
+    }
+    record_exec(LOCK_INTEG_ADMIN_OP_USER_UNBIND);
+    g_last_user = user_id;
+    return g_sync_rc;
+}
+
+int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_t uid_len)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_CARD_REVOKE) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0)
+    {
+        return ready;
+    }
+    record_exec(LOCK_INTEG_ADMIN_OP_CARD_REVOKE);
+    if ((uid != NULL) && (uid_len <= sizeof(g_last_uid)))
+    {
+        memcpy(g_last_uid, uid, uid_len);
+        g_last_uid_len = uid_len;
+    }
+    return g_sync_rc;
+}
+
+static int fake_begin(uint32_t session_id, uint8_t op, uint16_t page)
+{
+    int ready;
+
+    if (fake_authorized(session_id, op) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0)
+    {
+        return ready;
+    }
+    if (g_async_active != 0u)
+    {
+        return LOCK_INTEG_ADMIN_ERR_BUSY;
+    }
+    if (g_begin_rc != 0)
+    {
+        return g_begin_rc;
+    }
+    record_exec(op);
+    g_async_active = 1u;
+    g_async_op = op;
+    g_async_last_rc = 0;
+    g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    g_last_page = page;
+    return 0;
+}
+
+int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    g_last_user = user_id;
+    return fake_begin(session_id, LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_INTEG_ADMIN_PAGE_NONE);
+}
+
+int lock_integ_admin_fp_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    g_last_user = user_id;
+    return fake_begin(session_id, LOCK_INTEG_ADMIN_OP_FP_ENROLL, LOCK_INTEG_ADMIN_PAGE_NONE);
+}
+
+int lock_integ_admin_fp_delete_begin(uint32_t session_id, uint16_t page, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return fake_begin(session_id, LOCK_INTEG_ADMIN_OP_FP_DELETE, page);
+}
+
+/* ---------------- 测试框架 ---------------- */
+static int g_checks;
+static int g_failures;
+
+#define CHECK(cond) do { \
+    g_checks++; \
+    if (!(cond)) { \
+        g_failures++; \
+        printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+static void make_req(rtos_admin_req_t *r, uint32_t req_id, uint32_t sid, uint8_t op)
+{
+    memset(r, 0, sizeof(*r));
+    r->req_id = req_id;
+    r->session_id = sid;
+    r->op = op;
+    r->page = LOCK_INTEG_ADMIN_PAGE_NONE;
+}
+
+static void test_unauthorized_and_guard(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    /* 1) 默认未绑定守卫：入队成功但执行返回 -8，不得成功。 */
+    make_req(&req, 11u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "123456", 6u);
+    req.user_id = 3u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 11u && res.op == LOCK_INTEG_ADMIN_OP_PIN_SET);
+    CHECK(res.rc == LOCK_ACCESS_ERR_AUTH);
+    CHECK(res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
+    CHECK(g_exec_count == 0u);
+    CHECK(g_bind_calls == 0);
+
+    /* 2) 鉴权成立后 open：绑定守卫，bit1 只允许 PIN_SET。 */
+    CHECK(rtos_admin_session_open(0x1111u, (1u << 1)) == 0);
+    CHECK(g_bind_calls == 1 && g_guard_fn != NULL);
+    CHECK(g_guard_fn(g_guard_ctx, 0x1111u, 1u) == 1);
+    CHECK(g_guard_fn(g_guard_ctx, 0x1111u, 3u) == 0);
+    CHECK(g_guard_fn(g_guard_ctx, 0x2222u, 1u) == 0);
+
+    /* 允许的 PIN_SET：强制 NUL 结尾并回填 req_id。 */
+    make_req(&req, 12u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memset(req.pin, 'A', sizeof(req.pin)); /* 故意不带 NUL */
+    memcpy(req.pin, "012345", 6u);
+    req.user_id = 7u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 12u && res.op == LOCK_INTEG_ADMIN_OP_PIN_SET && res.rc == 0);
+    CHECK(strcmp(g_last_pin, "012345") == 0);
+    CHECK(g_last_user == 7u);
+    CHECK(g_exec_count == 1u && g_exec_ops[0] == LOCK_INTEG_ADMIN_OP_PIN_SET);
+
+    /* 会话不匹配 / op 未授权 → -8，不执行。 */
+    make_req(&req, 13u, 0x2222u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "123456", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_AUTH);
+    make_req(&req, 14u, 0x1111u, LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_AUTH);
+    CHECK(g_exec_count == 1u);
+
+    /* 关闭不匹配会话不解绑；关闭匹配会话后解绑，后续拒绝。 */
+    rtos_admin_session_close(0x2222u);
+    CHECK(g_guard_fn != NULL);
+    rtos_admin_session_close(0x1111u);
+    CHECK(g_guard_fn == NULL);
+    make_req(&req, 15u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "123456", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_AUTH);
+    CHECK(rtos_admin_session_open(0u, 0x7Eu) != 0);
+    CHECK(rtos_admin_session_open(0x3333u, 0u) != 0);
+}
+
+static void test_store_errors(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+    uint8_t uid[4] = {1u, 2u, 3u, 4u};
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    CHECK(rtos_admin_session_open(0xABCDu, 0x7Eu) == 0);
+
+    /* 存储未就绪：同步/异步均 -5，不得成功、不得开始异步。 */
+    g_store_ready = 0;
+    make_req(&req, 21u, 0xABCDu, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "123456", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+    make_req(&req, 22u, 0xABCDu, LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    req.user_id = 1u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+    CHECK(g_async_active == 0u && g_exec_count == 0u);
+
+    /* 写失败：同步/撤销/异步均 -5，不报成功。 */
+    g_store_ready = 1;
+    g_write_fail = 1;
+    make_req(&req, 23u, 0xABCDu, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "654321", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+    make_req(&req, 24u, 0xABCDu, LOCK_INTEG_ADMIN_OP_CARD_REVOKE);
+    memcpy(req.uid, uid, sizeof(uid));
+    req.uid_len = 4u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+    make_req(&req, 25u, 0xABCDu, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
+    req.user_id = 2u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+    CHECK(g_async_active == 0u);
+    CHECK(g_exec_count == 0u);
+}
+
+static void test_async_terminal_only(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    CHECK(rtos_admin_session_open(0x1001u, 0x7Eu) == 0);
+
+    /* 录卡：受理（0）不产生完成结果；active=1 期间持续无结果。 */
+    make_req(&req, 31u, 0x1001u, LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    req.user_id = 9u;
+    req.timeout_ms = 5000u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(g_async_active == 1u && g_exec_count == 1u);
+    CHECK(rtos_admin_take_result(&res) == 0);
+    rtos_admin_input_poll(10u);
+    CHECK(rtos_admin_take_result(&res) == 0);
+
+    /* 终态成功才回报 0。 */
+    g_async_active = 0u;
+    g_async_last_rc = 0;
+    g_async_last_page = LOCK_INTEG_ADMIN_PAGE_NONE;
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 31u && res.op == LOCK_INTEG_ADMIN_OP_CARD_ENROLL);
+    CHECK(res.rc == 0 && res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
+
+    /* 录指纹终态超时：必须回报 -21，不能报成功。 */
+    make_req(&req, 32u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
+    req.user_id = 9u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(30u);
+    CHECK(rtos_admin_take_result(&res) == 0);
+    g_async_active = 0u;
+    g_async_last_rc = LOCK_INTEG_ADMIN_ERR_TIMEOUT;
+    rtos_admin_input_poll(40u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 32u && res.op == LOCK_INTEG_ADMIN_OP_FP_ENROLL);
+    CHECK(res.rc == LOCK_INTEG_ADMIN_ERR_TIMEOUT);
+    CHECK(res.page == LOCK_INTEG_ADMIN_PAGE_NONE);
+
+    /* 删指纹终态成功：回填目标页号。 */
+    make_req(&req, 33u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_DELETE);
+    req.page = 42u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(50u);
+    CHECK(rtos_admin_take_result(&res) == 0);
+    CHECK(g_last_page == 42u);
+    g_async_active = 0u;
+    g_async_last_rc = 0;
+    g_async_last_page = 42u;
+    rtos_admin_input_poll(60u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 33u && res.op == LOCK_INTEG_ADMIN_OP_FP_DELETE);
+    CHECK(res.rc == 0 && res.page == 42u);
+
+    /* begin 立即拒绝：立刻产生失败结果，不进入 pending。 */
+    g_begin_rc = LOCK_INTEG_ADMIN_ERR_MODULE;
+    make_req(&req, 34u, 0x1001u, LOCK_INTEG_ADMIN_OP_FP_ENROLL);
+    req.user_id = 4u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(70u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 34u && res.rc == LOCK_INTEG_ADMIN_ERR_MODULE);
+    CHECK(g_async_active == 0u);
+}
+
+static void test_serial_and_queue(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+    uint8_t uid[4] = {9u, 8u, 7u, 6u};
+    uint32_t i;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+    CHECK(rtos_admin_session_open(0x2002u, 0x7Eu) == 0);
+    rtos_admin_set_notify_task((TaskHandle_t)0x1234);
+    g_pin_rc = 0;
+    g_sync_rc = 0;
+
+    make_req(&req, 41u, 0x2002u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "111111", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    make_req(&req, 42u, 0x2002u, LOCK_INTEG_ADMIN_OP_USER_UNBIND);
+    req.user_id = 5u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    make_req(&req, 43u, 0x2002u, LOCK_INTEG_ADMIN_OP_CARD_REVOKE);
+    memcpy(req.uid, uid, sizeof(uid));
+    req.uid_len = 4u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    make_req(&req, 44u, 0x2002u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "222222", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+
+    /* 队列满（inflight=4）→ 拒绝入队，不丢完成。 */
+    make_req(&req, 45u, 0x2002u, LOCK_INTEG_ADMIN_OP_USER_UNBIND);
+    req.user_id = 6u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_BUSY);
+
+    /* 每拍只执行一条，按提交顺序；req_id 原样回填。 */
+    for (i = 0u; i < 4u; i++)
+    {
+        rtos_admin_input_poll(i * 10u);
+        CHECK(g_exec_count == i + 1u);
+        CHECK(rtos_admin_take_result(&res) == 1);
+        CHECK(res.req_id == 41u + i);
+    }
+    CHECK(g_exec_ops[0] == LOCK_INTEG_ADMIN_OP_PIN_SET);
+    CHECK(g_exec_ops[1] == LOCK_INTEG_ADMIN_OP_USER_UNBIND);
+    CHECK(g_exec_ops[2] == LOCK_INTEG_ADMIN_OP_CARD_REVOKE);
+    CHECK(g_exec_ops[3] == LOCK_INTEG_ADMIN_OP_PIN_SET);
+    CHECK(g_last_uid_len == 4u && g_last_uid[0] == 9u);
+    CHECK(g_stub_notify_count == 4u);
+    CHECK(rtos_admin_take_result(&res) == 0);
+
+    /* 取完结果后 inflight 释放，可继续投递。 */
+    make_req(&req, 46u, 0x2002u, LOCK_INTEG_ADMIN_OP_USER_UNBIND);
+    req.user_id = 8u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(100u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.req_id == 46u);
+
+    /* 非法参数拒绝。 */
+    CHECK(rtos_admin_submit(NULL) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 47u, 0u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "123456", 6u);
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 48u, 0x2002u, 0u);
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 49u, 0x2002u, 7u);
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+}
+
+int main(void)
+{
+    test_unauthorized_and_guard();
+    test_store_errors();
+    test_async_terminal_only();
+    test_serial_and_queue();
+    printf("test_rtos_admin: %d checks, %d passed, %d failed\n",
+           g_checks, g_checks - g_failures, g_failures);
+    return (g_failures == 0) ? 0 : 1;
+}
