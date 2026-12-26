@@ -55,6 +55,12 @@ int bus_spi_start(void);
 /* 提交并限时等待完成（调用方任务上下文）。0=完成（结果见 *req）；<0 见 bus_spi_err_t。 */
 int bus_spi_submit(bus_req_t *req, uint32_t timeout_ms);
 
+/* SPI1 与 Flash 存储适配器协调（W25Q128 适配器注入为 bus_lock/bus_unlock）：
+ * 取得 SPI1 事务权（确认 Bus 任务无在途事务、SPI1 已初始化并拉高 RC522 片选 PG7）返回 0；
+ * 忙/未就绪返回 -1，调用方不得发起 Flash 事务。成对调用；持锁期间不得再提交 bus_spi_submit。 */
+int bus_spi_flash_lock(void *ctx);
+void bus_spi_flash_unlock(void *ctx);
+
 /* J-Link / 诊断可观测计数。 */
 extern volatile uint32_t g_bus_submit_ok;
 extern volatile uint32_t g_bus_submit_fail;

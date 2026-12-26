@@ -528,8 +528,9 @@ static uint32_t integ_admin_timeout(uint32_t timeout_ms)
 
 void lock_integ_bind_admin_guard(lock_integ_admin_guard_fn fn, void *ctx)
 {
-    s_admin_guard = fn;
+    /* 先写 ctx 再发布函数指针：Input 任务看到非 NULL 守卫时 ctx 已是新值。 */
     s_admin_guard_ctx = (fn != NULL) ? ctx : NULL;
+    s_admin_guard = fn;
 }
 
 void lock_integ_admin_status(lock_integ_admin_status_t *out)
@@ -545,10 +546,6 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out)
 int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
 {
     uint8_t digits[LOCK_ACCESS_PIN_LEN];
-    uint8_t old_salt[LOCK_ACCESS_PIN_SALT_LEN];
-    uint8_t old_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
-    uint8_t old_set;
-    uint32_t old_bound;
     uint16_t i;
     lock_access_rc_t rc;
     int ready;
@@ -576,11 +573,6 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t use
         return ready;
     }
 
-    memcpy(old_salt, s_access.pin_salt, sizeof(old_salt));
-    memcpy(old_digest, s_access.pin_digest, sizeof(old_digest));
-    old_set = s_access.pin_set;
-    old_bound = s_access.pin_bound_user;
-
     lock_access_admin_set_online(&s_access, 1);
     rc = lock_access_pin_set(&s_access, digits, (uint8_t)LOCK_ACCESS_PIN_LEN, user_id);
     if (rc == LOCK_ACCESS_OK)
@@ -588,11 +580,9 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t use
         rc = lock_access_flush(&s_access);
         if (rc != LOCK_ACCESS_OK)
         {
-            /* 写盘失败：恢复旧 PIN 摘要/归属，不把新码当已生效。 */
-            memcpy(s_access.pin_salt, old_salt, sizeof(old_salt));
-            memcpy(s_access.pin_digest, old_digest, sizeof(old_digest));
-            s_access.pin_set = old_set;
-            s_access.pin_bound_user = old_bound;
+            /* 写盘失败：从旧快照重载回滚（与其它管理操作统一语义）；
+             * 旧快照不可用时 s_access_ok=0 失败关闭，不恢复默认授权、不报成功。 */
+            integ_rollback_from_store();
         }
     }
     lock_access_admin_set_online(&s_access, 0);

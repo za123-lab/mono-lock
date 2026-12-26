@@ -43,17 +43,30 @@ static volatile uint8_t  s_res_uid_len;
 static volatile uint32_t s_res_seq;
 
 static int s_rfid_ready;
+static int s_spi1_ready;              /* SPI1+片选已初始化（不依赖 RC522 初始化成功） */
+static volatile int s_bus_busy;       /* Bus 任务正在执行 SPI1 事务 */
+static volatile int s_flash_locked;   /* Flash 适配器持有 SPI1 独占权 */
 
 static void bus_rfid_setup(void)
 {
     uint8_t ver = 0u;
 
+    if (s_spi1_ready == 0)
+    {
+        if (bsp_spi1_init() == 0)
+        {
+            bsp_rfid_init(); /* 配置 RC522 CS/RST（PG7/PG6）为空闲高，Flash 事务前也会拉高 */
+            s_spi1_ready = 1;
+        }
+    }
     if (s_rfid_ready != 0)
     {
         return;
     }
-    bsp_spi1_init();
-    bsp_rfid_init();
+    if (s_spi1_ready == 0)
+    {
+        return;
+    }
     if (rc522_init(bsp_rfid_bus(), bsp_rfid_ctx()) == RC522_OK)
     {
         uint8_t txctl = 0u;
@@ -127,7 +140,17 @@ static void bus_task(void *arg)
     {
         if (xQueueReceive(s_queue, &req, portMAX_DELAY) == pdPASS)
         {
-            bus_execute(&req);
+            /* Flash 适配器持锁期间不触碰 SPI1；请求直接失败，不排队等待。 */
+            if (s_flash_locked != 0)
+            {
+                req.rc = (int32_t)BUS_SPI_ERR_STATE;
+            }
+            else
+            {
+                s_bus_busy = 1;
+                bus_execute(&req);
+                s_bus_busy = 0;
+            }
             s_res_rc = req.rc;
             s_res_jedec = req.jedec;
             s_res_uid_len = req.uid_len;
@@ -194,5 +217,34 @@ int bus_spi_submit(bus_req_t *req, uint32_t timeout_ms)
     memcpy(req->uid, (const void *)s_res_uid, sizeof(req->uid));
     g_bus_submit_ok++;
     return BUS_SPI_OK;
+}
+
+int bus_spi_flash_lock(void *ctx)
+{
+    int ok = 0;
+
+    (void)ctx;
+    taskENTER_CRITICAL();
+    if ((s_flash_locked == 0) && (s_bus_busy == 0) && (s_spi1_ready != 0))
+    {
+        s_flash_locked = 1;
+        ok = 1;
+    }
+    taskEXIT_CRITICAL();
+    if (ok == 0)
+    {
+        return -1; /* 忙或 SPI1 未就绪：不发起 Flash 事务 */
+    }
+    bsp_rfid_cs_deassert(); /* Flash 事务前确保 RC522 片选(PG7)为高、不选中 */
+    return 0;
+}
+
+void bus_spi_flash_unlock(void *ctx)
+{
+    (void)ctx;
+    bsp_rfid_cs_deassert();
+    taskENTER_CRITICAL();
+    s_flash_locked = 0;
+    taskEXIT_CRITICAL();
 }
 #endif /* M2_RFID */

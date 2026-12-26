@@ -49,6 +49,17 @@ void h1_start(void)
     {
         vAssertCalled(__FILE__, __LINE__);
     }
+#ifdef LOCK_INTEG
+    {
+        /* 集成构建：创建管理请求/完成静态队列（网络任务 → Input 任务串行投递）。
+         * 放在既有 __LINE__ 断言之后，避免改变默认构建断言常量（零回归）。 */
+        extern int rtos_admin_start(void);
+        if (rtos_admin_start() != 0)
+        {
+            vAssertCalled(__FILE__, __LINE__);
+        }
+    }
+#endif
 }
 
 /*
@@ -95,6 +106,7 @@ static char s_w_line[M1_WTEST_LINE_MAX];
 
 #ifdef LOCK_INTEG
 #include "lock_integ.h"
+#include "rtos_admin.h"
 #endif
 
 static void uart_task(void *arg)
@@ -274,8 +286,17 @@ static void input_task(void *arg)
 #endif
 
 #ifdef LOCK_INTEG
+        /* 板端存储注入必须在 lock_integ 初始化（loopn==20）之前：启动第 5 拍执行一次
+         * （避开 loopn==0 首行心跳，避免 ST 行与心跳抢占发送缓冲）。
+         * 分区未确认时不注入、不读写 Flash（管理写返回 -5）。 */
+        if (loopn == 5u)
+        {
+            (void)rtos_store_board_boot();
+        }
         /* P0 整机集成（-ExtraDefines LOCK_INTEG）：键盘 PIN / 指纹 / RFID + 声光 + 门态。 */
         lock_integ_loop(loopn, (uint32_t)now);
+        /* 网络管理请求在 Input 上下文串行执行；异步终态在此回报（受理≠完成）。 */
+        rtos_admin_input_poll((uint32_t)now);
 #endif
 
         /* 每 1000ms 发送一行非阻塞心跳；发送完成中断唤醒 Uart 任务。 */

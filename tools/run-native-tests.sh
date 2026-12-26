@@ -166,6 +166,16 @@ run_case test_esp_at \
         "${ROOT}/firmware/src/app/lock_deadline.c"
 )
 
+# 01 RTOS 管理共享接线：替身 FreeRTOS 队列 + 替身 lock_integ 管理 API，验证会话守卫/串行投递/异步终态/错误映射
+echo "[native] running rtos_admin link tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -DLOCK_INTEG \
+    -I"${ROOT}/firmware/test/host/rtos_admin_stub" \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/rtos/rtos_admin.c" \
+    "${ROOT}/firmware/test/host/test_rtos_admin.c" \
+    -o "${BUILD_DIR}/test_rtos_admin${EXE_SUFFIX}"
+"${BUILD_DIR}/test_rtos_admin${EXE_SUFFIX}"
+
 # 整机指纹轮询：真实协议解析器 + 模拟 USART2
 run_case test_fp_auth -DLOCK_INTEG \
     "${ROOT}/firmware/src/drivers/fpm10a.c" \
