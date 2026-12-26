@@ -372,11 +372,18 @@ test("R1-R6 真实认证：正确密码/已登记卡/已登记指纹开锁，错
       assert.equal(denies.length, 3);
       // 方法保真：R1 PIN / R2 卡 R / R3 指纹 F
       assert.deepEqual(unlocks.map((e) => e.args[0]), ["P", "R", "F"]);
-      // DENY 不携带输入值
-      for (const d of denies) assert.ok(!d.args.includes(CARD_STRANGER), "DENY 不得携带卡号");
-      // 真实卡事件当前 uid 字段为 00000000（01 未传真实 UID，见对账备注/缺陷报告）
+      // DENY 不携带输入值：args 不含卡号，payload 不含 uid / 指纹页号
+      for (const d of denies) {
+        assert.ok(!d.args.includes(CARD_STRANGER), "DENY 不得携带卡号");
+        assert.ok(!("uid" in d.payload) && !("credentialRef" in d.payload),
+          "DENY payload 不得含 uid/指纹页号等输入引用");
+      }
+      // 成功刷卡事件必须保留与「已登记模拟卡输入」严格相等的 UID（前导零、字节序不变；
+      // 01 UID 修复后由此断言防止回退为全零）。演示卡未绑定人员，personId=0、协议省略 userId。
       for (const u of unlocks.filter((e) => e.args[0] === "R")) {
-        assert.equal(u.payload.uid, "00000000");
+        assert.equal(u.payload.uid, CARD_A, "R 成功事件 UID 必须等于已登记卡输入（前导零/字节序不变）");
+        assert.ok(u.payload.userId === undefined || Number.isInteger(u.payload.userId),
+          "R 成功事件人员归属保真（未绑定省略、已绑定为整数）");
       }
       assert.equal(gw.link.lastEvent, 6);
       assert.equal(gw.link.syncError, null);
@@ -434,17 +441,26 @@ test("R7-R8 持续贴卡不重复授权；授权窗口内重复正确认证不�
       await c.cardRemove();
       await c.advance(300);
 
-      await waitFor(() => gw.events.length === 2, "gateway receives 2 events");
+      // 移开再贴：同一已登记卡移开并等待窗口过期后，重新贴上应再次开锁一次
+      await c.advance(5100);
+      await c.card(CARD_A);
+      await c.advance(200);
+      const afterRelink = await c.counts();
+      assert.equal(afterRelink.ok, 3, "移开再贴可再次开锁一次");
+      await c.cardRemove();
+      await c.advance(300);
+
+      await waitFor(() => gw.events.length === 3, "gateway receives 3 events");
       for (const e of gw.events) assert.equal(deduper.accept(DEVICE_ID, e.id), true);
-      assert.equal(deduper.size, 2);
-      assert.equal(gw.events.filter((e) => e.cmd === "UNLOCK").length, 2);
+      assert.equal(deduper.size, 3);
+      assert.equal(gw.events.filter((e) => e.cmd === "UNLOCK").length, 3);
 
       recordRow({
-        场景: "R7-R8 持续贴卡/窗口内重复认证",
-        notify: afterCard.notify, ok: afterCard.ok, deny: afterCard.deny, events: afterCard.events,
+        场景: "R7-R8 持续贴卡/窗口内重复认证/移开再贴",
+        notify: afterRelink.notify, ok: afterRelink.ok, deny: afterRelink.deny, events: afterRelink.events,
         recv: gw.events.length, dedup: deduper.size, replayNew: 0,
-        预期: "窗口内重复不新增；持续贴卡不重复；UNLOCK=2",
-        实际: `UNLOCK=${gw.events.filter((e) => e.cmd === "UNLOCK").length},events=${afterCard.events}`,
+        预期: "窗口内重复不新增；持续贴卡不重复；移开再贴可再次开锁；UNLOCK=3",
+        实际: `UNLOCK=${gw.events.filter((e) => e.cmd === "UNLOCK").length},events=${afterRelink.events}`,
       });
     } finally {
       dev?.close();
@@ -501,6 +517,11 @@ test("R9-R11 连续五次失败进入锁定；锁定期正确密码不记 UNLOCK
       for (const e of gw.events) assert.equal(deduper.accept(DEVICE_ID, e.id), true);
       assert.equal(deduper.size, 7);
       assert.equal(gw.events.filter((e) => e.cmd === "UNLOCK").length, 1, "全程仅到期后一次 UNLOCK");
+      // 锁定期/拒绝的 TCP DENY 不得泄露 UID、指纹页号或输入值
+      for (const d of gw.events.filter((e) => e.cmd === "DENY")) {
+        assert.ok(!("uid" in d.payload) && !("credentialRef" in d.payload),
+          "锁定期/拒绝 DENY 不得含输入引用");
+      }
 
       recordRow({
         场景: "R9-R11 五次锁定/锁定期正确凭证/到期恢复",
@@ -546,6 +567,8 @@ test("R12 通知入队失败不产生 UNLOCK 事件，成功计数与状态同�
 
       await waitFor(() => gw.events.length === 1, "gateway receives 1 deny");
       assert.equal(gw.events[0].cmd, "DENY", "TCP 层只发送 DENY");
+      assert.ok(!("uid" in gw.events[0].payload) && !("credentialRef" in gw.events[0].payload),
+        "通知失败 DENY 不得含输入引用");
       for (const e of gw.events) assert.equal(deduper.accept(DEVICE_ID, e.id), true);
 
       recordRow({
