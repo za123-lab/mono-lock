@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "updated": "2026-12-26",
+  "device": "STM32F407ZE",
+  "note": "按完整 SHA-256 识别镜像。构建产物不入库，本文件只记录摘要与用途标注；新增条目须经实测摘要核对。",
+  "items": [
+    {
+      "sha256": "5C75D0AEFAD727BE486AD4DC418594E39B63200CCC6BA0AB149515D42224CCB2",
+      "target": "LOCK_INTEG",
+      "name": "整机综合运行版",
+      "description": "密码、刷卡、指纹开锁及门磁、声光综合点检",
+      "usage": "整机综合运行与演示；L1 点检第 2～14 项使用",
+      "scenes": "现场演示、整机联调、L1 第 2～14 项人工点检",
+      "category": "整机",
+      "device": "STM32F407ZE",
+      "baudRate": 115200,
+      "startupSignature": "INT READY",
+      "warning": "烧录会覆盖板上其它镜像；烧录前先断开串口。第 1 项录指纹需先切到 M2_FINGER，完成后回刷本镜像。"
+    },
+    {
+      "sha256": "D8FAC28567295A7DA49C9B44951DDDC5BEC3E94660825016C2CEE331EC00AE61",
+      "target": "M2_FINGER",
+      "name": "指纹录入与管理版",
+      "description": "查询、录入、匹配、删除指纹，完成后请回刷整机版",
+      "usage": "指纹录入、查看、验证、删除与清空；L1 点检第 1 项使用",
+      "scenes": "首次录入指纹与指纹模块维护（临时替换整机镜像）",
+      "category": "验证",
+      "device": "STM32F407ZE",
+      "baudRate": 115200,
+      "startupSignature": "FP READY build=m2-bitmap-r3",
+      "warning": "仅用于指纹操作：完成后请回刷整机版 LOCK_INTEG；模板保存在指纹模块内，重刷主控不丢失。"
+    },
+    {
+      "sha256": "268C9440029A66F5C65B5C3A8E6BAC82E3E44A22D38855CA7F910F65F34964A5",
+      "target": "M2_KEYPAD",
+      "name": "矩阵键盘验证版",
+      "description": "检查 16 个按键及键值映射（串口输出 K 行）",
+      "usage": "键盘接线与键值验证；M2_KEYPAD 镜像",
+      "scenes": "键盘引脚、行列或按键故障排查，不用于整机点检",
+      "category": "验证",
+      "device": "STM32F407ZE",
+      "baudRate": 115200,
+      "startupSignature": "K raw=",
+      "warning": "仅用于键盘验证，不提供开锁/指纹/门磁功能；验证完请回刷整机版 LOCK_INTEG。"
+    },
+    {
+      "sha256": "93F97371F7E54FFB039457DC9DD83828775DDC10E238D579EFC8E628E29180C7",
+      "target": "M2_FINGER",
+      "name": "指纹录入与管理版 R3（历史位图）",
+      "description": "历史指纹位图 R3 验证版（20261225 第 11～12 轮），仅作对照",
+      "usage": "历史行为对照与复现；日常指纹录入请用当前「指纹录入与管理版」",
+      "scenes": "旧版指纹位图缺陷对照、历史演示复现（常规点检不建议选用）",
+      "category": "历史",
+      "device": "STM32F407ZE",
+      "baudRate": 115200,
+      "startupSignature": "FP READY build=m2-bitmap-r3",
+      "warning": "历史镜像：启动行与当前 M2_FINGER 同为 build=m2-bitmap-r3，不能仅凭启动行区分版本；常规点检请选当前指纹录入版或整机综合运行版。"
+    }
+  ]
+}
