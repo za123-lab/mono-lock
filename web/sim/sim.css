@@ -181,83 +181,67 @@ button {
   color: var(--sim-ink-2);
 }
 
-/* 锁体与键盘并排，锁体按可用高度缩放，桌面首屏无需滚动 */
-.lockrow {
-  display: grid;
-  grid-template-columns: minmax(190px, 264px) minmax(0, 1fr);
-  align-items: center;
-  gap: var(--s5);
-  margin-top: var(--s3);
-}
-
-/* 锁面 */
+/* 锁面：SVG 玻璃区域上叠放真实键盘，锁舌/门框位移不带动按键 */
 .lockface {
   position: relative;
-  margin: 0;
+  margin: var(--s3) 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   padding: 0;
 }
-.lockfig {
-  width: min(300px, 100%);
-  height: auto;
+.lock-device {
+  position: relative;
+  width: min(100%, clamp(340px, 49vh, 420px));
+  aspect-ratio: 404 / 500;
+  container-type: inline-size;
+}
+.lock-device > svg.m4-sim {
   display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
-.lf-body {
-  fill: var(--sim-ink);
+.lock-device > .keypad {
+  position: absolute;
+  left: calc(100% * 72 / 404);
+  top: calc(100% * 53 / 500);
+  width: calc(100% * 236 / 404);
+  height: calc(100% * 236 / 500);
+  display: grid;
+  grid-template: repeat(4, minmax(0, 1fr)) / repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
-.lf-side {
-  fill: #242321;
+@container (width < 336px) {
+  .lock-device > .keypad {
+    gap: 2px;
+  }
+  .lock-device .key {
+    font-size: 20px;
+  }
+  .lock-device .key small {
+    font-size: 10px;
+  }
 }
-.lf-accent {
-  stroke: var(--sim-accent);
-  stroke-width: 3;
-}
-.lf-frame {
-  stroke: var(--sim-rule-strong);
-  stroke-width: 1.5;
-  transition: transform var(--motion);
-}
-.lf-print {
-  fill: none;
-  stroke: #4a4844;
-  stroke-width: 1.5;
-}
-.lf-key {
-  fill: #201f1d;
-  stroke: #3a3833;
-  stroke-width: 1;
-}
-.lf-bolt__bar {
-  fill: #d9d6cd;
-}
-.lf-bolt {
-  transform: translateX(0);
-  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
-}
-.lockface[data-state="unlocked"] .lf-bolt {
-  transform: translateX(-48px);
-}
-.lockface[data-state="unlocked"] .lf-accent {
-  stroke: var(--sim-signal);
-}
-.lockface[data-door="open"] .lf-frame {
-  transform: translateX(8px);
+.lockface__meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
 }
 .lockface__cap {
-  margin-top: var(--s2);
-  font-size: 12px;
   letter-spacing: 0.18em;
   color: var(--sim-muted);
 }
 .lockface__bolt {
-  font-size: 12px;
   color: var(--sim-ink-2);
 }
 .lockface__stop {
   position: absolute;
   inset: 0;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -272,8 +256,7 @@ button {
 }
 
 /* GEC-M4 · 本地设备示意 */
-.m4-hardware{display:block;height:auto;max-width:100%}
-.m4-hardware.m4-sim{width:min(100%,clamp(190px,36vh,264px))}
+.m4-hardware{display:block}
 .m4-hardware .m4-jamb,.m4-hardware .m4-bolt{transition:transform 180ms ease-out}
 .m4-hardware .m4-ring,.m4-hardware .m4-light{transition:stroke 130ms,fill 130ms}
 .lockface[data-door="open"] .m4-jamb{transform:translateX(22px)}
@@ -283,44 +266,57 @@ button {
 .m4-hardware .m4-ring{stroke:var(--m4-light,#ff883f)}
 .m4-hardware .m4-light{fill:var(--m4-light,#ff883f)}
 @media(prefers-reduced-motion:reduce){.m4-hardware *{transition:none!important}}
-/* 按键 */
-.keypad {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--s2);
-  width: 100%;
-  max-width: none;
-}
+/* 锁面 16 键：半透明键帽叠在玻璃面上，热区与网格单元等大 */
 .key {
-  min-height: clamp(46px, 6.4vh, 56px);
-  background: var(--sim-paper-2);
-  border: 1px solid var(--sim-rule-strong);
-  border-radius: var(--radius);
-  font-size: 20px;
-  font-family: var(--sim-mono);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  line-height: 1;
+  touch-action: manipulation;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 1px;
-  transition: background var(--motion), transform 120ms;
+  border: 1px solid rgba(214, 218, 220, 0.24);
+  border-radius: 9px;
+  background: rgba(230, 234, 236, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  color: #f7f6f1;
+  font-family: var(--sim-mono);
+  font-size: 22px;
+  font-weight: 500;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
 .key small {
   font-family: var(--sim-font);
-  font-size: 10px;
-  color: var(--sim-muted);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: rgba(226, 228, 226, 0.68);
 }
-.key:hover {
-  background: #e9e6dd;
+.key:hover:not(:disabled) {
+  background: rgba(230, 234, 236, 0.16);
+  border-color: rgba(230, 234, 236, 0.36);
 }
-.key:active {
-  transform: translateY(1px);
+.key:active:not(:disabled),
+.key.is-pressed:not(:disabled) {
+  background: rgba(255, 120, 45, 0.34);
+  border-color: var(--sim-accent);
+  box-shadow: inset 0 0 0 1px rgba(255, 186, 140, 0.55);
+}
+.key:focus-visible {
+  outline: none;
+  border-color: var(--sim-accent);
+  box-shadow: inset 0 0 0 2px #f7f6f1, inset 0 0 0 3px rgba(18, 17, 15, 0.6);
+  background: rgba(230, 234, 236, 0.18);
 }
 .key:disabled {
-  opacity: 0.45;
+  opacity: 0.38;
   cursor: not-allowed;
 }
-.key:focus-visible,
 .btn:focus-visible,
 .select:focus-visible,
 .input:focus-visible,
@@ -381,8 +377,7 @@ button {
   padding: 0 10px;
   font-size: 13px;
 }
-button.btn[data-door].is-active,
-button.btn[data-key].is-active {
+button.btn[data-door].is-active {
   border-color: var(--sim-ink);
   background: var(--sim-paper-2);
 }
@@ -538,14 +533,14 @@ button.btn[data-key].is-active {
 }
 
 /* ── 响应式 ───────────────────────────────────────── */
-/* 半屏（640～1023）：保留左锁右控两栏，日志仍在右栏；压缩留白与锁图 */
+/* 半屏（640～1023）：保留左锁右控两栏，左列不少于 316px、右列不少于 288px */
 @media (max-width: 1023px) {
   .stage {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--s4);
+    grid-template-columns: minmax(316px, 1fr) minmax(288px, 1fr);
+    gap: var(--s3);
     max-width: none;
     margin-top: var(--s4);
-    padding: 0 var(--s4) var(--s5);
+    padding: 0 var(--s3) var(--s5);
   }
   .headline {
     column-gap: var(--s3);
@@ -554,24 +549,8 @@ button.btn[data-key].is-active {
   .headline__state {
     font-size: 2rem;
   }
-  .lockrow {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    gap: var(--s3);
-    margin-top: var(--s2);
-  }
-  .lockface .m4-hardware.m4-sim {
-    width: min(100%, 144px);
-  }
-  .keypad {
-    gap: 6px;
-  }
-  .key {
-    min-height: 46px;
-    font-size: 18px;
-  }
-  .key small {
-    font-size: 9px;
+  .lockface {
+    margin: var(--s2) 0 0;
   }
   .env .row {
     grid-template-columns: 3.6em minmax(0, 1fr);
@@ -614,8 +593,9 @@ button.btn[data-key].is-active {
     margin-top: var(--s3);
     padding: 0 16px var(--s5);
   }
-  .lockface .m4-hardware.m4-sim {
-    width: min(100%, 150px);
+  .lockface {
+    /* 320 窄屏：仅锁面局部伸入页边距，保证锁体可用宽度不低于 316px */
+    margin-inline: min(0px, calc((100% - 316px) / 2));
   }
   .row {
     grid-template-columns: 3.6em minmax(0, 1fr);

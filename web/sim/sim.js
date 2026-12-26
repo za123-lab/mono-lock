@@ -201,7 +201,7 @@ function resetInstance() {
   for (const el of [els.dSeq, els.dNow, els.dAuthCode, els.dFail, els.dAttempts, els.dDeny, els.dDeadline, els.dVoice]) {
     el.textContent = "—";
   }
-  for (const b of document.querySelectorAll("[data-door]")) b.classList.remove("is-active");
+  for (const b of document.querySelectorAll("button[data-door]")) b.classList.remove("is-active");
 }
 
 function send(line) {
@@ -228,7 +228,7 @@ function setAlive(alive) {
   els.stopOverlay.hidden = alive;
   const disable = !alive;
   for (const el of document.querySelectorAll(
-    "[data-key], [data-door], [data-adv], #card-btn, #finger-btn, #card-sel, #finger-sel, #pause-btn, #raw-input, #raw-form button[type=submit]"
+    "[data-key], button[data-door], [data-adv], #card-btn, #finger-btn, #card-sel, #finger-sel, #pause-btn, #raw-input, #raw-form button[type=submit]"
   )) {
     el.disabled = disable;
   }
@@ -263,7 +263,7 @@ function applySnapshot(d) {
   els.envTime.textContent = `运行 ${fmtClock(d.nowMs)}`;
   els.beepVal.textContent = d.beep === "on" ? "鸣响" : "静止";
   els.ledVal.textContent = LED_WORD[d.rgb] || "灭";
-  for (const b of document.querySelectorAll("[data-door]")) {
+  for (const b of document.querySelectorAll("button[data-door]")) {
     const on = (d.door === "open" && b.dataset.door === "far") || (d.door === "closed" && b.dataset.door === "near");
     b.classList.toggle("is-active", on);
   }
@@ -336,10 +336,18 @@ function pushLog(t, text, cls) {
 }
 
 /* ── 交互 ─────────────────────────────────────────── */
+/* 键帽短时橙色反馈；只做样式，不新增命令入口。 */
+function flashKey(btn) {
+  if (!btn || btn.disabled) return;
+  btn.classList.add("is-pressed");
+  clearTimeout(btn._pressTimer);
+  btn._pressTimer = setTimeout(() => btn.classList.remove("is-pressed"), 130);
+}
+
 els.keypad.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-key]");
   if (!btn) return;
-  send(`key ${btn.dataset.key}`);
+  if (send(`key ${btn.dataset.key}`)) flashKey(btn);
 });
 
 /* 按钮/链接保持原生 Enter、Space 激活；仅无交互元素聚焦时启用键盘快捷输入。 */
@@ -358,7 +366,9 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "#") token = "#";
   if (token) {
     e.preventDefault();
-    send(`key ${token}`);
+    if (send(`key ${token}`)) {
+      flashKey([...els.keypad.querySelectorAll("[data-key]")].find((b) => b.dataset.key === token));
+    }
   }
 });
 
@@ -381,7 +391,7 @@ els.cardBtn.addEventListener("click", () => {
 
 els.fingerBtn.addEventListener("click", () => send(`finger ${els.fingerSel.value}`));
 
-document.querySelectorAll("[data-door]").forEach((btn) => {
+document.querySelectorAll("button[data-door]").forEach((btn) => {
   btn.addEventListener("click", () => send(`door ${btn.dataset.door}`));
 });
 
