@@ -26,6 +26,7 @@ extern volatile uint32_t g_integ_inited;   /* 1=外设已初始化 */
 extern volatile uint32_t g_integ_attempts; /* 认证尝试次数 */
 extern volatile uint32_t g_integ_ok;       /* 成功开锁次数 */
 extern volatile uint32_t g_integ_deny;     /* 拒绝次数（含锁定期） */
+extern volatile uint32_t g_integ_ev_err;   /* 05 事件窗口写入失败累计次数（每次写失败另出 EVW 串口行） */
 
 /*
  * 主机模拟器只读快照（仅 LOCK_INTEG 构建链接；板端不使用）。
@@ -88,6 +89,9 @@ uint32_t lock_integ_temp_count(void);
 
 /* 撤销卡/指纹页凭据（管理员在线由入口临时置位，成功后落盘；落盘失败回滚并返回错误）。 */
 int lock_integ_card_remove_uid(const uint8_t *uid, uint8_t uid_len);
+/* 维护/测试登记：指定 userId 建人员与按 UID（4/7/10 字节）绑卡，落盘失败回滚内存新增。 */
+int lock_integ_user_add_with_id(uint32_t user_id, const char *name);
+int lock_integ_card_add_uid(const uint8_t *uid, uint8_t uid_len, uint32_t user_id);
 int lock_integ_fp_remove_page(uint16_t page);
 
 /* 只读观测。 */

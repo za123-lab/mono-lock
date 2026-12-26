@@ -54,6 +54,7 @@ volatile uint32_t g_integ_inited;
 volatile uint32_t g_integ_attempts;
 volatile uint32_t g_integ_ok;
 volatile uint32_t g_integ_deny;
+volatile uint32_t g_integ_ev_err;
 
 static keypad_matrix_t  s_mat;
 static keypad_events_t  s_mev;
@@ -216,6 +217,56 @@ static void integ_alert_sink(void *ctx, uint16_t events, uint32_t now_ms)
     integ_send_line(p);
 }
 
+/* 05 事件写失败脱敏报告：只带方法字母，不含卡号/凭据输入值。 */
+static void integ_report_event_write_err(char mch)
+{
+    size_t p = 0u;
+
+    p = ap_str(s_line, sizeof(s_line), p, "EVW m=");
+    if ((p + 1u) < sizeof(s_line)) { s_line[p] = mch; }
+    p++;
+    p = ap_str(s_line, sizeof(s_line), p, " err=1\r\n");
+    integ_send_line(p);
+}
+
+/*
+ * 统一写 05 事件窗口并核查返回值（0 = 写入失败，事件号未推进）：
+ * - 仅「刷卡且真实开锁成功」（result==OK 且 method==CARD）调 lock_event_window_record_uid，
+ *   传原始 UID 字节与实际长度（4/7/10，保留前导零与字节序，不做整数截断）；
+ * - 其余（含刷卡拒绝/锁定/通知失败）走 lock_event_window_record，且 R 的 cred_ref 强制 0，
+ *   事件窗口内部也不保存真实卡号（uid 为全零占位），TCP DENY 由适配层省略 uid；
+ * - 写失败异常处理：unlock 通知已入队成功时不回滚 s_auth（避免门已动作而状态倒退），
+ *   改为累加 g_integ_ev_err 并输出脱敏行 `EVW m=<m> err=1`，不静默吞掉丢事件。
+ */
+static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
+                                   uint32_t person, uint32_t cred_ref,
+                                   uint8_t result, const uint8_t *uid,
+                                   uint8_t uid_len)
+{
+    uint64_t ev_id;
+
+    if ((ev_method == (uint8_t)LOCK_EVENT_METHOD_CARD) &&
+        (result == (uint8_t)LOCK_EVENT_RESULT_OK))
+    {
+        ev_id = lock_event_window_record_uid(&s_evwin, (uint64_t)now, ev_method,
+            person, uid, uid_len, result, 0u); /* 无 RTC：time_trusted=0，occurred 用单调毫秒 */
+    }
+    else
+    {
+        uint32_t ref = (ev_method == (uint8_t)LOCK_EVENT_METHOD_CARD) ? 0u : cred_ref;
+
+        ev_id = lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, ref,
+            result, 0u);
+    }
+
+    if (ev_id == 0u)
+    {
+        g_integ_ev_err++;
+        integ_report_event_write_err(mch);
+    }
+    return ev_id;
+}
+
 /* ---------------- 声光反馈 ---------------- */
 
 static void integ_beep(uint32_t now, uint32_t ms)
@@ -259,7 +310,7 @@ static void integ_queue_tts(uint8_t id)
 /* 一次已交 lock_auth 的认证结果（成功/失败计数语义保持基线）。 */
 static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
                           int credential_ok, uint32_t now, uint32_t person,
-                          uint32_t cred_ref)
+                          uint32_t cred_ref, const uint8_t *uid, uint8_t uid_len)
 {
     lock_auth_t auth_before;
     int fired;
@@ -313,17 +364,18 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
     }
 
     /* 05 事件：仅真实触发开锁裁决且通知 Lock 任务成功入队才记一次 UNLOCK（OK）；
+     * 刷卡 OK 才由 integ_record_event 走 record_uid 写入完整原始 UID；
      * 窗口内重复正确凭据按不续期忽略（不写事件）；锁定期正确凭据、凭据错误、
-     * 以及触发但通知入队失败均未成功开锁，按 docs/04 记 DENY，不再用 credential_ok 充当成功。 */
+     * 以及触发但通知入队失败均未成功开锁，按 docs/04 记 DENY 且不携带真实卡号。 */
     if (fired != 0 && notified != 0)
     {
-        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
-            (uint8_t)LOCK_EVENT_RESULT_OK, 0u); /* SIM/板端无 RTC：time_trusted=0，occurred 用单调毫秒 */
+        (void)integ_record_event(ev_method, mch, now, person, cred_ref,
+            (uint8_t)LOCK_EVENT_RESULT_OK, uid, uid_len);
     }
     else if ((fired != 0) || (lock_auth_is_locked_out(&s_auth) != 0) || (credential_ok == 0))
     {
-        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
-            (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+        (void)integ_record_event(ev_method, mch, now, person, cred_ref,
+            (uint8_t)LOCK_EVENT_RESULT_DENY, NULL, 0u);
     }
     /* 通知失败时实际未放行，IA 报 ok=0（不沿用 credential_ok 造成“未开门却 ok=1”）。 */
     integ_report_attempt(mch, (fired != 0 && notified == 0) ? 0 : credential_ok);
@@ -342,8 +394,8 @@ static void integ_reject_noauth(char mch, uint8_t ev_method, uint32_t now, uint3
     {
         integ_report_store_error(mch);
     }
-    (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, 0u,
-        (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+    (void)integ_record_event(ev_method, mch, now, person, 0u,
+        (uint8_t)LOCK_EVENT_RESULT_DENY, NULL, 0u);
     integ_report_attempt(mch, 0);
 }
 
@@ -356,8 +408,8 @@ static void integ_ignored(char mch, uint8_t ev_method, uint32_t now, int locked)
     {
         g_integ_deny++;
         integ_queue_tts((uint8_t)TTS_ID_LOCKED);
-        (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, 0u, 0u,
-            (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
+        (void)integ_record_event(ev_method, mch, now, 0u, 0u,
+            (uint8_t)LOCK_EVENT_RESULT_DENY, NULL, 0u);
     }
     integ_report_attempt(mch, 0);
 }
@@ -427,7 +479,7 @@ static void integ_keypad(uint32_t now)
                 uint32_t person = lock_access_pin_bound_user(&s_access);
                 s_last_person = person;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 1, now,
-                              person, 0u);
+                              person, 0u, NULL, 0u);
             }
             else if ((dec == LOCK_PIN_AUTH_TEMP_UNLIMITED) ||
                      (dec == LOCK_PIN_AUTH_TEMP_FINITE))
@@ -438,7 +490,7 @@ static void integ_keypad(uint32_t now)
             {
                 s_last_person = 0u;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 0, now,
-                              0u, 0u);
+                              0u, 0u, NULL, 0u);
             }
             else
             {
@@ -479,13 +531,13 @@ static void integ_keypad(uint32_t now)
                 s_last_person = person;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, (is_temp != 0) ? 'T' : 'P',
                               is_temp ? LOCK_EVENT_METHOD_TEMP : LOCK_EVENT_METHOD_PIN,
-                              1, now, person, 0u);
+                              1, now, person, 0u, NULL, 0u);
             }
             else if (dec == LOCK_PIN_AUTH_DENIED)
             {
                 s_last_person = 0u;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, 0, now,
-                              0u, 0u);
+                              0u, 0u, NULL, 0u);
             }
             else
             {
@@ -540,12 +592,12 @@ static void integ_finger(uint32_t now)
             s_last_person = 0u;
         }
         integ_attempt(LOCK_AUTH_METHOD_FINGER, 'F', LOCK_EVENT_METHOD_FP, found, now,
-                      (found != 0) ? person : 0u, ref);
+                      (found != 0) ? person : 0u, ref, NULL, 0u);
     }
     else if (fr == (int)FP_AUTH_FAIL)
     {
         s_last_person = 0u;
-        integ_attempt(LOCK_AUTH_METHOD_FINGER, 'F', LOCK_EVENT_METHOD_FP, 0, now, 0u, 0u);
+        integ_attempt(LOCK_AUTH_METHOD_FINGER, 'F', LOCK_EVENT_METHOD_FP, 0, now, 0u, 0u, NULL, 0u);
     }
     else
     {
@@ -593,7 +645,7 @@ static void integ_rfid(uint32_t now)
             s_last_person = 0u;
         }
         integ_attempt(LOCK_AUTH_METHOD_CARD, 'R', LOCK_EVENT_METHOD_CARD, ok, now,
-                      (ok != 0) ? person : 0u, 0u);
+                      (ok != 0) ? person : 0u, 0u, uid, uid_len);
     }
     /* RFID_EV_REMOVED：移卡不动作。 */
 }
@@ -749,6 +801,7 @@ static void integ_init(uint32_t now)
 
     lock_auth_init(&s_auth, now);
     lock_event_window_init(&s_evwin); /* 05 事件窗口 */
+    g_integ_ev_err = 0u;
 
     /* 02 人员/卡/指纹/PIN/临时策略：NULL store=纯内存演示；读失败/格式错误=空+失败关闭。 */
     acc_rc = lock_access_init(&s_access, s_access_store);
@@ -1021,6 +1074,45 @@ int lock_integ_get_peek(void)
 uint32_t lock_integ_temp_count(void)
 {
     return (uint32_t)lock_pin_policy_count(&s_pin);
+}
+
+int lock_integ_user_add_with_id(uint32_t user_id, const char *name)
+{
+    lock_access_rc_t rc;
+
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_user_add_with_id(&s_access, user_id, name);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        /* 新建人员失败回滚由 user_delete 可能触发解绑；仅在首次新增落盘失败时撤销新增槽位。 */
+        if (rc != LOCK_ACCESS_OK) { (void)lock_access_user_delete(&s_access, user_id); }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    return (int)rc;
+}
+
+int lock_integ_card_add_uid(const uint8_t *uid, uint8_t uid_len, uint32_t user_id)
+{
+    lock_access_rc_t rc;
+
+    if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (uid == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_card_add(&s_access, uid, uid_len, user_id);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if (rc != LOCK_ACCESS_OK)
+        {
+            /* 落盘失败：回滚内存新增，保持与旧快照一致，不把未落盘凭据当可用。 */
+            (void)lock_access_card_remove(&s_access, uid, uid_len);
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    return (int)rc;
 }
 
 int lock_integ_card_remove_uid(const uint8_t *uid, uint8_t uid_len)

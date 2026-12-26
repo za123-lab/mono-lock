@@ -843,6 +843,201 @@ static void scenario_s10_event_reconcile(void)
     sim_store_set_enabled(1);
 }
 
+/* S11：刷卡事件真实 UID 保真（4/7/10 字节、前导零、人员归属）与拒绝/锁定/通知失败零泄露。 */
+static const uint8_t CARD_LEAD4[4]  = { 0x00u, 0xA5u, 0x00u, 0x5Bu };
+static const uint8_t CARD_UID7[7]   = { 0x04u, 0x8Au, 0x2Bu, 0xC1u, 0xD2u, 0xE3u, 0x00u };
+static const uint8_t CARD_UID10[10] = { 0x00u, 0x1Bu, 0x2Cu, 0x3Du, 0x4Eu,
+                                        0x5Fu, 0x60u, 0x71u, 0x82u, 0x93u };
+
+static int event_uid_not_equal(const lock_event_t *e, const uint8_t *uid, uint8_t len)
+{
+    return (memcmp(e->uid, uid, len) != 0) ? 1 : 0;
+}
+
+static void scenario_s11_rfid_uid_record(void)
+{
+    lock_event_t e;
+    lock_event_window_t w_local;
+    sim_snapshot_t s;
+    char json[256];
+    uint32_t n;
+
+    fprintf(stderr, "== S11 刷卡事件真实 UID（4/7/10 字节/前导零/归属）与零泄露回归 ==\n");
+    sim_store_set_enabled(0);
+
+    /* A. 前导零 4 字节卡 + 非零人员归属 + 持续贴卡抑制 + 移开再贴 */
+    sim_reset();
+    sim_flush_events();
+    chk("S11-A 建人员 4242 成功", lock_integ_user_add_with_id(4242u, "User4242") == 0);
+    chk("S11-A 登记前导零 4 字节卡成功", lock_integ_card_add_uid(CARD_LEAD4, 4u, 4242u) == 0);
+    sim_card_present(CARD_LEAD4, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    n = lock_integ_event_count();
+    memset(&e, 0, sizeof(e));
+    chk("S11-A 前导零卡产生 1 条窗口事件", (n == 1u) && (lock_integ_event_peek_at(0u, &e) == 0));
+    chk("S11-A R 成功事件 uid_len=4 且逐字节含前导零相等",
+        (e.method == LOCK_EVENT_METHOD_CARD) && (e.result == LOCK_EVENT_RESULT_OK) &&
+        (e.uid_len == 4u) && (memcmp(e.uid, CARD_LEAD4, 4u) == 0));
+    chk("S11-A 人员归属 person_id=4242 且时间可信标志保留为 0",
+        (e.person_id == 4242u) && (e.time_trusted == 0u));
+    chk("S11-A 正常写事件零异常（g_integ_ev_err=0）",
+        (g_integ_ev_err == 0u) && (sim_uart_log_contains("EVW ") == 0));
+
+    sim_advance_ms(5200u); /* 卡不拿开，超过 5 s 窗口 */
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S11-A 持续贴卡越过 5 s 不重复授权也不新增事件",
+        (lock_integ_event_count() == 1u) && (s.unlock_notify == 1u) &&
+        (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE));
+    sim_card_remove();
+    sim_advance_ms(400u);
+    sim_card_present(CARD_LEAD4, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    n = lock_integ_event_count();
+    memset(&e, 0, sizeof(e));
+    (void)lock_integ_event_peek_at(1u, &e);
+    chk("S11-A 移开再贴且窗口已过：新增第 2 条真实 UID 事件",
+        (n == 2u) && (e.id == 2u) && (e.result == LOCK_EVENT_RESULT_OK) &&
+        (e.uid_len == 4u) && (memcmp(e.uid, CARD_LEAD4, 4u) == 0));
+    sim_card_remove();
+    sim_advance_ms(400u);
+
+    /* B. 7 字节与 10 字节卡端到端（integ_rfid → integ_attempt → 事件窗口） */
+    sim_reset();
+    sim_flush_events();
+    (void)lock_integ_user_add_with_id(4242u, "User4242");
+    chk("S11-B 登记 7 字节卡成功", lock_integ_card_add_uid(CARD_UID7, 7u, 4242u) == 0);
+    chk("S11-B 登记 10 字节卡成功", lock_integ_card_add_uid(CARD_UID10, 10u, 4242u) == 0);
+    sim_card_present(CARD_UID7, 7u);
+    sim_advance_ms(120u);
+    sim_card_remove();
+    sim_advance_ms(5300u); /* 移卡并跨过 5 s 授权窗口 */
+    sim_card_present(CARD_UID10, 10u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    n = lock_integ_event_count();
+    memset(&e, 0, sizeof(e));
+    (void)lock_integ_event_peek_at(0u, &e);
+    chk("S11-B 7 字节卡 UNLOCK 保留完整 7 字节与末尾 00",
+        (n == 2u) && (e.result == LOCK_EVENT_RESULT_OK) && (e.uid_len == 7u) &&
+        (memcmp(e.uid, CARD_UID7, 7u) == 0) && (e.person_id == 4242u));
+    memset(&e, 0, sizeof(e));
+    (void)lock_integ_event_peek_at(1u, &e);
+    chk("S11-B 10 字节卡 UNLOCK 保留前导 00 与完整 10 字节（未截成 4 字节）",
+        (e.result == LOCK_EVENT_RESULT_OK) && (e.uid_len == 10u) &&
+        (memcmp(e.uid, CARD_UID10, 10u) == 0) && (e.person_id == 4242u));
+    chk("S11-B 长卡全程写事件零失败", g_integ_ev_err == 0u);
+
+    /* C. 陌生卡拒绝不暴露卡号（C 窗口内部与格式化 JSON 均不含输入 UID） */
+    sim_reset();
+    sim_flush_events();
+    sim_card_present(CARD_X, 4u);
+    sim_advance_ms(120u);
+    sim_card_remove();
+    sim_advance_ms(300u);
+    sim_flush_events();
+    memset(&e, 0, sizeof(e));
+    n = lock_integ_event_count();
+    if ((n >= 1u) && (lock_integ_event_peek_at(n - 1u, &e) == 0) &&
+        (lock_event_window_format_event(&e, json, sizeof(json)) > 0))
+    {
+        chk("S11-C 陌生卡只记 DENY 无 UNLOCK 且窗口 uid 非陌生卡号",
+            (e.method == LOCK_EVENT_METHOD_CARD) && (e.result == LOCK_EVENT_RESULT_DENY) &&
+            (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u) &&
+            (event_uid_not_equal(&e, CARD_X, 4u) != 0) && (strstr(json, "11223344") == NULL));
+    }
+    else
+    {
+        chk("S11-C 陌生卡只记 DENY 无 UNLOCK 且窗口 uid 非陌生卡号", 0);
+    }
+
+    /* D. 通知失败与锁定期：已登记卡均不暴露卡号、不记 OK、不增成功计数 */
+    sim_reset();
+    sim_flush_events();
+    chk("S11-D 预登记 user 4242 与 10 字节卡成功",
+        (lock_integ_user_add_with_id(4242u, "User4242") == 0) &&
+        (lock_integ_card_add_uid(CARD_UID10, 10u, 4242u) == 0));
+    sim_fail_unlock_notify(1);
+    sim_card_present(CARD_UID10, 10u);
+    sim_advance_ms(120u);
+    sim_card_remove();
+    sim_advance_ms(300u);
+    sim_fail_unlock_notify(0);
+    sim_flush_events();
+    sim_snapshot(&s);
+    memset(&e, 0, sizeof(e));
+    n = lock_integ_event_count();
+    if ((n >= 1u) && (lock_integ_event_peek_at(n - 1u, &e) == 0) &&
+        (lock_event_window_format_event(&e, json, sizeof(json)) > 0))
+    {
+        chk("S11-D 已登记长卡通知失败：状态回滚且记 DENY 不暴露卡号",
+            (s.ok == 0u) && (s.unlock_notify == 0u) && (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) &&
+            (e.result == LOCK_EVENT_RESULT_DENY) &&
+            (event_uid_not_equal(&e, CARD_UID10, 10u) != 0) &&
+            (strstr(json, "001B2C3D4E5F60718293") == NULL) && (g_integ_ev_err == 0u));
+    }
+    else
+    {
+        chk("S11-D 已登记长卡通知失败：状态回滚且记 DENY 不暴露卡号", 0);
+    }
+
+    sim_reset();
+    sim_flush_events();
+    {
+        uint8_t i;
+        for (i = 0u; i < 5u; i++)
+        {
+            type_pin_hash("000000");
+            sim_advance_ms(2100u);
+            sim_flush_events();
+        }
+    }
+    sim_card_present(CARD_A, 4u); /* 锁定期内已登记正确卡 */
+    sim_advance_ms(120u);
+    sim_card_remove();
+    sim_advance_ms(200u);
+    sim_flush_events();
+    n = lock_integ_event_count();
+    {
+        int found_deny_r_no_uid = 0;
+        uint32_t idx;
+        for (idx = 0u; idx < n; idx++)
+        {
+            if ((lock_integ_event_peek_at(idx, &e) == 0) &&
+                (e.method == LOCK_EVENT_METHOD_CARD) && (e.result == LOCK_EVENT_RESULT_DENY) &&
+                (event_uid_not_equal(&e, CARD_A, 4u) != 0))
+            {
+                found_deny_r_no_uid = 1;
+            }
+        }
+        chk("S11-D 锁定期内已登记正确卡记 DENY 且不含卡号、UNLOCK 总数为 0",
+            (found_deny_r_no_uid != 0) && (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u));
+    }
+
+    /* E. 解锁窗口内刷卡不续期、不新增事件；record_uid 非法长度返回值契约 */
+    sim_reset();
+    sim_flush_events();
+    type_pin_hash("123456");
+    sim_advance_ms(100u);
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(120u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S11-E 5 s 窗口内刷已登记卡不新增 UNLOCK 事件也不误记 DENY",
+        (lock_integ_event_count() == 1u) && (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 1u) &&
+        (s.unlock_notify == 1u) && (s.ok == 1u));
+    sim_card_remove();
+
+    lock_event_window_init(&w_local);
+    chk("S11-E record_uid 拒绝非 4/7/10 长度（返回 0 且不推进事件号高水位）",
+        (lock_event_window_record_uid(&w_local, 100u, LOCK_EVENT_METHOD_CARD, 4242u,
+                                      CARD_UID7, 6u, LOCK_EVENT_RESULT_OK, 0u) == 0u) &&
+        (w_local.last_id == 0u) && (lock_event_window_count(&w_local) == 0u));
+    chk("S11-E 本场景写事件零异常", g_integ_ev_err == 0u);
+}
+
 static int run_tests(void)
 {
     fprintf(stderr, "[sim] 链接真实固件：lock_integ.c / lock_auth.c / lock_access.c / lock_pin_policy.c /\n");
@@ -860,8 +1055,9 @@ static int run_tests(void)
     scenario_s8_demo_null_store();
     scenario_s9_alert_dnd();
     scenario_s10_event_reconcile();
+    scenario_s11_rfid_uid_record();
 
-    fprintf(stderr, "\n[sim] S1~S10 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
+    fprintf(stderr, "\n[sim] S1~S11 汇总：%d 通过，%d 失败\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
 
