@@ -705,8 +705,8 @@ test("R13-R16 断网产生多条事件；重连补传全部；重复补传不重
         场景: "R13-R16 断网/重连补传/重复去重",
         notify: offline.notify, ok: offline.ok, deny: offline.deny, events: offline.events,
         recv: gw2.events.length, dedup: deduper.size, replayNew,
-        预期: "离线3条全补传；重复回放新增0；去重后3",
-        实际: `补传recv=${gw2.events.length},replayNew=${replayNew},dedup=${deduper.size}`,
+        预期: "离线3条全补传；重复回放新增0；去重后3；同毫秒不同号均保留",
+        实际: `补传recv=${gw2.events.length},replayNew=${replayNew},dedup=${deduper.size},sameMs=${sameMsDeduper.size}`,
       });
     } finally {
       dev?.close();
