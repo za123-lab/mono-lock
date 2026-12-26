@@ -823,7 +823,9 @@ test("R18 回放期间新增真实事件按事件号升序追加，顺序一致"
 /* ================================================================== */
 /* 对账表汇总输出（可复查 TSV）                                        */
 /* ================================================================== */
-test("对账表：真实整机事件回放（成功事件数==通知数；重复补传不新增入库）", () => {
+test("对账表：真实整机事件回放（成功事件数==通知数；重复补传不新增入库）",
+  { skip: fixtureReady ? false : "sim_event_source not built; run tools/run-lock_event_window_node.sh" },
+  () => {
   const outDir = path.join(ROOT, "firmware", "build", "sim");
   fs.mkdirSync(outDir, { recursive: true });
   const cols = ["场景", "notify", "ok", "deny", "events", "recv", "dedup", "replayNew", "预期", "实际"];
