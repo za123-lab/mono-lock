@@ -181,17 +181,17 @@ static void scenario_s4(void)
     at = s.attempts;
     un = s.unlock_notify;
 
-    sim_door_raw(1u);              /* 霍尔远 -> 开门 */
-    sim_advance_ms(60u);
-    sim_flush_events();
-    sim_snapshot(&s);
-    chk("S4 门磁开门不授权", (s.unlock_notify == un) && (s.attempts == at) && (s.door == 0));
-
-    sim_door_raw(0u);              /* 霍尔近 -> 关门 */
+    sim_door_raw(1u);              /* 霍尔远 -> 关门（演示约定） */
     sim_advance_ms(60u);
     sim_flush_events();
     sim_snapshot(&s);
     chk("S4 门磁关门不授权", (s.unlock_notify == un) && (s.attempts == at) && (s.door == 1));
+
+    sim_door_raw(0u);              /* 霍尔近 -> 开门（演示约定） */
+    sim_advance_ms(60u);
+    sim_flush_events();
+    sim_snapshot(&s);
+    chk("S4 门磁开门不授权", (s.unlock_notify == un) && (s.attempts == at) && (s.door == 0));
     sim_print_status();
 }
 
@@ -365,7 +365,7 @@ static void repl(void)
                 "  card present [A|B|C|D|<hex>]  贴卡（默认 A），随后推进 120ms\n"
                 "  card remove           移卡，随后推进 300ms\n"
                 "  finger match [页号]|miss|none  注入一次指纹结论（match 可指定命中页号，默认 1），随后推进 50ms\n"
-                "  door near|far         注入霍尔电平（near=关，far=开），随后推进 60ms\n"
+                "  door near|far         注入霍尔电平（near=开门，far=关门），随后推进 60ms\n"
                 "  advance <毫秒>        逐 10ms 推进模拟时间\n"
                 "  status                打印当前快照\n"
                 "  reset                 重新初始化并回到 READY\n"

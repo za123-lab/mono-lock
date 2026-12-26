@@ -37,7 +37,7 @@ static uint32_t g_now = 0u;     /* 模拟毫秒时基（每步 +10） */
 static uint32_t g_rem = 0u;     /* 不足 10 ms 的余数 */
 
 static uint16_t g_key_mask = 0u;   /* 注入的键盘触点掩码 */
-static uint8_t  g_door_raw = 0u;   /* 注入霍尔电平：0=near(关) 1=far(开) */
+static uint8_t  g_door_raw = 0u;   /* 注入霍尔电平：0=near(开门) 1=far(关门) */
 static int      g_beep_on = 0;     /* 蜂鸣器当前电平 */
 static uint8_t  g_rgb_bits = 0u;   /* 当前 RGB 逻辑位 */
 static uint8_t  g_rgb_last_color = 0u; /* 最近一次非零颜色（用于去抖事件） */
@@ -125,9 +125,10 @@ void sim_snapshot(sim_snapshot_t *out)
     out->attempts = g_integ_attempts;
     out->deny = g_integ_deny;
     out->ok = g_integ_ok;
+    /* 演示约定：磁铁靠近=开门（door=0），远离=关门（door=1）。 */
     if (h.state == HALL_STATE_UNKNOWN) { out->door = -1; }
-    else if (h.state == HALL_STATE_NEAR) { out->door = 1; }
-    else { out->door = 0; }
+    else if (h.state == HALL_STATE_NEAR) { out->door = 0; }
+    else { out->door = 1; }
     out->beep_on = g_beep_on;
     out->rgb_bits = g_rgb_bits;
     out->last_voice = g_last_voice;

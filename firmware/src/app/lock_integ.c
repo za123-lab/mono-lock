@@ -6,7 +6,7 @@
  *   - 键盘：物理扫描 + 消抖 + PIN 输入状态机，SUBMIT 时比对默认 PIN；
  *   - 指纹：fp_auth_poll 非阻塞状态机，命中/不匹配给出结论；
  *   - RFID：每 5 个 tick（50 ms）经 Bus 任务读一次卡（Bus 优先级高于本任务，事务几毫秒返回）；
- *   - 霍尔：每 tick 读一次，30 ms 去抖，仅提示门态；
+ *   - 霍尔：每 tick 读一次，30 ms 去抖，仅提示门态（演示约定：磁铁靠近=开门、远离=关门）；
  *   - 输出：RGB 按认证状态显示，蜂鸣按结果短/长鸣，TTS 播固定提示，串口输出脱敏事件行。
  * 三种认证共用 lock_auth 裁决；开锁经 rtos_app_notify_unlock 交给 Lock 任务（5 s 自动回锁）。
  */
@@ -37,7 +37,7 @@
 #define INTEG_INIT_LOOP       20U    /* 启动约 200 ms 后初始化外设（与其它 M2 镜像一致） */
 #define INTEG_RFID_PERIOD     5U     /* 每 5×10 ms = 50 ms 读一次卡 */
 #define INTEG_RFID_TIMEOUT_MS 150U   /* 单次 Bus 事务等待上限（正常 <50 ms） */
-#define INTEG_HALL_NEAR_LEVEL 0U     /* 靠近=低电平（与 M2_HALL 实板一致） */
+#define INTEG_HALL_NEAR_LEVEL 0U     /* 靠近=低电平（与 M2_HALL 实板一致）；演示语义：靠近=开门 */
 #define INTEG_HALL_DEBOUNCE   30U    /* 30 ms 三帧去抖 */
 
 volatile uint32_t g_integ_inited;
@@ -316,13 +316,15 @@ static void integ_hall(uint32_t now)
 
     if (ev == HALL_EV_NEAR)
     {
-        p = ap_str(s_line, sizeof(s_line), 0u, "DOOR near\r\n");
+        /* 演示约定：磁铁靠近=开门 */
+        p = ap_str(s_line, sizeof(s_line), 0u, "DOOR open\r\n");
         integ_send_line(p);
         integ_beep(now, 60u);
     }
     else if (ev == HALL_EV_FAR)
     {
-        p = ap_str(s_line, sizeof(s_line), 0u, "DOOR far\r\n");
+        /* 演示约定：磁铁远离=关门 */
+        p = ap_str(s_line, sizeof(s_line), 0u, "DOOR closed\r\n");
         integ_send_line(p);
     }
 }

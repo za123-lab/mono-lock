@@ -25,7 +25,7 @@ typedef struct
     uint32_t deny;           /* g_integ_deny */
     uint32_t ok;             /* g_integ_ok */
     uint32_t deadline_ms;    /* 当前状态截止时刻 */
-    int door;                /* -1=未知 0=开 1=关（near=关） */
+    int door;                /* -1=未知 0=开门 1=关门（near=开，far=关） */
     int beep_on;             /* 1=蜂鸣中 */
     uint8_t rgb_bits;        /* 当前逻辑颜色位 bit0=R,bit1=G,bit2=B */
     int last_voice;          /* 最近一次 TTS 提示编号，-1=无 */
@@ -57,7 +57,7 @@ void sim_card_present(const uint8_t *uid, uint8_t len);
 void sim_card_remove(void);
 void sim_finger(int result);          /* FP_AUTH_OK/FAIL/NONE 一次性待取结论 */
 void sim_finger_page(int result, uint16_t page); /* 同上，并指定命中页号（FP_AUTH_OK 时生效） */
-void sim_door_raw(uint8_t raw);       /* 0=near(关) 1=far(开) */
+void sim_door_raw(uint8_t raw);       /* 0=near(开门) 1=far(关门) */
 
 /* 日志包含性检查（用于断言日志不含 PIN 明文）。 */
 int sim_uart_log_contains(const char *needle);
