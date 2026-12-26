@@ -25,6 +25,17 @@
  *
  * 其余的 02 接口（lock_access_init/sim_store 等）由 01 负责，本层不接管存储初始化。
  *
+ * 持久模式约束（独立验收整改）：有限次临时码必须「02 持久化就绪」才可能授权——
+ *   未绑定 store、store 无 write 回调、写入失败或结果未知，一律不放行有限码
+ *   （authenticate 返回 granted=0、store_error=1；普通码/不限次临时码不受影响）。
+ *   本层不掩盖 02「NULL store flush 返回 OK」的演示语义，而是在桥接层先行拦截。
+ *
+ * 栈风险整改（独立验收整改）：`load` 与 `sync_store` 原各在栈上声明两份快照（各 sizeof 1924，
+ *   合计约 3.9 KB，超出 Input 任务约 2 KB 栈）。现改为「受保护的调用方工作区」：
+ *   两份快照工作区常驻于调用方持有的 `lock_pin_bridge_t`（.bss），函数栈仅剩指针级；
+ *   `ws_busy` 做重入保护（嵌套/回调重入时返回错误而不破坏工作区）。此为主机估计，
+ *   ARMCC5 实际栈用量待 Keil 构建复核。
+ *
  * 说明：本层为纯 C、无 HAL/RTOS/动态分配；实现用
  *   `#if defined(LOCK_INTEG) || defined(LOCK_PIN_BRIDGE_HOST_TEST)` 双重保护，
  *   默认固件构建不编入，保持默认镜像零回归。正式整机接入由 01 在 lock_integ 内调用。
@@ -35,6 +46,12 @@ typedef struct
     lock_pin_policy_t *pin;    /* 03 策略实例（01 持有） */
     lock_access_t     *access; /* 02 准入实例（01 已 init，含真实 store） */
     uint32_t           rand_seq; /* 内部确定性随机源计数（演示/主机；生产可由 01 注入安全随机） */
+
+    /* 受保护的转换工作区：两份完整快照常驻调用方持有的本结构（.bss），
+     * 避免 load/sync 每次在栈上开约 3.9 KB。01 声明本结构时请用 static（勿放栈）。 */
+    lock_access_policy_snapshot_t w_acc;  /* 02 快照中转 */
+    lock_pin_policy_snapshot_t    w_pin;  /* 03 快照中转 */
+    uint8_t                       ws_busy; /* 1=工作区被占用（重入保护） */
 } lock_pin_bridge_t;
 
 /* 一次提交的编排结果。decision/deny_reason 为 03 原始裁决。
@@ -81,8 +98,10 @@ lock_pin_auth_decision_t lock_pin_bridge_authenticate(
     uint32_t now_ms,
     lock_pin_bridge_result_t *out);
 
-/* 创建临时码（TEMPPW ADD）：03 temp_add → 整份快照经 02 落盘。返回 03 状态；
- * 持久化结果写入 *store_rc（0=成功；!=OK=落盘失败，已回滚内存新增项，调用方以 store_rc 为准）。 */
+/* 创建临时码（TEMPPW ADD）：03 temp_add → 整份快照经 02 落盘。
+ * 双返回值：返回 03 业务状态（LOCK_PIN_TEMP_*）；持久化结果写入 *store_rc（lock_access_rc_t）。
+ * 成功判定必须两者同时满足：status==LOCK_PIN_TEMP_OK 且 store_rc==LOCK_ACCESS_OK。
+ * 落盘失败时已回滚内存新增项；建议调用方统一用下方 lock_pin_bridge_temp_succeeded() 判成功。 */
 lock_pin_temp_status_t lock_pin_bridge_temp_add(
     lock_pin_bridge_t *b,
     const uint8_t *pin_digits, uint8_t pin_len,
@@ -91,12 +110,20 @@ lock_pin_temp_status_t lock_pin_bridge_temp_add(
     lock_pin_temp_view_t *created,
     lock_access_rc_t *store_rc);
 
-/* 按 ref 删除临时码（TEMPPW DEL）：03 temp_del → 落盘。持久化失败时用备份回滚内存。
- * 返回 03 状态（NOT_FOUND 等）；持久化结果写入 *store_rc。 */
+/* 按 ref 删除临时码（TEMPPW DEL）：03 temp_del → 落盘。落盘失败时由 02 内存态重新 load 回滚
+ * （删除不生效）。返回 03 业务状态；持久化结果写入 *store_rc。成功判定同上（两者同时满足）。 */
 lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char *ref,
                                                 lock_access_rc_t *store_rc);
 
 /* 设置防窥（虚位）开关并落盘。返回 0 成功；<0 失败（落盘失败时回滚内存）。需管理员在线。 */
 int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled);
+
+/* 创建/删除的「单一业务结果」便捷判定：仅当 03 状态与 02 持久化结果都成功才为 1。
+ * 01 用它即可避免只看 status 忽略 store_rc 的误判。 */
+static inline int lock_pin_bridge_temp_succeeded(lock_pin_temp_status_t status,
+                                                 lock_access_rc_t store_rc)
+{
+    return (status == LOCK_PIN_TEMP_OK) && (store_rc == LOCK_ACCESS_OK);
+}
 
 #endif /* LOCK_PIN_BRIDGE_H */

@@ -424,9 +424,156 @@ static void test_unlock_window_and_lockout(void)
     state_cleanup(path);
 }
 
+/* ================= 独立验收整改回归 ================= */
+
+/* 持久模式约束：未绑定 store 或 store 无 write 回调时，有限码不得授权（对齐独立探针
+ * probe.log「missing store: granted=1」缺陷）。普通码/不限次码不受影响，随后恢复后端可正常核销。 */
+static void test_persist_not_ready_blocks_finite(void)
+{
+    env_t e;
+    const char *path = STATE_DIR "bridge_persist_ready.dat";
+    lock_pin_bridge_result_t r;
+    lock_pin_clock_t c = clk(T0, 1);
+    lock_pin_temp_view_t created;
+    lock_pin_temp_view_t view;
+    const uint8_t pin[6] = { 0u, 0u, 0u, 1u, 2u, 3u };
+    lock_access_store_t ro;
+
+    env_open(&e, path, 1);
+    lock_access_admin_set_online(&e.acc, 1);
+    CHECK(lock_access_pin_set(&e.acc, pin, 6u, 0u) == LOCK_ACCESS_OK);
+    CHECK(do_add(&e, "445566", T0 + 3600u, 1u, &c, &created) == LOCK_PIN_TEMP_OK);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+
+    /* 断开持久化后端：有限码匹配仍成立，但未持久化就绪 → 不授权、不扣次。 */
+    e.acc.store = NULL;
+    CHECK(do_auth(&e, "445566", &c, NULL, 2000u, &r) == LOCK_PIN_AUTH_TEMP_FINITE);
+    CHECK(r.granted == 0u && r.store_error == 1u && r.count_failure == 0u);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+    CHECK(lock_pin_policy_get(&e.pol, 0u, &view) == 1 && view.left == 1u);
+
+    /* 有 store 但缺 write 回调：同样不授权。 */
+    ro = e.base;
+    ro.write = NULL;
+    e.acc.store = &ro;
+    CHECK(do_auth(&e, "445566", &c, NULL, 2100u, &r) == LOCK_PIN_AUTH_TEMP_FINITE);
+    CHECK(r.granted == 0u && r.store_error == 1u);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+
+    /* 恢复真实后端：可正常核销一次（证明此前并未被误扣）。 */
+    e.acc.store = &e.backend;
+    CHECK(do_auth(&e, "445566", &c, NULL, 2200u, &r) == LOCK_PIN_AUTH_TEMP_FINITE);
+    CHECK(r.granted == 1u && r.left_before == 1u && r.left_after == 0u);
+    CHECK(lock_pin_policy_count(&e.pol) == 0u);
+
+    /* 重启后同一码仍拒绝（核销确已落盘）。 */
+    env_restart(&e);
+    CHECK(do_auth(&e, "445566", &c, NULL, 2300u, &r) == LOCK_PIN_AUTH_DENIED);
+
+    state_cleanup(path);
+}
+
+/* 创建/删除双返回值：业务状态(status) + 持久化结果(store_rc)；单一业务结果用
+ * lock_pin_bridge_temp_succeeded() 判定。覆盖正常、03 业务错误、写失败（回滚）。 */
+static void test_temp_add_del_double_return(void)
+{
+    env_t e;
+    const char *path = STATE_DIR "bridge_double_ret.dat";
+    lock_pin_clock_t c = clk(T0, 1);
+    lock_pin_temp_view_t v_ok;
+    lock_pin_temp_view_t v_fail;
+    lock_access_rc_t src = LOCK_ACCESS_OK;
+    lock_pin_temp_status_t st;
+    uint8_t d[8];
+    uint8_t n;
+    const uint8_t pin[6] = { 0u, 0u, 0u, 1u, 2u, 3u };
+
+    env_open(&e, path, 1);
+    lock_access_admin_set_online(&e.acc, 1);
+    CHECK(lock_access_pin_set(&e.acc, pin, 6u, 0u) == LOCK_ACCESS_OK);
+
+    /* 正常创建：两个返回值均成功，单一业务结果为真。 */
+    n = digits_of("445566", d, (uint8_t)sizeof(d));
+    st = lock_pin_bridge_temp_add(&e.br, d, n, T0 + 3600u, 1u, &c, &v_ok, &src);
+    CHECK(st == LOCK_PIN_TEMP_OK && src == LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_succeeded(st, src) == 1);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+
+    /* 写失败：status 仍是 03 成功，但 store_rc 失败；单一业务结果为假，已回滚（记录数不变）。 */
+    e.fs.fail_write = 1;
+    n = digits_of("445577", d, (uint8_t)sizeof(d));
+    st = lock_pin_bridge_temp_add(&e.br, d, n, T0 + 3600u, 1u, &c, &v_fail, &src);
+    CHECK(st == LOCK_PIN_TEMP_OK && src != LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_succeeded(st, src) == 0);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u); /* 回滚：仍只有第一条 */
+    e.fs.fail_write = 0;
+
+    /* 03 业务错误（重复临时码）：status 非 OK，store_rc 未触发，单一业务结果为假。 */
+    n = digits_of("445566", d, (uint8_t)sizeof(d));
+    src = LOCK_ACCESS_OK;
+    st = lock_pin_bridge_temp_add(&e.br, d, n, T0 + 3600u, 1u, &c, &v_fail, &src);
+    CHECK(st == LOCK_PIN_TEMP_ERR_DUPLICATE_TEMP && src == LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_succeeded(st, src) == 0);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+
+    /* 删除写失败：删除不生效（记录仍在）。 */
+    e.fs.fail_write = 1;
+    src = LOCK_ACCESS_OK;
+    st = lock_pin_bridge_temp_del(&e.br, v_ok.ref, &src);
+    CHECK(st == LOCK_PIN_TEMP_OK && src != LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_succeeded(st, src) == 0);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+    e.fs.fail_write = 0;
+
+    /* 删除成功：两个返回值均成功。 */
+    src = LOCK_ACCESS_OK;
+    st = lock_pin_bridge_temp_del(&e.br, v_ok.ref, &src);
+    CHECK(st == LOCK_PIN_TEMP_OK && src == LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_succeeded(st, src) == 1);
+    CHECK(lock_pin_policy_count(&e.pol) == 0u);
+
+    state_cleanup(path);
+}
+
+/* 工作区重入保护与错误恢复：busy 时 load/sync 返回 STATE 且不破坏工作区，复位后恢复正常。
+ * 同时确认转换工作区已内置于 bridge（两份快照不再落栈）。 */
+static void test_workspace_reentrancy_recovery(void)
+{
+    env_t e;
+    const char *path = STATE_DIR "bridge_ws.dat";
+    lock_pin_clock_t c = clk(T0, 1);
+    lock_pin_temp_view_t created;
+    const uint8_t pin[6] = { 0u, 0u, 0u, 1u, 2u, 3u };
+
+    env_open(&e, path, 1);
+    lock_access_admin_set_online(&e.acc, 1);
+    CHECK(lock_access_pin_set(&e.acc, pin, 6u, 0u) == LOCK_ACCESS_OK);
+    CHECK(do_add(&e, "445566", T0 + 3600u, 0u, &c, &created) == LOCK_PIN_TEMP_OK);
+
+    /* 工作区应内嵌于 bridge 结构（两份快照），避免每调用约 3.9 KB 栈。 */
+    CHECK(sizeof(lock_pin_bridge_t) >= (2u * sizeof(lock_pin_policy_snapshot_t)));
+
+    CHECK(e.br.ws_busy == 0u);
+    /* 模拟重入：工作区被占用时，load/sync 明确返回 STATE，不改动数据。 */
+    e.br.ws_busy = 1u;
+    CHECK(lock_pin_bridge_sync_store(&e.br, NULL) == LOCK_ACCESS_ERR_STATE);
+    CHECK(lock_pin_bridge_load(&e.br) == (int)LOCK_ACCESS_ERR_STATE);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u); /* 数据未被破坏 */
+
+    /* 复位后可恢复：连续多次 load/sync 正确（嵌套/重复调用安全）。 */
+    e.br.ws_busy = 0u;
+    CHECK(lock_pin_bridge_load(&e.br) == 0);
+    CHECK(lock_pin_policy_count(&e.pol) == 1u);
+    CHECK(lock_pin_bridge_sync_store(&e.br, NULL) == LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_load(&e.br) == 0);
+    CHECK(lock_pin_bridge_sync_store(&e.br, NULL) == LOCK_ACCESS_OK);
+
+    state_cleanup(path);
+}
+
 int main(void)
 {
-    printf("test_lock_pin_bridge: 02×03 真实接口联合测试（B1~B4 + 写失败 + 重启）\n");
+    printf("test_lock_pin_bridge: 02×03 真实接口联合测试（B1~B4 + 写失败 + 重启 + 整改回归）\n");
     test_normal_leading_zero_and_peek_default();
     test_b1_one_time_and_restart();
     test_b2_time_boundaries_and_trust();
@@ -434,6 +581,10 @@ int main(void)
     test_b4_peek();
     test_write_failure_no_grant();
     test_unlock_window_and_lockout();
+    /* 独立验收整改回归 */
+    test_persist_not_ready_blocks_finite();
+    test_temp_add_del_double_return();
+    test_workspace_reentrancy_recovery();
 
     printf("test_lock_pin_bridge: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
@@ -443,5 +594,8 @@ int main(void)
     printf("B4: peek off rejects; on matches 7..16 normal windows; temp not substring; 17 rejected; peek restored\n");
     printf("L2-writefail: consume save-fail preserves memory+disk, no grant/no failure, retry ok\n");
     printf("L2-gate: unlock window / lockout ignore, no failure count (lock_auth semantics kept)\n");
+    printf("QA-fix: no-store/no-write store blocks finite (granted=0,store_error=1); restore then consume ok\n");
+    printf("QA-fix: temp_add/del double-return checked via helper; write-fail rolls back; delete fail keeps code\n");
+    printf("QA-fix: workspace embedded (snapshots off-stack); reentrancy returns STATE; recovery ok\n");
     return (g_failures == 0) ? 0 : 1;
 }

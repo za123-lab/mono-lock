@@ -138,32 +138,56 @@ void lock_pin_bridge_bind_random(lock_pin_bridge_t *b, const lock_pin_random_if_
     lock_pin_policy_bind_ifaces(b->pin, &vif, random);
 }
 
-/* ---------------- 启动恢复与落盘同步 ---------------- */
+/* ---------------- 持久化就绪判定（有限码授权前置） ---------------- */
+
+/* 持久模式就绪：需绑定 store 且提供 write 回调。
+ * 02 对 NULL store / 无 write 的 flush 返回 OK 是演示语义，桥接层不能据此认为已落盘，
+ * 否则有限码会在未落盘情况下被放行（独立验收探针即复现此点）。 */
+static int br_persist_ready(const lock_access_t *acc)
+{
+    return ((acc != NULL) && (acc->store != NULL) && (acc->store->write != NULL)) ? 1 : 0;
+}
+
+/* ---------------- 启动恢复与落盘同步（受保护的调用方工作区，栈仅指针级） ---------------- */
 
 int lock_pin_bridge_load(lock_pin_bridge_t *b)
 {
-    lock_access_policy_snapshot_t as;
-    lock_pin_policy_snapshot_t ps;
     lock_access_rc_t rc;
 
     if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return (int)LOCK_ACCESS_ERR_ARG; }
-    rc = lock_access_policy_load(b->access, &as);
-    if (rc != LOCK_ACCESS_OK) { return (int)rc; }
-    br_from_access(&as, &ps);
-    if (lock_pin_policy_import(b->pin, &ps) != 1) { return (int)LOCK_ACCESS_ERR_FORMAT; }
+    if (b->ws_busy != 0u) { return (int)LOCK_ACCESS_ERR_STATE; } /* 重入保护：不破坏工作区 */
+    b->ws_busy = 1u;
+
+    rc = lock_access_policy_load(b->access, &b->w_acc);
+    if (rc != LOCK_ACCESS_OK) { b->ws_busy = 0u; return (int)rc; }
+    br_from_access(&b->w_acc, &b->w_pin);
+    if (lock_pin_policy_import(b->pin, &b->w_pin) != 1)
+    {
+        b->ws_busy = 0u;
+        return (int)LOCK_ACCESS_ERR_FORMAT;
+    }
+    b->ws_busy = 0u;
     return 0;
 }
 
 lock_access_rc_t lock_pin_bridge_sync_store(lock_pin_bridge_t *b,
                                             const lock_pin_auth_result_t *pending)
 {
-    lock_pin_policy_snapshot_t ps;
-    lock_access_policy_snapshot_t as;
+    lock_access_rc_t rc;
 
     if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_ACCESS_ERR_ARG; }
-    if (lock_pin_policy_export(b->pin, pending, &ps) != 1) { return LOCK_ACCESS_ERR_STATE; }
-    br_to_access(&ps, &as);
-    return lock_access_policy_store(b->access, &as);
+    if (b->ws_busy != 0u) { return LOCK_ACCESS_ERR_STATE; } /* 重入保护 */
+    b->ws_busy = 1u;
+
+    if (lock_pin_policy_export(b->pin, pending, &b->w_pin) != 1)
+    {
+        b->ws_busy = 0u;
+        return LOCK_ACCESS_ERR_STATE;
+    }
+    br_to_access(&b->w_pin, &b->w_acc);
+    rc = lock_access_policy_store(b->access, &b->w_acc);
+    b->ws_busy = 0u;
+    return rc;
 }
 
 /* ---------------- 认证一次提交（先落盘核销、成功才授权） ---------------- */
@@ -204,6 +228,14 @@ lock_pin_auth_decision_t lock_pin_bridge_authenticate(
         break;
 
     case LOCK_PIN_AUTH_TEMP_FINITE:
+        /* 持久模式前置：未绑定 store / 无 write 回调 → 不得授权有限码（02 flush 对 NULL store
+         * 返回 OK 是演示语义，桥接层须先拦截，否则未落盘也会放行）。 */
+        if (br_persist_ready(b->access) == 0)
+        {
+            out->granted = 0u;
+            out->store_error = 1u;
+            break;
+        }
         /* 先 02 真实落盘核销（不依赖管理员在线），成功才 confirm 与授权。 */
         crc = lock_access_temp_consume(b->access, r.ref, r.left_before, r.left_after);
         if (crc != LOCK_ACCESS_OK)
@@ -274,13 +306,11 @@ lock_pin_temp_status_t lock_pin_bridge_temp_add(
 lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char *ref,
                                                 lock_access_rc_t *store_rc)
 {
-    lock_pin_policy_snapshot_t backup;
     lock_pin_temp_status_t st;
     lock_access_rc_t rc;
 
     if (store_rc != NULL) { *store_rc = LOCK_ACCESS_OK; }
     if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_PIN_TEMP_ERR_PARAM; }
-    if (lock_pin_policy_export(b->pin, NULL, &backup) != 1) { return LOCK_PIN_TEMP_ERR_PARAM; }
 
     st = lock_pin_policy_temp_del(b->pin, ref);
     if (st != LOCK_PIN_TEMP_OK) { return st; }
@@ -288,7 +318,9 @@ lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char
     rc = lock_pin_bridge_sync_store(b, NULL);
     if (rc != LOCK_ACCESS_OK)
     {
-        (void)lock_pin_policy_import(b->pin, &backup); /* 落盘失败：回滚内存删除 */
+        /* 落盘失败：02 policy_store 已回滚内存 acc->policy（仍含该项）；从 acc 重新 load
+         * 恢复 03 内存，删除不生效。无需额外整表备份（栈降为指针级）。 */
+        (void)lock_pin_bridge_load(b);
         if (store_rc != NULL) { *store_rc = rc; }
     }
     return st;
@@ -296,17 +328,15 @@ lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char
 
 int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled)
 {
-    lock_pin_policy_snapshot_t backup;
     lock_access_rc_t rc;
 
     if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return (int)LOCK_ACCESS_ERR_ARG; }
-    if (lock_pin_policy_export(b->pin, NULL, &backup) != 1) { return (int)LOCK_ACCESS_ERR_STATE; }
-
     if (lock_pin_policy_set_peek(b->pin, enabled) != 0) { return (int)LOCK_ACCESS_ERR_ARG; }
+
     rc = lock_pin_bridge_sync_store(b, NULL);
     if (rc != LOCK_ACCESS_OK)
     {
-        (void)lock_pin_policy_import(b->pin, &backup); /* 落盘失败：回滚防窥设置 */
+        (void)lock_pin_bridge_load(b); /* 落盘失败：从 acc 回滚防窥设置 */
         return (int)rc;
     }
     return 0;
