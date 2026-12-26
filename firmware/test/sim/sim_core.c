@@ -205,6 +205,21 @@ uint32_t sim_now_ms(void)
     return g_now;
 }
 
+/* ---- 只读观测（05 事件回放联调与对账用；不改变裁决逻辑） ---- */
+uint32_t sim_unlock_notify_count(void)
+{
+    return g_unlock_notify;
+}
+
+int sim_auth_locked_out(void)
+{
+    lock_auth_t a;
+
+    memset(&a, 0, sizeof(a));
+    lock_integ_debug_snapshot(&a, NULL);
+    return lock_auth_is_locked_out(&a);
+}
+
 /* ------------------------------------------------------------------ */
 /* JSON 输出                                                           */
 /* ------------------------------------------------------------------ */

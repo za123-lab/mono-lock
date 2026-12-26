@@ -70,4 +70,10 @@ void sim_door_raw(uint8_t raw);       /* 0=near(开门) 1=far(关门) */
 /* 日志包含性检查（用于断言日志不含 PIN 明文）。 */
 int sim_uart_log_contains(const char *needle);
 
+/* ---- 只读观测（供 05 事件回放联调与对账；不改变任何裁决逻辑） ---- */
+/* 已受理的开锁通知次数（rtos_app_notify_unlock 返回 1 的累计）。 */
+uint32_t sim_unlock_notify_count(void);
+/* 当前是否处于锁定（lock_auth 连续失败 5 次后 60 s 锁定）。 */
+int sim_auth_locked_out(void);
+
 #endif /* SIM_CORE_H */
