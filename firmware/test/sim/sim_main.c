@@ -19,6 +19,7 @@
 #include "lock_access.h"
 #include "lock_pin_policy.h"
 #include "tts_catalog.h"
+#include "rgb_indicator.h"
 
 /* 演示卡 UID（与固件 lock_cred 白名单一致；仅用于本机演示，非密钥） */
 static const uint8_t CARD_A[4] = { 0x93u, 0x6Au, 0x65u, 0x16u };
@@ -646,6 +647,8 @@ static void scenario_s10_event_reconcile(void)
     uint32_t ok_seen = 0u;
     uint32_t n_before;
     uint32_t d_before;
+    int rc_temp;
+    char ref_temp[LOCK_ACCESS_TEMP_REF_LEN + 1u];
 
     fprintf(stderr, "== S10 事件与开锁裁决对账（通知失败 / 03 窗口忽略 / peek 只读） ==\n");
 
@@ -709,6 +712,134 @@ static void scenario_s10_event_reconcile(void)
     chk("S10 peek 对账的 UNLOCK 总数与 result_count 一致",
         ok_seen == lock_integ_event_result_count(LOCK_EVENT_RESULT_OK));
 
+    /* ---- 以下为通知入队失败（rtos_app_notify_unlock 返回 0）后的状态一致性回归 ---- */
+    /* D. 演示路径 PIN：成功计数/状态/RGB/语音/5s 窗口/fail_count 全部一致 */
+    sim_store_set_enabled(0);
+    sim_reset();
+    sim_flush_events();
+    sim_fail_unlock_notify(1);
+    type_pin_hash("123456");
+    sim_advance_ms(300u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-D 通知失败不计成功计数且实际未通知", (s.ok == 0u) && (s.unlock_notify == 0u));
+        chk("S10-D 通知失败不进入 UNLOCKED 态", s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE);
+        chk("S10-D 通知失败无残留 5 秒窗口", s.deadline_ms == 0u);
+        chk("S10-D 通知失败 RGB 不显示绿色", (s.rgb_bits & (uint8_t)RGB_COLOR_GREEN) == 0u);
+        chk("S10-D 通知失败不播开锁成功语音与蜂鸣",
+            (s.last_voice != (int)TTS_ID_UNLOCKED) && (s.beep_on == 0u));
+        chk("S10-D 内部通知失败不计密码错误", s.fail_count == 0u);
+    }
+    chk("S10-D 通知失败窗口无 OK 事件且记 DENY",
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u) &&
+        (lock_integ_event_result_count(LOCK_EVENT_RESULT_DENY) == 1u));
+
+    /* 连续共 5 次通知失败：不得因内部故障累满 5 次进入 60 s LOCKOUT */
+    for (i = 0u; i < 4u; i++)
+    {
+        type_pin_hash("123456");
+        sim_advance_ms(300u);
+        sim_flush_events();
+    }
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-D 连续 5 次通知失败仍不进入 LOCKOUT",
+            (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) && (s.fail_count == 0u) &&
+            (s.ok == 0u) && (s.unlock_notify == 0u));
+    }
+
+    /* 恢复通知后首次正确 PIN 正常开锁（回滚未污染后续裁决） */
+    sim_fail_unlock_notify(0);
+    type_pin_hash("123456");
+    sim_advance_ms(50u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-D 通知恢复后正确 PIN 正常开锁",
+            (s.unlock_notify == 1u) && (s.ok == 1u) &&
+            (s.auth_state == (uint32_t)LOCK_AUTH_STATE_UNLOCKED) && (s.fail_count == 0u));
+    }
+
+    /* E. 指纹与已登记卡在通知失败下同样不显示授权/成功反馈 */
+    sim_store_set_enabled(0);
+    sim_reset();
+    sim_fail_unlock_notify(1);
+    sim_finger(FP_AUTH_OK);
+    sim_advance_ms(150u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-E 指纹通知失败无状态/计数/RGB/语音残留",
+            (s.unlock_notify == 0u) && (s.ok == 0u) &&
+            (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) && (s.deadline_ms == 0u) &&
+            ((s.rgb_bits & (uint8_t)RGB_COLOR_GREEN) == 0u) &&
+            (s.last_voice != (int)TTS_ID_UNLOCKED) && (s.fail_count == 0u));
+    }
+    sim_card_present(CARD_A, 4u);
+    sim_advance_ms(150u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-E 已登记卡通知失败无状态/计数/RGB/语音残留",
+            (s.unlock_notify == 0u) && (s.ok == 0u) &&
+            (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) && (s.deadline_ms == 0u) &&
+            ((s.rgb_bits & (uint8_t)RGB_COLOR_GREEN) == 0u) &&
+            (s.last_voice != (int)TTS_ID_UNLOCKED) && (s.fail_count == 0u));
+    }
+    sim_card_remove();
+    sim_fail_unlock_notify(0);
+    sim_advance_ms(300u);
+    sim_flush_events();
+
+    /* F. 临时码通知失败：已核销权限不回补、冷重启后仍保持已消费（防止权限重放） */
+    sim_store_set_enabled(1);
+    sim_store_fail_writes(0);
+    sim_reset();
+    sim_flush_events();
+    lock_integ_bind_random(NULL);
+    lock_integ_set_clock(1800000000u, 1u);
+    lock_integ_bind_random(&g_test_random);
+    rc_temp = lock_integ_temp_add("654321", 1800000600u, 1u, ref_temp, sizeof(ref_temp));
+    chk("S10-F 签发一次性临时码成功", (rc_temp == 0) && (lock_integ_temp_count() == 1u));
+
+    sim_fail_unlock_notify(1);
+    type_pin_hash("654321");
+    sim_advance_ms(300u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-F 临时码通知失败不开门且不计密码错误",
+            (s.unlock_notify == 0u) && (s.ok == 0u) &&
+            (s.auth_state == (uint32_t)LOCK_AUTH_STATE_IDLE) && (s.deadline_ms == 0u) &&
+            ((s.rgb_bits & (uint8_t)RGB_COLOR_GREEN) == 0u) &&
+            (s.last_voice != (int)TTS_ID_UNLOCKED) && (s.fail_count == 0u));
+    }
+    chk("S10-F 临时码通知失败后已核销不回补", lock_integ_temp_count() == 0u);
+    chk("S10-F 临时码通知失败不记 UNLOCK 事件",
+        lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u);
+
+    sim_fail_unlock_notify(0);
+    sim_reboot(); /* 冷重启验证落盘快照也是已消费态（sim_reboot 会清通知失败注入） */
+    sim_flush_events();
+    type_pin_hash("654321");
+    sim_advance_ms(300u);
+    sim_flush_events();
+    {
+        sim_snapshot_t s;
+        sim_snapshot(&s);
+        chk("S10-F 重启恢复通知后同一临时码不可重放开门",
+            (s.unlock_notify == 0u) && (s.auth_state != (uint32_t)LOCK_AUTH_STATE_UNLOCKED) &&
+            (lock_integ_temp_count() == 0u));
+    }
+
+    lock_integ_bind_random(NULL);
     sim_store_set_enabled(1);
 }
 

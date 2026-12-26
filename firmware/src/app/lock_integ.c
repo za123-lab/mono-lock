@@ -261,19 +261,39 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
                           int credential_ok, uint32_t now, uint32_t person,
                           uint32_t cred_ref)
 {
+    lock_auth_t auth_before;
     int fired;
     int notified = 0;
 
+    auth_before = s_auth; /* 通知失败时的状态回滚快照（仅回滚 lock_auth，不回滚已核销凭据权限） */
     g_integ_attempts++;
     fired = lock_auth_attempt(&s_auth, m, credential_ok, now);
 
     if (fired != 0)
     {
-        /* 触发一次开锁：通知 Lock 任务点亮模拟输出（其内部 5 s 自动回锁、期内重复不续期）。 */
+        /* 触发一次开锁裁决：先通知 Lock 任务（非阻塞入队），确认入队成功才算放行成功。 */
         notified = (rtos_app_notify_unlock((uint32_t)m) != 0) ? 1 : 0;
-        g_integ_ok++;
-        integ_queue_beep(200u);
-        integ_queue_tts((uint8_t)TTS_ID_UNLOCKED);
+        if (notified != 0)
+        {
+            g_integ_ok++;
+            integ_queue_beep(200u);
+            integ_queue_tts((uint8_t)TTS_ID_UNLOCKED);
+        }
+        else
+        {
+            /* 内部通知失败（Lock 任务未收到开锁事件，实际未开门）：
+             * - 成功计数 g_integ_ok 不增；s_auth 整体回滚到尝试前：撤销 UNLOCKED 态、虚假 5 s
+             *   deadline 与内部 unlock_count 虚增，同时保持原 fail_count（不计入用户密码错误，
+             *   也不改变既有失败计数、不触发 LOCKOUT），RGB 随状态回到非绿待机/原拒绝显示；
+             * - 不播 TTS_UNLOCKED / 200 ms 成功蜂鸣，也不播密码错误语音（避免误导为用户输错）；
+             * - 05 事件窗口按未放行记 DENY（下方统一分支），g_integ_deny 同步计一次未放行，
+             *   IA 行报 ok=0；
+             * - 临时码（mch='T'）在 03 桥裁决时已核销并落盘：此处明确保持已消费状态，绝不回补
+             *   余量或恢复已删记录（未经确认不恢复已消费权限）；如需再次开门须重新提交有效
+             *   凭据或由管理端重新签发。 */
+            s_auth = auth_before;
+            g_integ_deny++;
+        }
     }
     else if (credential_ok != 0)
     {
@@ -305,7 +325,8 @@ static void integ_attempt(lock_auth_method_t m, char mch, uint8_t ev_method,
         (void)lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, cred_ref,
             (uint8_t)LOCK_EVENT_RESULT_DENY, 0u);
     }
-    integ_report_attempt(mch, credential_ok);
+    /* 通知失败时实际未放行，IA 报 ok=0（不沿用 credential_ok 造成“未开门却 ok=1”）。 */
+    integ_report_attempt(mch, (fired != 0 && notified == 0) ? 0 : credential_ok);
 }
 
 /* fail-closed：凭据无法被权威模块确认（存储失败/策略不可用/无持久化下的临时码）。
