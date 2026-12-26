@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>门锁实验台 · 固件模拟</title>
-    <meta name="description" content="二周目联网电子锁 · 固件模拟器界面：按键、刷卡、指纹、门磁与时间推进，结果来自实际固件 C。" />
+    <meta name="description" content="二周目联网电子锁 · 固件模拟器界面：按锁面键盘、贴实体 IC 卡、按指纹、门磁与时间推进，结果来自实际固件 C。" />
     <link rel="stylesheet" href="./sim.css" />
-    <!-- 零依赖：只用系统字体，不引入外部字体/图片；锁体为本地内联 SVG。 -->
+    <!-- 零依赖：只用系统字体，不引入外部字体/图片；锁体、卡包与手指图形均为本地内联 SVG/CSS。 -->
   </head>
   <body class="sim">
     <header class="topbar">
@@ -22,7 +22,7 @@
     </header>
 
     <main class="stage">
-      <!-- 左：状态 + 锁面与键盘 + 状态行 -->
+      <!-- 左：状态 + 电子锁与实体卡包 + 状态行 -->
       <section class="left">
         <div class="headline">
           <h1 class="headline__state" id="state-word" data-state="idle">待机</h1>
@@ -30,101 +30,197 @@
           <p class="headline__door" id="door-word">门态未知</p>
         </div>
 
-        <div class="lockface" id="lockface" data-state="idle" data-door="unknown">
-          <div class="lock-device">
-            <svg xmlns="http://www.w3.org/2000/svg" class="m4-sim m4-hardware" viewBox="0 0 404 500" role="img" aria-label="联网电子锁模拟输出">
-            <defs>
-            <linearGradient id="m4-sim-case" x2="0.82" y2="1"><stop offset="0.000" stop-color="#969b9c"/><stop offset="0.250" stop-color="#444849"/><stop offset="0.500" stop-color="#1e2223"/><stop offset="0.750" stop-color="#0e1011"/><stop offset="1.000" stop-color="#080909"/></linearGradient>
-            <linearGradient id="m4-sim-rim" x2="0.65" y2="1"><stop offset="0.000" stop-color="#e7e9e7"/><stop offset="0.167" stop-color="#6b7073"/><stop offset="0.333" stop-color="#343637"/><stop offset="0.500" stop-color="#a7a9a5"/><stop offset="0.667" stop-color="#53575a"/><stop offset="0.833" stop-color="#141515"/><stop offset="1.000" stop-color="#717575"/></linearGradient>
-            <linearGradient id="m4-sim-edge" x2="1" y2="0"><stop offset="0.000" stop-color="#424547"/><stop offset="0.333" stop-color="#292c2e"/><stop offset="0.667" stop-color="#101113"/><stop offset="1.000" stop-color="#46494a"/></linearGradient>
-            <linearGradient id="m4-sim-glass" x2="0.65" y2="1"><stop offset="0.000" stop-color="#34383b"/><stop offset="0.250" stop-color="#1e2023"/><stop offset="0.500" stop-color="#101113"/><stop offset="0.750" stop-color="#0a0b0c"/><stop offset="1.000" stop-color="#161719"/></linearGradient>
-            <linearGradient id="m4-sim-lever" x2="0" y2="1"><stop offset="0.000" stop-color="#a4a6a4"/><stop offset="0.143" stop-color="#595e60"/><stop offset="0.286" stop-color="#43484b"/><stop offset="0.429" stop-color="#35393b"/><stop offset="0.571" stop-color="#272b2d"/><stop offset="0.714" stop-color="#191c1e"/><stop offset="0.857" stop-color="#101213"/><stop offset="1.000" stop-color="#050606"/></linearGradient>
-            <linearGradient id="m4-sim-bar" x2="0" y2="1"><stop offset="0.000" stop-color="#888987"/><stop offset="0.167" stop-color="#e7e5dc"/><stop offset="0.333" stop-color="#fffffb"/><stop offset="0.500" stop-color="#c1c1bc"/><stop offset="0.667" stop-color="#a2a4a2"/><stop offset="0.833" stop-color="#686a68"/><stop offset="1.000" stop-color="#484946"/></linearGradient>
-            <linearGradient id="m4-sim-disc" x2="0.9" y2="0.75"><stop offset="0.000" stop-color="#eeeae0"/><stop offset="0.167" stop-color="#717676"/><stop offset="0.333" stop-color="#262829"/><stop offset="0.500" stop-color="#85898b"/><stop offset="0.667" stop-color="#d3d4cb"/><stop offset="0.833" stop-color="#565c5d"/><stop offset="1.000" stop-color="#171819"/></linearGradient>
-            <linearGradient id="m4-sim-sensor" x2="0.8" y2="1"><stop offset="0.000" stop-color="#373a3d"/><stop offset="0.500" stop-color="#181a1c"/><stop offset="1.000" stop-color="#0b0d0f"/></linearGradient>
-            <filter id="m4-sim-shadow" x="-40%" y="-40%" width="190%" height="210%"><feGaussianBlur stdDeviation="8"/></filter>
-            </defs>
-            <g class="m4-jamb" fill="none" stroke="#878581">
-            <path d="M367 18V479" stroke-opacity=".52"/><path d="M373 18V479" stroke-opacity=".24"/>
-            <rect x="358" y="265" width="21" height="119" rx="6" fill="#dedcd6"/>
-            <rect x="358" y="302" width="13" height="45" rx="3" fill="#252729" stroke="#575855"/>
-            <circle cx="368.5" cy="280" r="3.6"/><path d="M366 282l5 -4"/><circle cx="368.5" cy="368" r="3.6"/><path d="M366 370l5 -4"/>
-            </g>
-            <g class="m4-bolt" id="bolt"><path d="M295 309H361L367 314V335L361 340H295Z" fill="url(#m4-sim-bar)" stroke="#5c5b58"/><path d="M359 311V338" stroke="#fff" stroke-opacity=".6"/></g>
-            <rect x="64" y="22" width="270" height="456" rx="36" fill="#070807" opacity=".23" filter="url(#m4-sim-shadow)"/>
-            <rect x="59" y="15" width="274" height="462" rx="38" fill="url(#m4-sim-edge)" stroke="#686b6b"/>
-            <path d="M322 46V446" stroke="#a7a9aa" opacity=".36"/>
-            <rect x="54" y="12" width="272" height="464" rx="38" fill="url(#m4-sim-case)" stroke="url(#m4-sim-rim)" stroke-width="2.8"/>
-            <rect x="59" y="17" width="262" height="454" rx="35" fill="#111315" stroke="#060707" stroke-width="2"/>
-            <rect x="61" y="19" width="258" height="450" rx="33" fill="url(#m4-sim-glass)" stroke="#fff" stroke-opacity=".2"/>
-            <path d="M62 248V52Q62 21 93 21H287Q315 21 318 47Z" fill="#fff" opacity=".028"/>
-            <rect x="166" y="36" width="48" height="6" rx="3" fill="#060709"/>
-            <rect class="m4-light" x="169" y="37.5" width="42" height="3" rx="1.5" fill="#ff883f"/>
-            <g class="m4-detail" text-anchor="middle" font-family="Arial,sans-serif" font-weight="500">
-            <path d="M72 299H308" stroke="#777b7c" opacity=".42"/>
-            <g transform="translate(190 318) rotate(-8)" fill="none" stroke="#bbbdbb" stroke-width="2.2" stroke-linecap="round">
-            <path d="M-10 -3Q-8 0 -10 3 M-5 -6Q-1 0 -5 6 M0 -9Q6 0 0 9 M6 -12Q14 0 6 12"/></g>
-            <text x="190" y="457" letter-spacing="3" font-weight="600" font-size="12" fill="#989a9c">GEC-M4</text>
-            </g>
-            <g fill="none" stroke="#a5a8a9" opacity=".38"><path d="M139 48V38Q139 30 147 30H157"/></g>
-            <g transform="translate(190 389)">
-            <circle r="51" cy="6" opacity=".6" filter="url(#m4-sim-shadow)"/>
-            <circle r="51" fill="#08090a" stroke="#383a3c" stroke-width="2"/>
-            <circle r="47" fill="url(#m4-sim-disc)"/><circle r="45" fill="#151719"/>
-            <path d="M-166 -23L-15 -34V36L-166 31Q-176 30 -176 13V-5Q-176 -23 -166 -23" transform="translate(0 4)" opacity=".3" filter="url(#m4-sim-shadow)"/>
-            <path d="M-166 -24L-16 -36A40 40 0 1 1 -16 36L-166 25Q-176 24 -176 12V-12Q-176 -24 -166 -24Z" fill="url(#m4-sim-lever)" stroke="#17191a" stroke-width="1.5"/>
-            <path d="M-175 -7Q-175 -22 -163 -22L-17 -34" stroke="#d5d8d6" stroke-width="1.5" opacity=".66" fill="none"/>
-            <path d="M-168 20L-26 31" stroke="#797c7d" opacity=".56"/>
-            <path d="M-158 -11V11" stroke="#151719" stroke-width="2"/><path d="M-155 -11V11" stroke="#aeb3b4" opacity=".4"/>
-            <circle r="42" fill="url(#m4-sim-disc)" stroke="#141516"/>
-            <circle r="39" fill="#111213"/>
-            <circle class="m4-ring" r="34" fill="url(#m4-sim-sensor)" stroke="#ff883f" stroke-width="3.2"/>
-            <g stroke="#e4e3dc" stroke-width="2.1" stroke-linecap="round" fill="none">
-            <path d="M-17 -6C-12 -24 12 -24 17 -7M-20 3Q-19 9 -21 13M19 0Q20 7 23 10"/>
-            <path d="M-15 1C-15 -17 12 -19 14 -2Q15 10 19 14M-15 6Q-15 12 -17 15"/>
-            <path d="M-13 19Q-9 10 -9 0C-9 -12 9 -12 9 0Q10 13 15 18M-8 21L-6 16M-5 11Q-4 6 -4 1C-4 -5 4 -5 4 1Q4 14 10 21M0 5Q0 15 4 22M-2 17L-3 22"/>
-            </g></g>
-            </svg>
+        <div class="lock-stage" id="lock-stage">
+          <div class="lockface" id="lockface" data-state="idle" data-door="unknown" data-card="0">
+            <div class="lock-device" id="lock-device">
+              <svg xmlns="http://www.w3.org/2000/svg" class="m4-sim m4-hardware" viewBox="0 0 404 560" role="img" aria-label="联网电子锁模拟输出">
+              <defs>
+              <linearGradient id="m4-sim-case" x2="0.82" y2="1"><stop offset="0.000" stop-color="#969b9c"/><stop offset="0.250" stop-color="#444849"/><stop offset="0.500" stop-color="#1e2223"/><stop offset="0.750" stop-color="#0e1011"/><stop offset="1.000" stop-color="#080909"/></linearGradient>
+              <linearGradient id="m4-sim-rim" x2="0.65" y2="1"><stop offset="0.000" stop-color="#e7e9e7"/><stop offset="0.167" stop-color="#6b7073"/><stop offset="0.333" stop-color="#343637"/><stop offset="0.500" stop-color="#a7a9a5"/><stop offset="0.667" stop-color="#53575a"/><stop offset="0.833" stop-color="#141515"/><stop offset="1.000" stop-color="#717575"/></linearGradient>
+              <linearGradient id="m4-sim-edge" x2="1" y2="0"><stop offset="0.000" stop-color="#424547"/><stop offset="0.333" stop-color="#292c2e"/><stop offset="0.667" stop-color="#101113"/><stop offset="1.000" stop-color="#46494a"/></linearGradient>
+              <linearGradient id="m4-sim-glass" x2="0.65" y2="1"><stop offset="0.000" stop-color="#34383b"/><stop offset="0.250" stop-color="#1e2023"/><stop offset="0.500" stop-color="#101113"/><stop offset="0.750" stop-color="#0a0b0c"/><stop offset="1.000" stop-color="#161719"/></linearGradient>
+              <linearGradient id="m4-sim-lever" x2="0" y2="1"><stop offset="0.000" stop-color="#a4a6a4"/><stop offset="0.143" stop-color="#595e60"/><stop offset="0.286" stop-color="#43484b"/><stop offset="0.429" stop-color="#35393b"/><stop offset="0.571" stop-color="#272b2d"/><stop offset="0.714" stop-color="#191c1e"/><stop offset="0.857" stop-color="#101213"/><stop offset="1.000" stop-color="#050606"/></linearGradient>
+              <linearGradient id="m4-sim-bar" x2="0" y2="1"><stop offset="0.000" stop-color="#888987"/><stop offset="0.167" stop-color="#e7e5dc"/><stop offset="0.333" stop-color="#fffffb"/><stop offset="0.500" stop-color="#c1c1bc"/><stop offset="0.667" stop-color="#a2a4a2"/><stop offset="0.833" stop-color="#686a68"/><stop offset="1.000" stop-color="#484946"/></linearGradient>
+              <linearGradient id="m4-sim-disc" x2="0.9" y2="0.75"><stop offset="0.000" stop-color="#eeeae0"/><stop offset="0.167" stop-color="#717676"/><stop offset="0.333" stop-color="#262829"/><stop offset="0.500" stop-color="#85898b"/><stop offset="0.667" stop-color="#d3d4cb"/><stop offset="0.833" stop-color="#565c5d"/><stop offset="1.000" stop-color="#171819"/></linearGradient>
+              <linearGradient id="m4-sim-sensor" x2="0.8" y2="1"><stop offset="0.000" stop-color="#373a3d"/><stop offset="0.500" stop-color="#181a1c"/><stop offset="1.000" stop-color="#0b0d0f"/></linearGradient>
+              <filter id="m4-sim-shadow" x="-40%" y="-40%" width="190%" height="210%"><feGaussianBlur stdDeviation="8"/></filter>
+              </defs>
+              <g class="m4-jamb" fill="none" stroke="#878581">
+              <path d="M367 18V523" stroke-opacity=".52"/><path d="M373 18V523" stroke-opacity=".24"/>
+              <rect x="358" y="356" width="21" height="119" rx="6" fill="#dedcd6"/>
+              <rect x="358" y="393" width="13" height="45" rx="3" fill="#252729" stroke="#575855"/>
+              <circle cx="368.5" cy="371" r="3.6"/><path d="M366 373l5 -4"/><circle cx="368.5" cy="459" r="3.6"/><path d="M366 461l5 -4"/>
+              </g>
+              <g class="m4-bolt" id="bolt"><path d="M295 405H361L367 410V431L361 436H295Z" fill="url(#m4-sim-bar)" stroke="#5c5b58"/><path d="M359 407V434" stroke="#fff" stroke-opacity=".6"/></g>
+              <rect x="64" y="20" width="270" height="520" rx="36" fill="#070807" opacity=".23" filter="url(#m4-sim-shadow)"/>
+              <rect x="59" y="15" width="274" height="524" rx="38" fill="url(#m4-sim-edge)" stroke="#686b6b"/>
+              <path d="M322 46V510" stroke="#a7a9aa" opacity=".36"/>
+              <rect x="54" y="12" width="272" height="524" rx="38" fill="url(#m4-sim-case)" stroke="url(#m4-sim-rim)" stroke-width="2.8"/>
+              <rect x="59" y="17" width="262" height="514" rx="35" fill="#111315" stroke="#060707" stroke-width="2"/>
+              <rect x="61" y="19" width="258" height="510" rx="33" fill="url(#m4-sim-glass)" stroke="#fff" stroke-opacity=".2"/>
+              <path d="M62 286V52Q62 21 93 21H287Q315 21 318 47Z" fill="#fff" opacity=".028"/>
+              <rect x="166" y="36" width="48" height="6" rx="3" fill="#060709"/>
+              <rect class="m4-light" x="169" y="37.5" width="42" height="3" rx="1.5" fill="#ff883f"/>
 
-            <div class="keypad" id="keypad" role="group" aria-label="4×4 键盘">
-              <button class="key" type="button" data-key="1">1</button>
-              <button class="key" type="button" data-key="2">2</button>
-              <button class="key" type="button" data-key="3">3</button>
-              <button class="key" type="button" data-key="A">A<small>密码</small></button>
-              <button class="key" type="button" data-key="4">4</button>
-              <button class="key" type="button" data-key="5">5</button>
-              <button class="key" type="button" data-key="6">6</button>
-              <button class="key" type="button" data-key="B">B<small>指纹</small></button>
-              <button class="key" type="button" data-key="7">7</button>
-              <button class="key" type="button" data-key="8">8</button>
-              <button class="key" type="button" data-key="9">9</button>
-              <button class="key" type="button" data-key="C">C<small>刷卡</small></button>
-              <button class="key" type="button" data-key="*">*<small>退格</small></button>
-              <button class="key" type="button" data-key="0">0</button>
-              <button class="key" type="button" data-key="#">#<small>确认</small></button>
-              <button class="key" type="button" data-key="D">D<small>重播</small></button>
+              <!-- IC 感应区：嵌在锁面的哑光感应板，含刻线、非接触感应图标与中性感应灯 -->
+              <g class="m4-pad">
+              <rect x="72" y="297" width="236" height="96" rx="14" fill="url(#m4-sim-sensor)" stroke="#3c4043" stroke-width="1"/>
+              <rect x="74.5" y="299.5" width="231" height="91" rx="12" fill="none" stroke="#fff" stroke-opacity=".06"/>
+              <path d="M86 311H298M86 379H298" stroke="#9a9da0" stroke-opacity=".16" stroke-width="1"/>
+              <path d="M112 303h-6v6M268 303h6v6M112 387h-6v-6M268 387h6v-6" fill="none" stroke="#a5a8a9" stroke-opacity=".34" stroke-width="1"/>
+              <g transform="translate(94 336)" fill="none" stroke="#cfd1cf" stroke-width="1.9" stroke-linecap="round" opacity=".72">
+              <path d="M-7 -3Q-5 0 -7 3"/><path d="M-3 -5Q0 0 -3 5"/><path d="M1 -7Q5 0 1 7"/><path d="M5 -9Q10 0 5 9"/>
+              </g>
+              <text x="94" y="363" text-anchor="middle" font-family="Arial,sans-serif" font-size="7.5" font-weight="600" letter-spacing="1.2" fill="#9a9c9c" opacity=".75">感应区</text>
+              <circle cx="286" cy="340" r="6.5" fill="none" stroke="#7f8284" stroke-opacity=".32" stroke-width="1"/>
+              <circle class="m4-pad-led" cx="286" cy="340" r="3.4" fill="#565b5e" stroke="#0b0c0d" stroke-width="1"/>
+              <text x="286" y="360" text-anchor="middle" font-family="Arial,sans-serif" font-size="7.5" font-weight="600" letter-spacing="1" fill="#9a9c9c" opacity=".65">感应灯</text>
+              </g>
+
+              <g fill="none" stroke="#a5a8a9" opacity=".38"><path d="M139 48V38Q139 30 147 30H157"/></g>
+              <g transform="translate(190 447)">
+              <circle r="51" cy="6" opacity=".6" filter="url(#m4-sim-shadow)"/>
+              <circle r="51" fill="#08090a" stroke="#383a3c" stroke-width="2"/>
+              <circle r="47" fill="url(#m4-sim-disc)"/><circle r="45" fill="#151719"/>
+              <path d="M-166 -23L-15 -34V36L-166 31Q-176 30 -176 13V-5Q-176 -23 -166 -23" transform="translate(0 4)" opacity=".3" filter="url(#m4-sim-shadow)"/>
+              <path d="M-166 -24L-16 -36A40 40 0 1 1 -16 36L-166 25Q-176 24 -176 12V-12Q-176 -24 -166 -24Z" fill="url(#m4-sim-lever)" stroke="#17191a" stroke-width="1.5"/>
+              <path d="M-175 -7Q-175 -22 -163 -22L-17 -34" stroke="#d5d8d6" stroke-width="1.5" opacity=".66" fill="none"/>
+              <path d="M-168 20L-26 31" stroke="#797c7d" opacity=".56"/>
+              <path d="M-158 -11V11" stroke="#151719" stroke-width="2"/><path d="M-155 -11V11" stroke="#aeb3b4" opacity=".4"/>
+              <circle r="42" fill="url(#m4-sim-disc)" stroke="#141516"/>
+              <circle r="39" fill="#111213"/>
+              <circle class="m4-ring" r="34" fill="url(#m4-sim-sensor)" stroke="#ff883f" stroke-width="3.2"/>
+              <g stroke="#e4e3dc" stroke-width="2.1" stroke-linecap="round" fill="none">
+              <path d="M-17 -6C-12 -24 12 -24 17 -7M-20 3Q-19 9 -21 13M19 0Q20 7 23 10"/>
+              <path d="M-15 1C-15 -17 12 -19 14 -2Q15 10 19 14M-15 6Q-15 12 -17 15"/>
+              <path d="M-13 19Q-9 10 -9 0C-9 -12 9 -12 9 0Q10 13 15 18M-8 21L-6 16M-5 11Q-4 6 -4 1C-4 -5 4 -5 4 1Q4 14 10 21M0 5Q0 15 4 22M-2 17L-3 22"/>
+              </g>
+              <!-- 指纹扫描：中性光弧，仅在按压动画期间短暂出现；最终颜色仍由固件状态驱动 -->
+              <circle class="m4-scan" r="35.6" fill="none" stroke="#fff1e2" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="42 181" opacity="0"/>
+              </g>
+
+              <g class="m4-detail" text-anchor="middle" font-family="Arial,sans-serif" font-weight="500">
+              <text x="190" y="522" letter-spacing="3" font-weight="600" font-size="12" fill="#989a9c">GEC-M4</text>
+              </g>
+              </svg>
+
+              <div class="keypad" id="keypad" role="group" aria-label="4×4 键盘">
+                <button class="key" type="button" data-key="1">1</button>
+                <button class="key" type="button" data-key="2">2</button>
+                <button class="key" type="button" data-key="3">3</button>
+                <button class="key" type="button" data-key="A">A<small>密码</small></button>
+                <button class="key" type="button" data-key="4">4</button>
+                <button class="key" type="button" data-key="5">5</button>
+                <button class="key" type="button" data-key="6">6</button>
+                <button class="key" type="button" data-key="B">B<small>指纹</small></button>
+                <button class="key" type="button" data-key="7">7</button>
+                <button class="key" type="button" data-key="8">8</button>
+                <button class="key" type="button" data-key="9">9</button>
+                <button class="key" type="button" data-key="C">C<small>刷卡</small></button>
+                <button class="key" type="button" data-key="*">*<small>退格</small></button>
+                <button class="key" type="button" data-key="0">0</button>
+                <button class="key" type="button" data-key="#">#<small>确认</small></button>
+                <button class="key" type="button" data-key="D">D<small>重播</small></button>
+              </div>
+
+              <!-- 感应区落点：与 SVG 感应板完全重合；贴住的实体卡渲染在此 -->
+              <div class="card-pad" id="card-pad" aria-label="IC 卡感应区"></div>
+
+              <!-- 指纹识别器命中区：与 SVG 圆形指纹头（r=38）重合 -->
+              <button class="fp-hit" id="fp-hit" type="button" aria-label="指纹识别器，选择仿真手指" aria-haspopup="dialog" aria-expanded="false" aria-controls="fp-picker"></button>
+
+              <!-- 按压动画层：仿真手指靠近→按压→扫描→离开 -->
+              <svg class="fp-anim" id="fp-anim" viewBox="0 0 404 560" aria-hidden="true" hidden>
+                <g transform="translate(190 447)">
+                  <g class="fp-anim__finger">
+                    <path class="fp-anim__body" d="M-19 -78V-36C-19 -13 -11 0 0 0C11 0 19 -13 19 -36V-78Q19 -84 13 -84H-13Q-19 -84 -19 -78Z"/>
+                    <path class="fp-anim__ridge" d="M-10 -34C-10 -16 -5 -9 0 -9C5 -9 10 -16 10 -34"/>
+                    <path class="fp-anim__ridge" d="M-4.5 -32C-4.5 -20 -2 -15 0 -15C2 -15 4.5 -20 4.5 -32"/>
+                    <path class="fp-anim__line" d="M-13 -62H13"/>
+                  </g>
+                </g>
+              </svg>
+            </div>
+
+            <p class="lockface__meta">
+              <span class="lockface__cap">模拟输出</span>
+              <span class="lockface__bolt mono" id="bolt-label">锁舌已伸出</span>
+            </p>
+
+            <!-- 仿真手指选择面板：默认隐藏，点指纹识别器后展开 -->
+            <div class="fp-picker" id="fp-picker" role="dialog" aria-label="选择仿真手指" hidden>
+              <div class="fp-picker__head">
+                <span class="fp-picker__title">选择仿真手指</span>
+                <button class="fp-picker__close" id="fp-picker-close" type="button" aria-label="关闭手指选择">
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+                </button>
+              </div>
+              <div class="fp-picker__opts" role="group" aria-label="仿真手指">
+                <button class="finger-opt" type="button" data-finger="match">
+                  <span class="finger-opt__art" aria-hidden="true">
+                    <svg viewBox="0 0 72 84">
+                      <path class="finger-body" d="M21 68V33C21 21 27 14 36 14C45 14 51 21 51 33V68C51 74 46 78 40 78H32C26 78 21 74 21 68Z"/>
+                      <path class="finger-line" d="M24 55C29 58 43 58 48 55"/>
+                      <path class="finger-ridge" d="M28 37C28 29 31 23 36 23C41 23 44 29 44 37"/>
+                      <path class="finger-ridge" d="M31 41C31 32 33 25 36 25C39 25 41 32 41 41"/>
+                      <path class="finger-ridge" d="M34 43C34 34 35 27 36 27C37 27 38 34 38 43"/>
+                    </svg>
+                  </span>
+                  <span class="finger-opt__label">已登记</span>
+                  <small>手指</small>
+                </button>
+                <button class="finger-opt" type="button" data-finger="miss">
+                  <span class="finger-opt__art" aria-hidden="true">
+                    <svg viewBox="0 0 72 84">
+                      <path class="finger-body" d="M21 68V33C21 21 27 14 36 14C45 14 51 21 51 33V68C51 74 46 78 40 78H32C26 78 21 74 21 68Z"/>
+                      <path class="finger-line" d="M24 55C29 58 43 58 48 55"/>
+                      <path class="finger-ridge finger-ridge--dash" d="M28 37C28 29 31 23 36 23C41 23 44 29 44 37"/>
+                      <path class="finger-ridge finger-ridge--dash" d="M31 41C31 32 33 25 36 25C39 25 41 32 41 41"/>
+                      <path class="finger-ridge finger-ridge--dash" d="M34 43C34 34 35 27 36 27C37 27 38 34 38 43"/>
+                    </svg>
+                  </span>
+                  <span class="finger-opt__label">未登记</span>
+                  <small>手指</small>
+                </button>
+                <button class="finger-opt" type="button" data-finger="none">
+                  <span class="finger-opt__art" aria-hidden="true">
+                    <svg viewBox="0 0 72 84">
+                      <path class="finger-body finger-body--ghost" d="M21 68V33C21 21 27 14 36 14C45 14 51 21 51 33V68C51 74 46 78 40 78H32C26 78 21 74 21 68Z"/>
+                      <path class="finger-ray" d="M36 8V3M22 12L18 8M50 12L54 8"/>
+                      <path class="finger-line finger-line--faint" d="M24 55C29 58 43 58 48 55"/>
+                    </svg>
+                  </span>
+                  <span class="finger-opt__label">无响应</span>
+                  <small>测试</small>
+                </button>
+              </div>
+              <p class="fp-picker__tip">选择后由固件 C 裁决结果</p>
+            </div>
+
+            <div class="lockface__stop" id="stop-overlay" hidden>
+              <strong>模拟器已停止</strong>
+              <button class="btn btn--outline" id="restart-btn" type="button">重新启动</button>
             </div>
           </div>
 
-          <p class="lockface__meta">
-            <span class="lockface__cap">模拟输出</span>
-            <span class="lockface__bolt mono" id="bolt-label">锁舌已伸出</span>
-          </p>
-          <div class="lockface__stop" id="stop-overlay" hidden>
-            <strong>模拟器已停止</strong>
-            <button class="btn btn--outline" id="restart-btn" type="button">重新启动</button>
-          </div>
+          <!-- 实体 IC 卡包：五张错层卡片（鼠标/触屏可点击或拖到感应区） -->
+          <aside class="wallet" id="card-wallet" aria-label="实体 IC 卡包">
+            <div class="wallet__head">
+              <span class="wallet__title">IC 卡包</span>
+              <span class="wallet__hint">点选贴卡 · 也可拖到感应区</span>
+            </div>
+            <div class="wallet__deck" id="wallet-deck"></div>
+          </aside>
         </div>
 
         <footer class="statusline">
           <span>蜂鸣 <b id="beep-val">静止</b></span>
           <span>指示灯 <b id="led-val">灭</b></span>
           <span>本地记录待补传 <b id="backlog" class="mono">0</b><em>（未接入）</em></span>
-          <button class="btn-text" id="pause-btn" type="button">暂停计时</button>
         </footer>
       </section>
 
-      <!-- 右：门磁/时间 + 凭据操作 + 最近动作 + 调试 -->
+      <!-- 右：门磁/时间 + 最近动作 + 调试 -->
       <section class="right">
         <div class="env">
           <div class="row">
@@ -148,34 +244,12 @@
           <div class="row">
             <span class="row__k">时间</span>
             <span class="row__v mono" id="env-time">--:--</span>
-            <span class="row__acts">
+            <span class="row__acts row__acts--time">
+              <button class="btn btn--sm btn--toggle" id="pause-btn" type="button" aria-pressed="false">暂停计时</button>
               <button class="btn btn--sm" type="button" data-adv="5000">+5秒</button>
               <button class="btn btn--sm" type="button" data-adv="30000">+30秒</button>
               <button class="btn btn--sm" type="button" data-adv="60000">+60秒</button>
             </span>
-          </div>
-        </div>
-
-        <div class="inputs" aria-label="凭据操作">
-          <div class="row input-row">
-            <label class="row__k" for="card-sel">演示卡</label>
-            <select class="select" id="card-sel">
-              <option value="A">卡 A（已登记）</option>
-              <option value="B">卡 B（已登记）</option>
-              <option value="C">卡 C（已登记）</option>
-              <option value="D">卡 D（已登记）</option>
-              <option value="X">陌生卡</option>
-            </select>
-            <button class="btn" id="card-btn" type="button">贴卡</button>
-          </div>
-          <div class="row input-row">
-            <label class="row__k" for="finger-sel">指纹</label>
-            <select class="select" id="finger-sel">
-              <option value="match">已登记</option>
-              <option value="miss">未匹配</option>
-              <option value="none">无响应</option>
-            </select>
-            <button class="btn" id="finger-btn" type="button">按指纹</button>
           </div>
         </div>
 

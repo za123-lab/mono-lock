@@ -1,5 +1,6 @@
 /* 门锁实验台 · 固件模拟器（docs/28）
-   方向：纸白底 + 一块深墨锁面 + 一条细门框刻线；状态色绿/红；不用渐变、玻璃、霓虹、悬浮卡片。 */
+   方向：纸白底 + 一块深墨锁面 + 一条细门框刻线；状态色绿/红；不用渐变、玻璃、霓虹、悬浮卡片。
+   锁面、卡包、指纹选择与拖拽交互均为本地零依赖实现，状态只渲染固件 C 返回的结果。 */
 
 :root {
   --sim-paper: #f6f4ef;
@@ -181,19 +182,29 @@ button {
   color: var(--sim-ink-2);
 }
 
-/* 锁面：SVG 玻璃区域上叠放真实键盘，锁舌/门框位移不带动按键 */
+/* 锁体与卡包同台：桌面左锁右卡包，窄屏锁上卡包下 */
+.lock-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin-top: var(--s3);
+}
 .lockface {
   position: relative;
-  margin: var(--s3) 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  flex: 0 0 auto;
+  width: clamp(316px, 45vh, 392px);
+  margin: 0;
   padding: 0;
+  min-width: 0;
 }
 .lock-device {
   position: relative;
-  width: min(100%, clamp(340px, 49vh, 420px));
-  aspect-ratio: 404 / 500;
+  width: 100%;
+  aspect-ratio: 404 / 560;
   container-type: inline-size;
 }
 .lock-device > svg.m4-sim {
@@ -202,17 +213,18 @@ button {
   height: 100%;
   pointer-events: none;
 }
+/* 16 键：HTML button 叠在玻璃面上，坐标同步 viewBox 404×560 的 72..308 / 53..289 */
 .lock-device > .keypad {
   position: absolute;
   left: calc(100% * 72 / 404);
-  top: calc(100% * 53 / 500);
+  top: calc(100% * 53 / 560);
   width: calc(100% * 236 / 404);
-  height: calc(100% * 236 / 500);
+  height: calc(100% * 236 / 560);
   display: grid;
   grid-template: repeat(4, minmax(0, 1fr)) / repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
-@container (width < 336px) {
+@container (width < 333px) {
   .lock-device > .keypad {
     gap: 2px;
   }
@@ -223,6 +235,8 @@ button {
     font-size: 10px;
   }
 }
+
+/* 状态行文字放在图下，不与锁面/卡包重叠 */
 .lockface__meta {
   display: flex;
   align-items: baseline;
@@ -241,13 +255,13 @@ button {
 .lockface__stop {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 40;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--s3);
-  background: rgba(246, 244, 239, 0.92);
+  background: rgba(246, 244, 239, 0.93);
   color: var(--sim-ink);
   text-align: center;
 }
@@ -255,18 +269,61 @@ button {
   display: none;
 }
 
-/* GEC-M4 · 本地设备示意 */
-.m4-hardware{display:block}
-.m4-hardware .m4-jamb,.m4-hardware .m4-bolt{transition:transform 180ms ease-out}
-.m4-hardware .m4-ring,.m4-hardware .m4-light{transition:stroke 130ms,fill 130ms}
-.lockface[data-door="open"] .m4-jamb{transform:translateX(22px)}
-.lockface[data-state="unlocked"] .m4-bolt{transform:translateX(-49px)}
-.lockface[data-state="unlocked"] .m4-hardware{--m4-light:#54dfa0}
-.lockface:is([data-state="denied"],[data-state="lockout"]) .m4-hardware{--m4-light:#ff5b4c}
-.m4-hardware .m4-ring{stroke:var(--m4-light,#ff883f)}
-.m4-hardware .m4-light{fill:var(--m4-light,#ff883f)}
-@media(prefers-reduced-motion:reduce){.m4-hardware *{transition:none!important}}
-/* 锁面 16 键：半透明键帽叠在玻璃面上，热区与网格单元等大 */
+/* ── 电子锁 SVG（深层金属、银把手、指纹与感应区） ─── */
+.m4-hardware {
+  display: block;
+}
+.m4-hardware .m4-jamb,
+.m4-hardware .m4-bolt {
+  transition: transform 180ms ease-out;
+}
+.m4-hardware .m4-ring,
+.m4-hardware .m4-light,
+.m4-hardware .m4-pad-led {
+  transition: stroke 130ms, fill 130ms;
+}
+.lockface[data-door="open"] .m4-jamb {
+  transform: translateX(22px);
+}
+.lockface[data-state="unlocked"] .m4-bolt {
+  transform: translateX(-49px);
+}
+.lockface[data-state="unlocked"] .m4-hardware {
+  --m4-light: #54dfa0;
+}
+.lockface:is([data-state="denied"], [data-state="lockout"]) .m4-hardware {
+  --m4-light: #ff5b4c;
+}
+.m4-hardware .m4-ring {
+  stroke: var(--m4-light, #ff883f);
+}
+.m4-hardware .m4-light {
+  fill: var(--m4-light, #ff883f);
+}
+/* 感应板中性指示：有卡贴靠或拖拽悬停时亮暖色，不表示认证通过 */
+.lockface[data-card="1"] .m4-pad-led {
+  fill: #ffb27e;
+}
+.lock-device:has(.card-pad.is-target) .m4-pad-led {
+  fill: #ffd8b6;
+}
+/* 指纹扫描：中性光弧短暂出现；成功/失败/锁定仍只由 data-state 决定 */
+.m4-scan {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.lockface.is-scanning .m4-scan {
+  opacity: 0.92;
+  animation: m4-scan-spin 760ms linear infinite;
+}
+@keyframes m4-scan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 锁面 16 键：半透明键帽，热区 = 网格单元 */
 .key {
   min-width: 0;
   min-height: 0;
@@ -317,6 +374,699 @@ button {
   opacity: 0.38;
   cursor: not-allowed;
 }
+
+/* ── 锁面感应区落点 + 贴住的卡 ───────────────────── */
+.card-pad {
+  position: absolute;
+  left: calc(100% * 72 / 404);
+  top: calc(100% * 297 / 560);
+  width: calc(100% * 236 / 404);
+  height: calc(100% * 96 / 560);
+  z-index: 4;
+  pointer-events: none;
+}
+.card-pad::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+  pointer-events: none;
+}
+.card-pad.is-target::before {
+  border-color: rgba(255, 164, 108, 0.9);
+  box-shadow: 0 0 0 3px rgba(255, 150, 90, 0.16);
+}
+.pad-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 59.3%;
+  aspect-ratio: 140 / 88;
+  padding: 0;
+  margin: 0;
+  transform: translate(-50%, -50%) rotate(-2.5deg);
+  border-radius: 9px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  animation: pad-settle 180ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.pad-card:active {
+  cursor: grabbing;
+}
+.pad-card.is-lifted {
+  opacity: 0.16;
+}
+.pad-card:focus-visible {
+  outline: 2px solid var(--sim-accent);
+  outline-offset: 3px;
+}
+.pad-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+@keyframes pad-settle {
+  from {
+    opacity: 0.35;
+    transform: translate(-50%, -50%) rotate(-2.5deg) scale(1.06);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(-2.5deg) scale(1);
+  }
+}
+.pad-card--generic,
+.drag-ghost[data-tone="g"] {
+  background: #1b1d1f;
+  border: 1px dashed rgba(239, 230, 214, 0.5);
+  color: #efeae0;
+}
+.card-face--generic,
+.pad-card .card-face.card-face--generic,
+.drag-ghost .card-face.card-face--generic {
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0;
+  background: linear-gradient(160deg, rgba(40, 43, 46, 0.88), rgba(21, 23, 25, 0.92));
+  border: 1px dashed rgba(239, 230, 214, 0.52);
+  color: #efeae0;
+}
+.card-face--generic .card-face__wave {
+  width: 14px;
+  height: 14px;
+  margin-left: 0;
+  margin-bottom: 2px;
+  color: #e7d9c2;
+  opacity: 0.85;
+}
+.card-face--generic .card-face__name {
+  margin-top: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.card-face--generic .card-face__meta {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: #bdb4a4;
+}
+
+/* ── 实体 IC 卡包 ─────────────────────────────────── */
+.wallet {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 208px;
+  min-width: 0;
+}
+.wallet__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+  padding: 0 2px 7px;
+  border-bottom: 1px solid var(--sim-rule);
+}
+.wallet__title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--sim-ink-2);
+  white-space: nowrap;
+}
+.wallet__hint {
+  font-size: 10.5px;
+  color: var(--sim-muted);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.wallet__deck {
+  position: relative;
+  height: 300px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #f3f0e9, var(--sim-paper-2));
+  border: 1px solid var(--sim-rule);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 8px 18px rgba(20, 18, 15, 0.06);
+}
+.wallet__deck::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 12px;
+  border: 1px dashed rgba(191, 188, 178, 0.55);
+  pointer-events: none;
+}
+
+/* 卡片色调：深墨/石板/古铜/墨绿 + 一张浅色未登记卡 */
+[data-tone="a"] {
+  --card-bg: #1b1c1e;
+  --card-bg2: #2a2c2f;
+  --card-fg: #f4f0e6;
+  --card-sub: #bdb8aa;
+  --card-chip: #c8a56a;
+  --card-wave: #e7e1d4;
+  --card-edge: rgba(255, 255, 255, 0.16);
+}
+[data-tone="b"] {
+  --card-bg: #1f2a32;
+  --card-bg2: #2b3a45;
+  --card-fg: #f1f5f7;
+  --card-sub: #b3c2cc;
+  --card-chip: #c9aa72;
+  --card-wave: #d9e4e9;
+  --card-edge: rgba(226, 238, 245, 0.18);
+}
+[data-tone="c"] {
+  --card-bg: #3a2d22;
+  --card-bg2: #4b3a2a;
+  --card-fg: #f7efe3;
+  --card-sub: #d0bda6;
+  --card-chip: #d4b47c;
+  --card-wave: #efe2cf;
+  --card-edge: rgba(255, 236, 208, 0.18);
+}
+[data-tone="d"] {
+  --card-bg: #22312c;
+  --card-bg2: #2e423b;
+  --card-fg: #eff5f1;
+  --card-sub: #b6c9c0;
+  --card-chip: #c7b07b;
+  --card-wave: #d9e8e0;
+  --card-edge: rgba(223, 240, 232, 0.17);
+}
+[data-tone="x"] {
+  --card-bg: #e7e0d2;
+  --card-bg2: #efe9dd;
+  --card-fg: #2b2721;
+  --card-sub: #6d6557;
+  --card-chip: #b9a98a;
+  --card-wave: #575046;
+  --card-edge: rgba(84, 72, 54, 0.34);
+}
+
+.ic-card,
+.pad-card,
+.drag-ghost {
+  background: linear-gradient(145deg, var(--card-bg), var(--card-bg2));
+  border: 1px solid var(--card-edge);
+  color: var(--card-fg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 10px rgba(18, 17, 15, 0.18), 0 1px 2px rgba(18, 17, 15, 0.16);
+  overflow: hidden;
+}
+.ic-card[data-tone="x"],
+.pad-card[data-tone="x"],
+.drag-ghost[data-tone="x"] {
+  border-style: dashed;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 4px 10px rgba(18, 17, 15, 0.12), 0 1px 2px rgba(18, 17, 15, 0.1);
+}
+
+.ic-card {
+  position: absolute;
+  width: 172px;
+  height: 109px;
+  padding: 0;
+  margin: 0;
+  border-radius: 12px;
+  text-align: left;
+  transform-origin: center;
+  transform: rotate(var(--rot, 0deg));
+  transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 160ms ease, opacity 140ms ease;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: grab;
+  z-index: calc(var(--i) + 1);
+  left: calc(12px + var(--i) * 4px);
+  top: calc(11px + var(--i) * 42px);
+}
+.ic-card[data-card="A"],
+.ic-card[data-card="B"],
+.ic-card[data-card="C"],
+.ic-card[data-card="D"],
+.ic-card[data-card="X"] {
+  --rot: 0deg;
+}
+.ic-card:nth-child(1) {
+  --rot: -3.4deg;
+}
+.ic-card:nth-child(2) {
+  --rot: 2deg;
+}
+.ic-card:nth-child(3) {
+  --rot: -1.6deg;
+}
+.ic-card:nth-child(4) {
+  --rot: 2.4deg;
+}
+.ic-card:nth-child(5) {
+  --rot: -1deg;
+}
+.ic-card:hover:not(:disabled),
+.ic-card:focus-visible {
+  z-index: 20;
+  transform: translate(14px, -7px) rotate(0deg) scale(1.035);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 14px 24px rgba(18, 17, 15, 0.26), 0 2px 4px rgba(18, 17, 15, 0.18);
+}
+.ic-card:active:not(:disabled) {
+  cursor: grabbing;
+}
+.ic-card:focus-visible {
+  outline: 2px solid var(--sim-accent);
+  outline-offset: 3px;
+}
+.ic-card.is-dragging {
+  opacity: 0.22;
+}
+.ic-card.is-away {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.ic-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 90;
+  pointer-events: none;
+  transition: none;
+  will-change: transform;
+  box-shadow: 0 18px 28px rgba(16, 15, 13, 0.32), 0 3px 6px rgba(16, 15, 13, 0.2);
+}
+.drag-ghost .card-face {
+  width: 100%;
+  height: 100%;
+}
+
+.card-face {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 10px 11px 9px;
+  border-radius: inherit;
+  overflow: hidden;
+  color: var(--card-fg);
+  text-align: left;
+}
+.card-face::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 85% at 12% 0%, rgba(255, 255, 255, 0.18), transparent 55%),
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 4px);
+  pointer-events: none;
+}
+[data-tone="x"] .card-face::before {
+  background: radial-gradient(120% 85% at 12% 0%, rgba(255, 255, 255, 0.55), transparent 55%),
+    repeating-linear-gradient(115deg, rgba(60, 50, 35, 0.04) 0 1px, transparent 1px 4px);
+}
+.card-face__row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+}
+.card-face__chip {
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 21px;
+}
+.card-face__ident {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.card-face__chip svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.card-face__chip rect {
+  fill: var(--card-chip);
+}
+.card-face__chip path {
+  fill: none;
+  stroke: rgba(35, 28, 15, 0.5);
+  stroke-width: 1;
+}
+.card-face__wave {
+  display: block;
+  flex: none;
+  margin-left: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--card-wave);
+  opacity: 0.82;
+}
+.card-face__wave svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.card-face__name {
+  position: relative;
+  z-index: 1;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.12;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.card-face__meta {
+  position: relative;
+  z-index: 1;
+  font-size: 9px;
+  line-height: 1.15;
+  letter-spacing: 0.12em;
+  color: var(--card-sub);
+  white-space: nowrap;
+}
+.card-face__num {
+  position: absolute;
+  right: 11px;
+  bottom: 9px;
+  z-index: 1;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--card-sub);
+  opacity: 0.9;
+}
+.card-face__num::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 1px;
+  margin-right: 6px;
+  vertical-align: middle;
+  background: currentColor;
+  opacity: 0.55;
+}
+.pad-card .card-face {
+  padding: 7px 8px 6px;
+}
+.pad-card .card-face__row {
+  height: 15px;
+  gap: 5px;
+}
+.pad-card .card-face__chip {
+  width: 19px;
+  height: 14px;
+}
+.pad-card .card-face__ident {
+  gap: 0;
+}
+.pad-card .card-face__wave {
+  width: 12px;
+  height: 12px;
+}
+.pad-card .card-face__name {
+  font-size: 11.5px;
+}
+.pad-card .card-face__meta {
+  font-size: 7.5px;
+  letter-spacing: 0.06em;
+}
+.pad-card .card-face__num {
+  display: none;
+}
+
+/* ── 指纹识别器命中区与指纹选择面板 ───────────────── */
+.fp-hit {
+  position: absolute;
+  left: calc(100% * 152 / 404);
+  top: calc(100% * 409 / 560);
+  width: calc(100% * 76 / 404);
+  height: calc(100% * 76 / 560);
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+}
+.fp-hit:hover:not(:disabled),
+.fp-hit[aria-expanded="true"] {
+  box-shadow: inset 0 0 0 2px rgba(255, 166, 112, 0.32);
+}
+.fp-hit:focus-visible {
+  outline: 2px solid var(--sim-accent);
+  outline-offset: 3px;
+}
+.fp-hit:disabled {
+  cursor: not-allowed;
+}
+.fp-anim {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.fp-anim[hidden] {
+  display: none;
+}
+.fp-anim__finger {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  opacity: 0;
+}
+.fp-anim__body {
+  fill: rgba(246, 244, 239, 0.3);
+  stroke: #f4efe5;
+  stroke-width: 1.9;
+}
+.fp-anim__ridge {
+  fill: none;
+  stroke: #f4efe5;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  opacity: 0.6;
+}
+.fp-anim__line {
+  fill: none;
+  stroke: #f4efe5;
+  stroke-width: 1.1;
+  opacity: 0.32;
+}
+.fp-anim.is-run .fp-anim__finger {
+  animation: fp-press 900ms cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+@keyframes fp-press {
+  0% {
+    transform: translate(46px, -96px) rotate(24deg);
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  32% {
+    transform: translate(18px, -30px) rotate(10deg);
+    opacity: 1;
+  }
+  44% {
+    transform: translate(0px, 0px) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  52% {
+    transform: translate(0px, 2px) rotate(0deg) scale(0.95);
+    opacity: 1;
+  }
+  82% {
+    transform: translate(0px, 2px) rotate(0deg) scale(0.95);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(40px, -84px) rotate(20deg);
+    opacity: 0;
+  }
+}
+
+.fp-picker {
+  position: absolute;
+  z-index: 30;
+  width: 254px;
+  padding: 10px 10px 8px;
+  background: #fbf9f4;
+  border: 1px solid var(--sim-rule-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(20, 18, 15, 0.18), 0 2px 6px rgba(20, 18, 15, 0.08);
+}
+.fp-picker[hidden] {
+  display: none;
+}
+.fp-picker::before {
+  content: "";
+  position: absolute;
+  left: -6.5px;
+  top: var(--caret-y, 50%);
+  width: 12px;
+  height: 12px;
+  background: #fbf9f4;
+  border-left: 1px solid var(--sim-rule-strong);
+  border-bottom: 1px solid var(--sim-rule-strong);
+  transform: translateY(-50%) rotate(45deg);
+}
+.fp-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+  padding: 0 2px;
+}
+.fp-picker__title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--sim-muted);
+}
+.fp-picker__close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--sim-muted);
+}
+.fp-picker__close svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.fp-picker__close:hover {
+  border-color: var(--sim-rule-strong);
+  color: var(--sim-ink);
+}
+.fp-picker__close:focus-visible {
+  outline: 2px solid var(--sim-accent);
+  outline-offset: 1px;
+}
+.fp-picker__opts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.finger-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 7px 4px 6px;
+  background: #fff;
+  border: 1px solid var(--sim-rule);
+  border-radius: 10px;
+  color: var(--sim-ink);
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+.finger-opt:hover:not(:disabled) {
+  border-color: var(--sim-ink);
+  background: #fffdf8;
+  transform: translateY(-2px);
+}
+.finger-opt:active:not(:disabled) {
+  transform: translateY(0);
+  background: var(--sim-paper-2);
+}
+.finger-opt:focus-visible {
+  outline: 2px solid var(--sim-accent);
+  outline-offset: 2px;
+}
+.finger-opt:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.finger-opt__art {
+  display: block;
+  width: 46px;
+  height: 54px;
+}
+.finger-opt__art svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.finger-body {
+  fill: #f6f4ef;
+  stroke: var(--sim-ink);
+  stroke-width: 2.1;
+  stroke-linejoin: round;
+}
+.finger-body--ghost {
+  fill: none;
+  stroke-dasharray: 4 4;
+  opacity: 0.56;
+}
+.finger-line {
+  fill: none;
+  stroke: var(--sim-ink);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  opacity: 0.3;
+}
+.finger-line--faint {
+  opacity: 0.18;
+  stroke-dasharray: 2 4;
+}
+.finger-ridge {
+  fill: none;
+  stroke: var(--sim-ink);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.finger-ridge--dash {
+  stroke-dasharray: 2.4 3;
+  opacity: 0.72;
+}
+.finger-ray {
+  fill: none;
+  stroke: var(--sim-ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.38;
+}
+.finger-opt__label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+}
+.finger-opt small {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--sim-muted);
+}
+.fp-picker__tip {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--sim-muted);
+}
+
+/* ── 输入、按钮 ───────────────────────────────────── */
 .btn:focus-visible,
 .select:focus-visible,
 .input:focus-visible,
@@ -325,28 +1075,9 @@ button {
   outline: 2px solid var(--sim-signal);
   outline-offset: 2px;
 }
-
-/* 凭据输入：桌面移到右栏，与门磁/时间共用行式布局 */
-.inputs {
-  display: block;
-  margin-top: var(--s4);
-}
-.input-row {
-  grid-template-columns: 4.5em minmax(0, 1fr) auto;
-}
-.input-row .select {
-  width: 100%;
-  min-width: 0;
-}
-.input-row .btn {
-  min-width: 72px;
-}
 .select,
 .input {
   min-width: 0;
-}
-.select,
-.input {
   height: 34px;
   padding: 0 8px;
   background: #fff;
@@ -354,8 +1085,6 @@ button {
   border-radius: var(--radius);
   font-size: 14px;
 }
-
-/* 按钮 */
 .btn {
   height: 34px;
   padding: 0 14px;
@@ -363,7 +1092,7 @@ button {
   border: 1px solid var(--sim-rule-strong);
   border-radius: var(--radius);
   font-size: 14px;
-  transition: background var(--motion), border-color var(--motion);
+  transition: background var(--motion), border-color var(--motion), color var(--motion);
 }
 .btn:hover {
   border-color: var(--sim-ink);
@@ -376,6 +1105,11 @@ button {
   height: 30px;
   padding: 0 10px;
   font-size: 13px;
+}
+.btn--toggle[aria-pressed="true"] {
+  background: var(--sim-ink);
+  border-color: var(--sim-ink);
+  color: var(--sim-paper);
 }
 button.btn[data-door].is-active {
   border-color: var(--sim-ink);
@@ -416,9 +1150,6 @@ button.btn[data-door].is-active {
   font-style: normal;
   color: var(--sim-rule-strong);
 }
-.statusline .btn-text {
-  margin-left: auto;
-}
 
 /* ── 右栏 ─────────────────────────────────────────── */
 .env {
@@ -444,6 +1175,11 @@ button.btn[data-door].is-active {
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+  align-items: center;
+}
+.row__acts--time {
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
 .recent {
@@ -533,6 +1269,82 @@ button.btn[data-door].is-active {
 }
 
 /* ── 响应式 ───────────────────────────────────────── */
+/* 中宽：锁在上、卡包横扇在下、右栏保持 */
+@media (max-width: 1219px) {
+  .lock-stage {
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .lockface {
+    width: min(100%, clamp(316px, 45vh, 392px));
+    max-width: none;
+  }
+  .wallet {
+    width: min(100%, 340px);
+  }
+  .wallet__head {
+    border-bottom-color: transparent;
+    padding-bottom: 0;
+    margin-bottom: 2px;
+  }
+  .wallet__deck {
+    height: 142px;
+  }
+  .wallet__deck::before {
+    inset: 5px;
+  }
+  .ic-card {
+    --card-w: 150px;
+    --fan-step: 44px;
+    left: calc(50% - var(--card-w) / 2 + (var(--i) - 2) * var(--fan-step));
+    top: 16px;
+    width: var(--card-w);
+    height: auto;
+    aspect-ratio: 172 / 108;
+  }
+  .ic-card:nth-child(1) {
+    --rot: -8deg;
+    --arc: 10px;
+  }
+  .ic-card:nth-child(2) {
+    --rot: -4deg;
+    --arc: 4px;
+  }
+  .ic-card:nth-child(3) {
+    --rot: 0deg;
+    --arc: 0px;
+  }
+  .ic-card:nth-child(4) {
+    --rot: 4deg;
+    --arc: 4px;
+  }
+  .ic-card:nth-child(5) {
+    --rot: 8deg;
+    --arc: 10px;
+  }
+  .ic-card {
+    transform: translateY(var(--arc, 0px)) rotate(var(--rot, 0deg));
+  }
+  .ic-card:hover:not(:disabled),
+  .ic-card:focus-visible {
+    transform: translateY(-13px) rotate(0deg) scale(1.05);
+  }
+  /* 指纹选择面板：窄屏展开在锁体下方，不遮挡指纹头与键盘 */
+  .fp-picker {
+    position: static;
+    order: 2;
+    width: min(100%, 300px);
+    margin: 10px auto 0;
+  }
+  .fp-picker::before {
+    display: none;
+  }
+  .lockface__meta {
+    order: 3;
+  }
+}
+
 /* 半屏（640～1023）：保留左锁右控两栏，左列不少于 316px、右列不少于 288px */
 @media (max-width: 1023px) {
   .stage {
@@ -542,15 +1354,16 @@ button.btn[data-door].is-active {
     margin-top: var(--s4);
     padding: 0 var(--s3) var(--s5);
   }
+  /* 左列变窄时锁面按比例收紧，但不低于 316px 热区底线 */
+  .lockface {
+    width: min(100%, clamp(316px, 45vh, 392px));
+  }
   .headline {
     column-gap: var(--s3);
     padding-bottom: var(--s2);
   }
   .headline__state {
     font-size: 2rem;
-  }
-  .lockface {
-    margin: var(--s2) 0 0;
   }
   .env .row {
     grid-template-columns: 3.6em minmax(0, 1fr);
@@ -560,9 +1373,6 @@ button.btn[data-door].is-active {
     grid-column: 1 / -1;
     justify-content: flex-start;
     flex-wrap: wrap;
-  }
-  .input-row {
-    grid-template-columns: 3.6em minmax(0, 1fr) auto;
   }
   .recent {
     margin-top: var(--s4);
@@ -593,9 +1403,16 @@ button.btn[data-door].is-active {
     margin-top: var(--s3);
     padding: 0 16px var(--s5);
   }
+  .lock-stage {
+    align-items: stretch;
+  }
   .lockface {
+    width: auto;
     /* 320 窄屏：仅锁面局部伸入页边距，保证锁体可用宽度不低于 316px */
     margin-inline: min(0px, calc((100% - 316px) / 2));
+  }
+  .lock-stage .wallet {
+    align-self: center;
   }
   .row {
     grid-template-columns: 3.6em minmax(0, 1fr);
@@ -604,17 +1421,43 @@ button.btn[data-door].is-active {
   .row__acts {
     grid-column: 1 / -1;
     justify-content: flex-start;
-  }
-  .input-row {
-    grid-template-columns: 3.6em minmax(0, 1fr) auto;
+    flex-wrap: wrap;
   }
   .recent__list {
     max-height: none;
   }
 }
+@media (max-width: 347px) {
+  .lockface {
+    width: calc(100% + 28px);
+    margin-inline: 0;
+    align-self: center;
+  }
+  .ic-card {
+    --card-w: 132px;
+    --fan-step: 40px;
+  }
+  .wallet__deck {
+    height: 128px;
+  }
+  .wallet__hint {
+    display: none;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .fp-anim {
+    display: none;
+  }
+  .ic-card:hover:not(:disabled),
+  .ic-card:focus-visible {
+    transform: translateY(var(--arc, 0px)) rotate(var(--rot, 0deg));
   }
 }
