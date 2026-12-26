@@ -165,6 +165,12 @@ run_case test_esp_at \
         "${ROOT}/firmware/src/app/lock_deadline.c"
 )
 
+# 整机指纹轮询：真实协议解析器 + 模拟 USART2
+run_case test_fp_auth -DLOCK_INTEG \
+    "${ROOT}/firmware/src/drivers/fpm10a.c" \
+    "${ROOT}/firmware/src/app/fp_auth.c" \
+    "${ROOT}/firmware/test/host/test_fp_auth.c"
+
 # M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
 run_case test_rc522 \
     "${ROOT}/firmware/src/drivers/rc522.c" \

@@ -22,8 +22,6 @@
 #define FP_AUTH_GEN_RETRY_MS    120U   /* GenImg 重发间隔 */
 #define FP_AUTH_OP_TOTAL_MS     8000U  /* 一轮采集总期限（无手指不会无限占位） */
 #define FP_AUTH_IDLE_RETRY_MS   500U   /* 通信失败后回 IDLE 的重试间隔 */
-#define FP_AUTH_OK_GAP_MS       2000U  /* 成功后的冷却，避免同一指纹连续触发 */
-#define FP_AUTH_FAIL_GAP_MS     1500U  /* 拒绝后的冷却 */
 
 typedef enum
 {
@@ -45,6 +43,8 @@ static uint8_t  s_step;
 static uint8_t  s_awaiting;   /* 1=已发命令等应答 */
 static uint8_t  s_pending;    /* 1=已排定下一步待发送 */
 static uint16_t s_capacity;
+static uint8_t  s_wait_release;
+static uint8_t  s_empty_samples;
 static uint8_t  s_result;     /* 待返回结论 FP_AUTH_* */
 static uint32_t s_deadline;
 static uint32_t s_retry_at;
@@ -80,7 +80,9 @@ static void fa_finish(uint32_t now, uint8_t result)
     s_awaiting = 0u;
     s_pending = 0u;
     s_result = result;
-    s_gap_until = now + ((result == (uint8_t)FP_AUTH_OK) ? FP_AUTH_OK_GAP_MS : FP_AUTH_FAIL_GAP_MS);
+    s_wait_release = 1u;
+    s_empty_samples = 0u;
+    s_gap_until = now + FP_AUTH_GEN_RETRY_MS;
     if (result == (uint8_t)FP_AUTH_OK)
     {
         g_fp_auth_ok++;
@@ -94,6 +96,7 @@ static void fa_finish(uint32_t now, uint8_t result)
 /* 通信失败/超时：回 IDLE 稍后重试，不产生结论。 */
 static void fa_abort_retry(uint32_t now)
 {
+    s_empty_samples = 0u; /* 通信中断不算抬手，也不解除长按保护 */
     s_step = (uint8_t)FP_ST_IDLE;
     s_awaiting = 0u;
     s_pending = 0u;
@@ -169,6 +172,13 @@ static void fa_handle_frame(uint32_t now)
     }
     s_awaiting = 0u;
 
+    ack = content[0];
+    if (((s_step == FP_ST_GEN) || (s_step == FP_ST_IMG2TZ)) && (len != 1u))
+    {
+        fa_abort_retry(now);
+        return;
+    }
+
     switch (s_step)
     {
     case FP_ST_SYS:
@@ -189,11 +199,26 @@ static void fa_handle_frame(uint32_t now)
         break;
     }
     case FP_ST_GEN:
-        if (ack == (uint8_t)FPM10A_ACK_OK)
+        if (s_wait_release != 0u)
+        {
+            if (ack == FPM10A_ACK_NO_FINGER)
+            {
+                if (++s_empty_samples >= 2u)
+                {
+                    s_wait_release = 0u;
+                }
+            }
+            else
+            {
+                s_empty_samples = 0u;
+            }
+        }
+        if ((ack == FPM10A_ACK_OK) && (s_wait_release == 0u))
         {
             fa_enter(FP_ST_IMG2TZ, now);
         }
-        else if ((ack == (uint8_t)FPM10A_ACK_NO_FINGER) || (ack == (uint8_t)FPM10A_ACK_IMG_FAIL))
+        else if ((ack == FPM10A_ACK_NO_FINGER) || (ack == FPM10A_ACK_IMG_FAIL) ||
+                 (ack == FPM10A_ACK_OK))
         {
             g_fp_auth_retries++;
             s_retry_at = now + FP_AUTH_GEN_RETRY_MS;
@@ -320,6 +345,8 @@ void fp_auth_init(void)
     s_awaiting = 0u;
     s_pending = 0u;
     s_capacity = 0u;
+    s_wait_release = 0u;
+    s_empty_samples = 0u;
     s_result = (uint8_t)FP_AUTH_NONE;
     s_deadline = 0u;
     s_retry_at = 0u;
