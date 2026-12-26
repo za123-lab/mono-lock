@@ -138,6 +138,7 @@ struct lock_access
     uint8_t  pin_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
     uint8_t  pin_set;
     uint8_t  admin_online;           /* 内存态，不序列化 */
+    uint8_t  persistent;             /* 1=持久模式（init 时 store!=NULL）；0=显式内存演示 */
     uint8_t  peek_enabled;           /* 防窥开关（随临时策略持久化） */
 
     uint16_t person_count;
@@ -161,6 +162,7 @@ typedef struct lock_access lock_access_t;
 
 /* 初始化：清空后用 store 加载。
  *  - store 为 NULL：纯内存演示数据（仅供测试）；
+ *  - store 非 NULL 但 read 缺失：持久模式后端不完整 → 返回 ERR_STORE（绝不静默装演示）；
  *  - read 返回 NOTFOUND：快照确实不存在 → 装载演示数据；
  *  - read 返回 OK 但版本/格式/完整性错误：返回 ERR_FORMAT，acc 保持空（不启用默认凭据）；
  *  - read 返回 <0（路径错误/读取失败）：返回 ERR_STORE，acc 保持空。 */
@@ -169,10 +171,17 @@ lock_access_rc_t lock_access_init(lock_access_t *acc, const lock_access_store_t 
 /* 重新从 store 加载（等价于保留 store 的 init，供 01 的 load 语义）。 */
 lock_access_rc_t lock_access_load(lock_access_t *acc);
 
-/* 序列化当前状态并原子写入 store；写失败返回 ERR_STORE 且旧快照保留。store 为 NULL 视为成功。 */
+/* 序列化当前状态并原子写入 store。
+ *  - 显式内存演示（init 时 store==NULL，persistent=0）：无后端，直接返回 OK（保留原行为）；
+ *  - 持久模式（persistent=1）：store 或 write 缺失、或写失败 → 返回 ERR_STORE（绝不假成功，
+ *    不让上层把未落盘的签发/核销当成功；03 必须检查该返回值，-5 时不授权有限码）。
+ * 写失败时旧快照保留。 */
 lock_access_rc_t lock_access_flush(lock_access_t *acc);
 /* lock_iface 别名（const）：save == flush。 */
 lock_access_rc_t lock_access_save(const lock_access_t *acc);
+
+/* 是否持久模式（init 时注入了 store!=NULL）。01/03 据此区分「显式内存演示」与「必须落盘成功」。 */
+int lock_access_persistent_mode(const lock_access_t *acc);
 
 /* 序列化/反序列化（供测试与上层自定义落盘）。cap 不足/格式错误返回 ERR_ARG/ERR_FORMAT。 */
 lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,

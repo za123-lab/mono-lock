@@ -1,14 +1,14 @@
 /*
- * test_lock_access_fault.c — 人员凭据持久化「存储帧完整性 + 故障注入」主机测试（Agent 02 / L2）。
+ * test_lock_access_fault.c — 人员凭据持久化「存储帧完整性 + 后端可用性 + 故障注入」主机测试（Agent 02 / L2）。
  *
- * 目的（docs/32 §6，任务书 02 节）：
- *   用介质无关的内存夹具模拟板端存储，验证 lock_store_frame + lock_access 在
- *   创建/绑卡/绑指纹/撤销/防窥/临时码余量/重启/写失败/介质损坏下：
- *     1) 正常业务操作成功落盘且重启正确恢复；
- *     2) 写失败时拒绝且状态一致（无「内存已撤销、磁盘仍旧」的半提交）；
- *     3) 介质损坏/截断/半写/bit-flip 一律读失败，绝不静默装载演示默认权限，
- *        也不回退到旧权限（单槽 fail-closed）；
- *     4) 容量/缓冲越界一律拒绝，不写未知区域。
+ * 目的（docs/32 §6，任务书 02 节 + 独立复验整改）：
+ *   1) 正常业务操作成功落盘且重启正确恢复（创建/绑卡/绑指纹/撤销/防窥/临时码余量/游标）；
+ *   2) 写失败/断开后端时拒绝且状态一致（无「内存已改、磁盘仍旧」半提交）；
+ *   3) 介质损坏/截断/半写/bit-flip 一律读失败，绝不静默装载演示默认权限、不回退旧权限；
+ *   4) 容量/缓冲越界一律拒绝，不写未知区域；
+ *   5) 【整改】持久模式后端缺失（断开 store / 缺 write）必须以 ERR_STORE 显式报错，不得假成功；
+ *      显式无后端（init store==NULL）保留内存演示行为；缺 read 的持久后端不得静默装演示；
+ *      恢复后同一有限码只授权一次，失败不扣次。
  *
  * 说明：本套件仅主机内存介质；真实 W25Q128 隔离区容量/布局未核实，板端接入与断电实测
  * 由 01/H1 在资源核实后完成（见 docs/32 §7/§8），本文件不接真实驱动、不编入目标固件。
@@ -369,6 +369,120 @@ static void test_bounds_guard(void)
 }
 
 /* ================================================================== */
+/* T7 后端可用性：持久模式显式错误 / 显式演示 / 断开 / 恢复            */
+/* （独立复验整改：flush 在持久模式后端缺失时不得假成功）               */
+/* ================================================================== */
+typedef struct
+{
+    char data[LOCK_ACCESS_SNAPSHOT_MAX];
+    uint32_t dlen;
+    int exist;
+    int fail_write;
+} sbe_t;
+
+static int sbe_read(void *ctx, char *buf, uint32_t cap, uint32_t *out_len)
+{
+    sbe_t *m = (sbe_t *)ctx;
+    uint32_t n;
+
+    if ((m == NULL) || (buf == NULL) || (cap < 2u)) { return LOCK_ACCESS_STORE_ERR; }
+    if (m->exist == 0) { return LOCK_ACCESS_STORE_NOTFOUND; }
+    n = m->dlen;
+    if (n >= cap) { n = cap - 1u; }
+    memcpy(buf, m->data, n);
+    buf[n] = '\0';
+    if (out_len != NULL) { *out_len = n; }
+    return LOCK_ACCESS_STORE_OK;
+}
+
+static int sbe_write(void *ctx, const char *buf, uint32_t len)
+{
+    sbe_t *m = (sbe_t *)ctx;
+
+    if ((m == NULL) || (buf == NULL)) { return -1; }
+    if (m->fail_write != 0) { return -1; }
+    if ((size_t)len >= sizeof(m->data)) { return -1; }
+    memcpy(m->data, buf, len);
+    m->dlen = len;
+    m->data[len] = '\0';
+    m->exist = 1;
+    return 0;
+}
+
+static void test_backend_availability(void)
+{
+    static sbe_t fs;
+    lock_access_store_t be;
+    lock_access_policy_snapshot_t snap;
+    uint8_t left = 0u;
+
+    printf("== T7 后端可用性：持久模式显式错误 / 演示 / 断开 / 恢复 ==\n");
+
+    /* 7.1 显式无后端（store==NULL）= 内存演示：flush 返回 OK（保留），persistent_mode=0。 */
+    CHECK(lock_access_init(&g_acc, NULL) == LOCK_ACCESS_OK);
+    CHECK(lock_access_persistent_mode(&g_acc) == 0);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
+
+    /* 7.2 持久后端缺 read：init 不静默装演示，返回 ERR_STORE。 */
+    memset(&fs, 0, sizeof(fs));
+    be.read = NULL;
+    be.write = sbe_write;
+    be.ctx = &fs;
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_ERR_STORE);
+    CHECK(lock_access_card_count(&g_acc) == 0u && lock_access_pin_is_set(&g_acc) == 0);
+
+    /* 7.3 持久后端缺 write：init OK（首启装演示），但 flush 必须 ERR_STORE 不假成功。 */
+    memset(&fs, 0, sizeof(fs));
+    be.read = sbe_read;
+    be.write = NULL;
+    be.ctx = &fs;
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    CHECK(lock_access_persistent_mode(&g_acc) == 1);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
+
+    /* 7.4 正常持久后端：建一次码 → 断开 acc.store → flush/核销均显式失败且不扣次 →
+     *     恢复（重启）后同一码只授权一次、不会两次授权。 */
+    memset(&fs, 0, sizeof(fs));
+    be.read = sbe_read;
+    be.write = sbe_write;
+    be.ctx = &fs;
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+    memset(&snap, 0, sizeof(snap));
+    snap_add(&snap, "t00000000000000aa", 4102444800u, 1u, 1u, 0x11u); /* 一次码 left=1 */
+    CHECK(lock_access_policy_store(&g_acc, &snap) == LOCK_ACCESS_OK);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
+    g_acc.store = NULL;                                  /* 模拟 01 探针：断开后端（persistent 仍为 1） */
+    CHECK(lock_access_persistent_mode(&g_acc) == 1);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE); /* 不再假成功 */
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000aa", 1u, 0u) == LOCK_ACCESS_ERR_STORE);
+    left = 9u;
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000aa", &left) == 1 && left == 1u); /* 未扣 */
+    /* 恢复：重新用原后端 init（模拟重启）；一次码仍可用且只扣一次。 */
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000aa", 1u, 0u) == LOCK_ACCESS_OK);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000aa", &left) == 0); /* 已耗尽移除：不能二次授权 */
+
+    /* 7.5 写失败（fail_write）→ 持久化拒绝、单条回滚未扣；恢复后落盘生效。 */
+    memset(&fs, 0, sizeof(fs));
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+    memset(&snap, 0, sizeof(snap));
+    snap_add(&snap, "t00000000000000bb", 4102444800u, 2u, 2u, 0x22u);
+    CHECK(lock_access_policy_store(&g_acc, &snap) == LOCK_ACCESS_OK);
+    fs.fail_write = 1;
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000bb", 2u, 1u) == LOCK_ACCESS_ERR_STORE);
+    left = 9u;
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000bb", &left) == 1 && left == 2u); /* 回滚未扣 */
+    fs.fail_write = 0;
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000bb", 2u, 1u) == LOCK_ACCESS_OK);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    left = 9u;
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000bb", &left) == 1 && left == 1u); /* 落盘生效 */
+}
+
+/* ================================================================== */
 static int run_all(void)
 {
     test_crc_vector();
@@ -378,6 +492,7 @@ static int run_all(void)
     test_corrupt_no_default();
     test_blank_installs_demo();
     test_bounds_guard();
+    test_backend_availability();
     printf("test_lock_access_fault: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;

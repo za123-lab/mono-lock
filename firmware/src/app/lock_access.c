@@ -40,6 +40,7 @@ static const uint8_t s_demo_cards[4][4] =
 
 static char s_iobuf[LOCK_ACCESS_SNAPSHOT_MAX];
 static lock_access_t s_parse_tmp; /* 反序列化暂存：解析成功后再替换 acc */
+static lock_access_temp_record_t s_policy_bak[LOCK_ACCESS_MAX_TEMPS]; /* policy_store 整表回滚备份（静态，避免 ~2KB 栈；单实例/单任务访问） */
 
 /* ------------------------------------------------------------------ */
 /* PIN 摘要                                                            */
@@ -355,11 +356,16 @@ lock_access_rc_t lock_access_init(lock_access_t *acc, const lock_access_store_t 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     acc_reset(acc);
     acc->store = store;
+    acc->persistent = (store != NULL) ? 1u : 0u; /* store!=NULL 即持久模式 */
 
-    if ((store == NULL) || (store->read == NULL))
+    if (store == NULL)
     {
-        demo_load(acc); /* 纯内存演示（测试用） */
+        demo_load(acc); /* 显式无后端 = 纯内存演示（测试用） */
         return LOCK_ACCESS_OK;
+    }
+    if (store->read == NULL)
+    {
+        return LOCK_ACCESS_ERR_STORE; /* 持久模式后端缺读：不静默装演示 */
     }
 
     rc = store->read(store->ctx, s_iobuf, (uint32_t)sizeof(s_iobuf), NULL);
@@ -661,6 +667,7 @@ lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, ui
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     store = acc->store;
     acc_reset(&s_parse_tmp);
+    s_parse_tmp.persistent = acc->persistent; /* 保留模式标志，不被解析覆盖 */
 
     if (buf != NULL)
     {
@@ -711,7 +718,8 @@ lock_access_rc_t lock_access_flush(lock_access_t *acc)
     lock_access_rc_t rc;
 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
-    if ((acc->store == NULL) || (acc->store->write == NULL)) { return LOCK_ACCESS_OK; }
+    if (acc->persistent == 0u) { return LOCK_ACCESS_OK; } /* 显式内存演示：无后端即视为成功 */
+    if ((acc->store == NULL) || (acc->store->write == NULL)) { return LOCK_ACCESS_ERR_STORE; } /* 持久模式后端缺失：不假成功 */
     rc = lock_access_serialize(acc, s_iobuf, (uint32_t)sizeof(s_iobuf), &len);
     if (rc != LOCK_ACCESS_OK) { return rc; }
     if (acc->store->write(acc->store->ctx, s_iobuf, len) != 0) { return LOCK_ACCESS_ERR_STORE; }
@@ -721,6 +729,11 @@ lock_access_rc_t lock_access_flush(lock_access_t *acc)
 lock_access_rc_t lock_access_save(const lock_access_t *acc)
 {
     return lock_access_flush((lock_access_t *)acc); /* flush 只读 acc，仅写 store */
+}
+
+int lock_access_persistent_mode(const lock_access_t *acc)
+{
+    return (acc != NULL) && (acc->persistent != 0u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1195,7 +1208,6 @@ static int policy_snapshot_valid(const lock_access_policy_snapshot_t *snap)
 lock_access_rc_t lock_access_policy_store(lock_access_t *acc,
                                           const lock_access_policy_snapshot_t *snap)
 {
-    lock_access_temp_record_t bak[LOCK_ACCESS_MAX_TEMPS];
     uint8_t bak_count;
     uint8_t bak_peek;
     uint8_t i;
@@ -1204,8 +1216,8 @@ lock_access_rc_t lock_access_policy_store(lock_access_t *acc,
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     if (!policy_snapshot_valid(snap)) { return LOCK_ACCESS_ERR_ARG; }
 
-    /* 备份旧策略以支持落盘失败回滚。 */
-    memcpy(bak, acc->policy, sizeof(bak));
+    /* 备份旧策略以支持落盘失败回滚。改用文件级静态 s_policy_bak（避免 ~2KB 整表栈备份）。 */
+    memcpy(s_policy_bak, acc->policy, sizeof(s_policy_bak));
     bak_count = (uint8_t)acc->policy_count;
     bak_peek = acc->peek_enabled;
 
@@ -1219,7 +1231,7 @@ lock_access_rc_t lock_access_policy_store(lock_access_t *acc,
 
     if (lock_access_flush(acc) != LOCK_ACCESS_OK)
     {
-        memcpy(acc->policy, bak, sizeof(bak));
+        memcpy(acc->policy, s_policy_bak, sizeof(s_policy_bak));
         acc->policy_count = (uint16_t)bak_count;
         acc->peek_enabled = bak_peek;
         return LOCK_ACCESS_ERR_STORE;
@@ -1247,9 +1259,10 @@ lock_access_rc_t lock_access_temp_consume(lock_access_t *acc, const char *ref,
                                           uint8_t expected_left, uint8_t new_left)
 {
     int idx;
-    lock_access_temp_record_t bak[LOCK_ACCESS_MAX_TEMPS];
-    uint8_t bak_count;
-    uint8_t bak_peek;
+    lock_access_temp_record_t saved; /* 仅备份被改动的单条，避免 ~2KB 整表栈备份 */
+    uint16_t saved_count;
+    uint16_t rc_i;
+    uint16_t rc_c;
     int remove_after;
 
     if ((acc == NULL) || (ref == NULL)) { return LOCK_ACCESS_ERR_ARG; }
@@ -1268,9 +1281,8 @@ lock_access_rc_t lock_access_temp_consume(lock_access_t *acc, const char *ref,
     if (acc->policy[idx].left != expected_left) { return LOCK_ACCESS_ERR_STATE; }
     if ((uint32_t)new_left + 1u != (uint32_t)expected_left) { return LOCK_ACCESS_ERR_STATE; }
 
-    memcpy(bak, acc->policy, sizeof(bak));
-    bak_count = (uint8_t)acc->policy_count;
-    bak_peek = acc->peek_enabled;
+    saved = acc->policy[idx];
+    saved_count = acc->policy_count;
 
     remove_after = (new_left == 0u) ? 1 : 0; /* 有限项扣到 0 即耗尽，从快照移除 */
     if (remove_after != 0)
@@ -1284,9 +1296,21 @@ lock_access_rc_t lock_access_temp_consume(lock_access_t *acc, const char *ref,
 
     if (lock_access_flush(acc) != LOCK_ACCESS_OK)
     {
-        memcpy(acc->policy, bak, sizeof(bak));
-        acc->policy_count = (uint16_t)bak_count;
-        acc->peek_enabled = bak_peek;
+        if (remove_after != 0)
+        {
+            /* 将删除的单条插回原位并恢复计数，避免整表备份。 */
+            rc_c = acc->policy_count;
+            for (rc_i = rc_c; rc_i > (uint16_t)idx; rc_i--)
+            {
+                acc->policy[rc_i] = acc->policy[rc_i - 1u];
+            }
+            acc->policy[idx] = saved;
+            acc->policy_count = saved_count;
+        }
+        else
+        {
+            acc->policy[idx] = saved;
+        }
         return LOCK_ACCESS_ERR_STORE; /* 不得授权、不得留下已扣状态 */
     }
     return LOCK_ACCESS_OK;
@@ -1295,9 +1319,11 @@ lock_access_rc_t lock_access_temp_consume(lock_access_t *acc, const char *ref,
 lock_access_rc_t lock_access_temp_left_set(lock_access_t *acc, const char *ref, uint8_t left)
 {
     int idx;
-    lock_access_temp_record_t bak[LOCK_ACCESS_MAX_TEMPS];
-    uint8_t bak_count;
-    uint8_t bak_peek;
+    lock_access_temp_record_t saved; /* 仅备份被改动的单条，避免 ~2KB 整表栈备份 */
+    uint16_t saved_count;
+    uint16_t rc_i;
+    uint16_t rc_c;
+    int remove_after;
 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
@@ -1314,11 +1340,11 @@ lock_access_rc_t lock_access_temp_left_set(lock_access_t *acc, const char *ref, 
         return LOCK_ACCESS_ERR_ARG; /* 有限项 left 不得超过上限 */
     }
 
-    memcpy(bak, acc->policy, sizeof(bak));
-    bak_count = (uint8_t)acc->policy_count;
-    bak_peek = acc->peek_enabled;
+    saved = acc->policy[idx];
+    saved_count = acc->policy_count;
 
-    if ((acc->policy[idx].max_uses != 0u) && (left == 0u))
+    remove_after = ((acc->policy[idx].max_uses != 0u) && (left == 0u)) ? 1 : 0;
+    if (remove_after != 0)
     {
         policy_remove_at(acc, (uint16_t)idx); /* 管理置 0 = 耗尽移除 */
     }
@@ -1329,9 +1355,20 @@ lock_access_rc_t lock_access_temp_left_set(lock_access_t *acc, const char *ref, 
 
     if (lock_access_flush(acc) != LOCK_ACCESS_OK)
     {
-        memcpy(acc->policy, bak, sizeof(bak));
-        acc->policy_count = (uint16_t)bak_count;
-        acc->peek_enabled = bak_peek;
+        if (remove_after != 0)
+        {
+            rc_c = acc->policy_count;
+            for (rc_i = rc_c; rc_i > (uint16_t)idx; rc_i--)
+            {
+                acc->policy[rc_i] = acc->policy[rc_i - 1u];
+            }
+            acc->policy[idx] = saved;
+            acc->policy_count = saved_count;
+        }
+        else
+        {
+            acc->policy[idx] = saved;
+        }
         return LOCK_ACCESS_ERR_STORE;
     }
     return LOCK_ACCESS_OK;
