@@ -99,4 +99,67 @@ int lock_integ_store_ready(void);    /* 1=02 初始化成功且读写回调齐�
 int lock_integ_pin_load_failed(void);/* 1=02/03 策略装载失败（PIN 失败关闭） */
 int lock_integ_random_bound(void);   /* 1=已显式绑定随机源 */
 
+/*
+ * ---- v0.3.x/L2 管理入口（改密 / 登记卡 / 双采录指纹 / 指定删除 / 用户解绑）----
+ *
+ * 授权约定：所有管理操作必须携带「已认证管理会话」的 session_id，并经调用方注入的守卫
+ * 回调校验会话与操作权限。整机默认未绑定守卫 → 全部管理操作返回 LOCK_ACCESS_ERR_AUTH(-8)，
+ * 不提供按键/串口后门，也不写死管理口令。网络会话接入后由会话层在鉴权成功时绑定守卫；
+ * 主机联调用替身守卫（仅测试代码绑定）。
+ *
+ * 保存时机与返回约定：每次内存变更后立即调用 02 lock_access_flush 原子落盘；仅当落盘成功
+ * 才返回 0。落盘失败时从旧快照重新装载（02 lock_access_load + 03 lock_pin_bridge_load）
+ * 回滚内存，返回负值（LOCK_ACCESS_ERR_STORE=-5 等）。未接持久化（store_ready==0）一律
+ * 返回 -5，不把内存演示当持久成功。同步接口直接返回最终 rc；异步接口返回 0=已受理，
+ * 终态通过 lock_integ_admin_status() 的 last_rc 读取（0=成功，负值=失败/取消/超时）。
+ * 取消、超时、模块失败、写盘失败均不报成功。日志只输出脱敏 `MG op=<op> rc=<rc>`，不含
+ * PIN/卡号/指纹页明文。
+ */
+typedef enum
+{
+    LOCK_INTEG_ADMIN_OP_PIN_SET = 1,      /* 改普通密码（6 位数字，保留前导零） */
+    LOCK_INTEG_ADMIN_OP_USER_UNBIND = 2,  /* 用户解绑：仅清归属，卡/指纹/PIN 本体保留 */
+    LOCK_INTEG_ADMIN_OP_CARD_ENROLL = 3,  /* 从读卡器登记一张卡 */
+    LOCK_INTEG_ADMIN_OP_CARD_REVOKE = 4,  /* 撤销一张卡的权限（删除卡本体） */
+    LOCK_INTEG_ADMIN_OP_FP_ENROLL = 5,    /* 双采录入一枚指纹模板并登记权限 */
+    LOCK_INTEG_ADMIN_OP_FP_DELETE = 6     /* 删除指定页指纹模板并撤销权限 */
+} lock_integ_admin_op_t;
+
+/* 授权守卫：返回 1=该会话已认证且允许执行 op；0=拒绝。ctx 由绑定方提供。 */
+typedef int (*lock_integ_admin_guard_fn)(void *ctx, uint32_t session_id, uint8_t op);
+/* 绑定/解绑管理会话守卫（fn=NULL 解绑；解绑后所有管理操作拒绝）。 */
+void lock_integ_bind_admin_guard(lock_integ_admin_guard_fn fn, void *ctx);
+
+/* 管理操作扩展错误码（负值；-1..-9 仍沿用 lock_access_rc_t）。 */
+#define LOCK_INTEG_ADMIN_ERR_CANCELLED (-20) /* 操作被取消，不报成功 */
+#define LOCK_INTEG_ADMIN_ERR_TIMEOUT   (-21) /* 等待贴卡/指纹/模块超时，不报成功 */
+#define LOCK_INTEG_ADMIN_ERR_MODULE    (-22) /* 指纹模块拒绝/校验失败/目标不存在 */
+#define LOCK_INTEG_ADMIN_ERR_BUSY      (-23) /* 已有异步管理操作进行中 */
+
+#define LOCK_INTEG_ADMIN_PAGE_NONE 0xFFFFu
+
+typedef struct
+{
+    uint8_t  active;     /* 1=异步管理操作进行中 */
+    uint8_t  op;         /* lock_integ_admin_op_t（active 或最近一次操作） */
+    uint8_t  stage;      /* 进度：卡片=1等待贴卡；指纹=2找空闲页 3采集1 4抬指 5采集2 6合并 7保存 8核对 9删除 10删后核对 */
+    int      last_rc;    /* 最近一次已结束管理操作的最终结果：0=成功，负值=失败/取消/超时 */
+    uint16_t last_page;  /* 最近一次指纹录入/删除操作的目标页号；无则 LOCK_INTEG_ADMIN_PAGE_NONE */
+} lock_integ_admin_status_t;
+
+void lock_integ_admin_status(lock_integ_admin_status_t *out);
+
+/* 同步管理操作：返回 0 成功；负值为 lock_access_rc_t 或 LOCK_INTEG_ADMIN_ERR_*。 */
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id);
+int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id);
+int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_t uid_len);
+
+/* 异步管理操作：返回 0 已受理（终态查 status.last_rc）；负值为立即拒绝原因。
+ * 操作在 Input 任务上下文由 lock_integ_loop 推进；timeout_ms=0 取默认 30000。 */
+int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms);
+int lock_integ_admin_fp_enroll_begin(uint32_t session_id, uint32_t user_id, uint32_t timeout_ms);
+int lock_integ_admin_fp_delete_begin(uint32_t session_id, uint16_t page, uint32_t timeout_ms);
+/* 取消进行中的异步操作：终态记 LOCK_INTEG_ADMIN_ERR_CANCELLED，不报成功。 */
+void lock_integ_admin_cancel(void);
+
 #endif /* LOCK_INTEG_H */

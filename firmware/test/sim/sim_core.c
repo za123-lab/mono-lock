@@ -48,6 +48,87 @@ static int g_notify_fail = 0;         /* 1=模拟通知入队失败（返回 0�
 static int      g_fp_pending = 0;  /* 指纹替身一次性结论 */
 static uint16_t g_fp_page = FP_AUTH_PAGE_NONE; /* 指纹替身一次性命中页号 */
 
+/* 指纹模块管理替身（主机）：模拟模块页占用表与双采录入/删除终态。 */
+static uint8_t  g_sim_fp_used[FP_ADMIN_BITS_MAX];
+static uint8_t  g_sim_fp_admin_active;
+static uint8_t  g_sim_fp_admin_op;      /* 0=enroll 1=delete */
+static uint8_t  g_sim_fp_admin_mode;    /* 0=OK 1=FAIL */
+static uint16_t g_sim_fp_admin_page;
+static uint32_t g_sim_fp_admin_start;
+static uint32_t g_sim_fp_admin_deadline;
+static uint32_t g_sim_fp_admin_delay;
+static uint8_t  g_sim_fp_admin_cancel;
+static uint8_t  g_sim_fp_admin_bits[FP_ADMIN_BITS_MAX];
+static uint16_t g_sim_fp_admin_bits_len;
+
+/* 主机管理会话守卫替身（仅 SIM；整机默认不绑定任何守卫）。 */
+static uint8_t  g_sim_guard_bound;
+static uint32_t g_sim_guard_session;
+static uint32_t g_sim_guard_mask;
+
+static int sim_admin_guard(void *ctx, uint32_t session_id, uint8_t op)
+{
+    (void)ctx;
+    if (g_sim_guard_bound == 0u) { return 0; }
+    if (session_id != g_sim_guard_session) { return 0; }
+    if (op == 0u || op > 31u) { return 0; }
+    return ((g_sim_guard_mask & (1u << op)) != 0u) ? 1 : 0;
+}
+
+void sim_admin_unbind(void)
+{
+    g_sim_guard_bound = 0u;
+    g_sim_guard_session = 0u;
+    g_sim_guard_mask = 0u;
+    lock_integ_bind_admin_guard(NULL, NULL);
+}
+
+void sim_admin_bind_stub_mask(uint32_t session_id, uint32_t op_mask)
+{
+    g_sim_guard_bound = 1u;
+    g_sim_guard_session = session_id;
+    g_sim_guard_mask = op_mask;
+    lock_integ_bind_admin_guard(sim_admin_guard, NULL);
+}
+
+void sim_admin_bind_stub(uint32_t session_id)
+{
+    sim_admin_bind_stub_mask(session_id, 0x7Eu); /* bit1..bit6：全部管理操作 */
+}
+
+static void sim_fp_bits_set(uint16_t page, int used)
+{
+    if (page > 999u) { return; }
+    if (used != 0)
+    {
+        g_sim_fp_used[page / 8u] = (uint8_t)(g_sim_fp_used[page / 8u] | (uint8_t)(1u << (page % 8u)));
+    }
+    else
+    {
+        g_sim_fp_used[page / 8u] = (uint8_t)(g_sim_fp_used[page / 8u] & (uint8_t)~(1u << (page % 8u)));
+    }
+}
+
+static int sim_fp_bits_get(uint16_t page)
+{
+    if (page > 999u) { return 0; }
+    return ((g_sim_fp_used[page / 8u] >> (page % 8u)) & 1u) != 0u ? 1 : 0;
+}
+
+void sim_fp_module_set_used(uint16_t page, int used) { sim_fp_bits_set(page, used); }
+int sim_fp_module_is_used(uint16_t page) { return sim_fp_bits_get(page); }
+void sim_fp_admin_set_mode(int mode) { g_sim_fp_admin_mode = (mode != 0) ? 1u : 0u; }
+void sim_fp_admin_set_delay(uint32_t ms) { g_sim_fp_admin_delay = ms; }
+
+static int sim_fp_admin_bits_get(uint16_t page)
+{
+    if ((g_sim_fp_admin_bits_len == 0u) || (page >= (uint16_t)(g_sim_fp_admin_bits_len * 8u)))
+    {
+        return 0;
+    }
+    return ((g_sim_fp_admin_bits[page / 8u] >> (page % 8u)) & 1u) != 0u ? 1 : 0;
+}
+
 static uint8_t  g_card_present = 0u;
 static uint8_t  g_card_uid[10];
 static uint8_t  g_card_len = 0u;
@@ -460,12 +541,20 @@ void fp_auth_init(void)
     g_fp_pending = FP_AUTH_NONE;
     g_fp_page = FP_AUTH_PAGE_NONE;
     g_fp_auth_capacity = 300u; /* 演示容量，与 FPM10A 常见值一致；不参与裁决 */
+    g_sim_fp_admin_active = 0u;
+    g_sim_fp_admin_cancel = 0u;
+    g_sim_fp_admin_page = FP_AUTH_PAGE_NONE;
 }
 
 int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out)
 {
     int r = g_fp_pending;
     (void)now_ms;
+    if (g_sim_fp_admin_active != 0u)
+    {
+        if (page_out != NULL) { *page_out = (uint16_t)FP_AUTH_PAGE_NONE; }
+        return FP_AUTH_NONE; /* 管理操作占用期间不产生认证结论 */
+    }
     if (page_out != NULL)
     {
         *page_out = (r == FP_AUTH_OK) ? g_fp_page : (uint16_t)FP_AUTH_PAGE_NONE;
@@ -478,6 +567,131 @@ int fp_auth_poll_page(uint32_t now_ms, uint16_t *page_out)
 int fp_auth_poll(uint32_t now_ms)
 {
     return fp_auth_poll_page(now_ms, NULL);
+}
+
+/* ---- 指纹管理替身：模拟双采录入选空闲页 / 指定页删除 ---- */
+
+int fp_auth_admin_active(void)
+{
+    return (g_sim_fp_admin_active != 0u) ? 1 : 0;
+}
+
+uint8_t fp_auth_admin_stage(void)
+{
+    if (g_sim_fp_admin_active == 0u) { return 0u; }
+    return (g_sim_fp_admin_op == 0u) ? 3u : 9u;
+}
+
+void fp_auth_admin_cancel(void)
+{
+    if (g_sim_fp_admin_active != 0u) { g_sim_fp_admin_cancel = 1u; }
+}
+
+int fp_auth_admin_enroll_begin(const uint8_t *occupied_bits, uint16_t bits_len,
+                               uint32_t now_ms, uint32_t timeout_ms)
+{
+    if (g_sim_fp_admin_active != 0u) { return FP_ADMIN_ERR_BUSY; }
+    if (bits_len > FP_ADMIN_BITS_MAX) { return FP_ADMIN_ERR_ARG; }
+    if ((occupied_bits == NULL) && (bits_len != 0u)) { return FP_ADMIN_ERR_ARG; }
+    g_sim_fp_admin_active = 1u;
+    g_sim_fp_admin_op = 0u;
+    g_sim_fp_admin_page = FP_AUTH_PAGE_NONE;
+    g_sim_fp_admin_start = now_ms;
+    g_sim_fp_admin_deadline = now_ms + ((timeout_ms == 0u) ? 30000u : timeout_ms);
+    g_sim_fp_admin_cancel = 0u;
+    g_sim_fp_admin_bits_len = bits_len;
+    memset(g_sim_fp_admin_bits, 0, sizeof(g_sim_fp_admin_bits));
+    if ((occupied_bits != NULL) && (bits_len > 0u))
+    {
+        memcpy(g_sim_fp_admin_bits, occupied_bits, bits_len);
+    }
+    return 0;
+}
+
+int fp_auth_admin_enroll_poll(uint32_t now_ms, uint16_t *page_out)
+{
+    if (page_out != NULL) { *page_out = (uint16_t)FP_AUTH_PAGE_NONE; }
+    if ((g_sim_fp_admin_active == 0u) || (g_sim_fp_admin_op != 0u)) { return FP_ADMIN_FAIL; }
+    if (g_sim_fp_admin_cancel != 0u)
+    {
+        g_sim_fp_admin_active = 0u;
+        g_sim_fp_admin_cancel = 0u;
+        return FP_ADMIN_CANCELLED;
+    }
+    if ((uint32_t)(now_ms - g_sim_fp_admin_start) >= g_sim_fp_admin_delay)
+    {
+        if (g_sim_fp_admin_mode != 0u)
+        {
+            g_sim_fp_admin_active = 0u;
+            return FP_ADMIN_FAIL;
+        }
+        {
+            uint16_t p;
+            uint16_t chosen = FP_AUTH_PAGE_NONE;
+            for (p = 0u; p < 300u; p++)
+            {
+                if ((sim_fp_bits_get(p) == 0) && (sim_fp_admin_bits_get(p) == 0))
+                {
+                    chosen = p;
+                    break;
+                }
+            }
+            if (chosen == (uint16_t)FP_AUTH_PAGE_NONE)
+            {
+                g_sim_fp_admin_active = 0u;
+                return FP_ADMIN_FAIL;
+            }
+            sim_fp_bits_set(chosen, 1);
+            g_sim_fp_admin_page = chosen;
+            g_sim_fp_admin_active = 0u;
+            if (page_out != NULL) { *page_out = chosen; }
+            return FP_ADMIN_OK;
+        }
+    }
+    if ((int32_t)(now_ms - g_sim_fp_admin_deadline) >= 0)
+    {
+        g_sim_fp_admin_active = 0u;
+        return FP_ADMIN_TIMEOUT;
+    }
+    return FP_ADMIN_BUSY;
+}
+
+int fp_auth_admin_delete_begin(uint16_t page, uint32_t now_ms, uint32_t timeout_ms)
+{
+    if (g_sim_fp_admin_active != 0u) { return FP_ADMIN_ERR_BUSY; }
+    if (page > 999u) { return FP_ADMIN_ERR_ARG; }
+    g_sim_fp_admin_active = 1u;
+    g_sim_fp_admin_op = 1u;
+    g_sim_fp_admin_page = page;
+    g_sim_fp_admin_start = now_ms;
+    g_sim_fp_admin_deadline = now_ms + ((timeout_ms == 0u) ? 30000u : timeout_ms);
+    g_sim_fp_admin_cancel = 0u;
+    return 0;
+}
+
+int fp_auth_admin_delete_poll(uint32_t now_ms)
+{
+    if ((g_sim_fp_admin_active == 0u) || (g_sim_fp_admin_op != 1u)) { return FP_ADMIN_FAIL; }
+    if (g_sim_fp_admin_cancel != 0u)
+    {
+        g_sim_fp_admin_active = 0u;
+        g_sim_fp_admin_cancel = 0u;
+        return FP_ADMIN_CANCELLED;
+    }
+    if ((uint32_t)(now_ms - g_sim_fp_admin_start) >= g_sim_fp_admin_delay)
+    {
+        g_sim_fp_admin_active = 0u;
+        if (g_sim_fp_admin_mode != 0u) { return FP_ADMIN_FAIL; }
+        if (sim_fp_bits_get(g_sim_fp_admin_page) == 0) { return FP_ADMIN_FAIL; }
+        sim_fp_bits_set(g_sim_fp_admin_page, 0);
+        return FP_ADMIN_OK;
+    }
+    if ((int32_t)(now_ms - g_sim_fp_admin_deadline) >= 0)
+    {
+        g_sim_fp_admin_active = 0u;
+        return FP_ADMIN_TIMEOUT;
+    }
+    return FP_ADMIN_BUSY;
 }
 
 /* 总线替身：仅实现读卡 UID。 */
@@ -595,6 +809,13 @@ static void sim_reset_internal(int keep_store)
     g_notify_fail = 0;
     g_fp_pending = FP_AUTH_NONE;
     g_fp_page = FP_AUTH_PAGE_NONE;
+    g_sim_fp_admin_active = 0u;
+    g_sim_fp_admin_cancel = 0u;
+    g_sim_fp_admin_mode = 0u;
+    g_sim_fp_admin_delay = 0u;
+    g_sim_fp_admin_bits_len = 0u;
+    memset(g_sim_fp_admin_bits, 0, sizeof(g_sim_fp_admin_bits));
+    sim_admin_unbind(); /* 每个场景/重启默认无管理守卫；需显式绑定替身会话 */
     g_card_present = 0u;
     g_card_len = 0u;
     memset(g_card_uid, 0, sizeof(g_card_uid));
@@ -615,6 +836,8 @@ static void sim_reset_internal(int keep_store)
         g_store_valid = 0u;
         g_store_len = 0u;
         g_store_buf[0] = '\0';
+        memset(g_sim_fp_used, 0, sizeof(g_sim_fp_used));
+        sim_fp_bits_set(0u, 1); /* 演示初始：模块内仅页 0 有模板 */
     }
     lock_integ_set_access_store((g_store_enabled != 0u) ? &g_sim_store : NULL);
 
