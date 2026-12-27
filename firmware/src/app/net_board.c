@@ -4,8 +4,9 @@
  *
  * 实现范围：HELLO / PING / TIME / SYNC / STAT / AUTH / SETPW / CARDDEL /
  *           CARDADD(WAIT+终态事件) / FPADD(WAIT+终态事件) / FPDEL(等真实终态后回包) /
- *           UNLOCK（转 ops.remote_unlock）/ PWINFO / CARDS / FPCNT。
- * 其余协议指令（SETAPW/USER/MODE/TEMPPW/CARDBIND/FPBIND/CARDCLR/FPCLR/列表类）
+ *           UNLOCK（转 ops.remote_unlock）/ PWINFO / CARDS / FPCNT /
+ *           MODE PEEK（查询/设置，op8/op9）/ TEMPPW ADD·LIST·详情·DEL·CLR（op10..14）。
+ * 其余协议指令（SETAPW/USER/CARDBIND/FPBIND/CARDCLR/FPCLR/列表类）
  * 不在本轮板端链路范围：结构合法时明确回 error 1（BUSY），不伪造成功。
  */
 #include <string.h>
@@ -40,9 +41,13 @@ typedef struct
         uint8_t  type;
         uint64_t num;
     } f[MAX_PAYLOAD_FIELDS];
-    char     str[288];
+    char     str[288];     /* 第 1 个字符串字段值（长字符串：HELLO/AUTH/SETPW/uid 等） */
     uint16_t str_len;
     uint8_t  str_present;
+    char     str2[40];     /* 第 2 个字符串字段值（TEMPPW ADD 的 pin / DEL 的 ref / USER 的 name） */
+    uint16_t str2_len;
+    int8_t   str_idx1;     /* 承载 str 的字段下标；-1=无 */
+    int8_t   str_idx2;     /* 承载 str2 的字段下标；-1=无 */
     uint16_t payload_off; /* 在 line_buf 中的原始 payload 切片 */
     uint16_t payload_len;
 } frame_t;
@@ -390,10 +395,25 @@ static int parse_payload(const char **pp, const char *end, const char *line_star
         if (*p == '"')
         {
             size_t slen = 0u;
-            if (fr->str_present != 0u) { return -1; }
-            if (parse_json_string(&p, end, fr->str, sizeof(fr->str), &slen) != 0) { return -1; }
-            fr->str_len = (uint16_t)slen;
-            fr->str_present = 1u;
+            /* 一个请求最多两个字符串字段：第 1 个进 long 缓冲 str，第 2 个进短缓冲 str2。
+             * 覆盖 TEMPPW ADD(action,pin)/DEL(action,ref) 等双串 payload；超过两个拒绝。 */
+            if (fr->str_idx1 < 0)
+            {
+                if (parse_json_string(&p, end, fr->str, sizeof(fr->str), &slen) != 0) { return -1; }
+                fr->str_len = (uint16_t)slen;
+                fr->str_idx1 = (int8_t)fr->nfields;
+                fr->str_present = 1u;
+            }
+            else if (fr->str_idx2 < 0)
+            {
+                if (parse_json_string(&p, end, fr->str2, sizeof(fr->str2), &slen) != 0) { return -1; }
+                fr->str2_len = (uint16_t)slen;
+                fr->str_idx2 = (int8_t)fr->nfields;
+            }
+            else
+            {
+                return -1;
+            }
             type = VAL_STR;
         }
         else if (*p == 't')
@@ -450,6 +470,8 @@ static int parse_record(const char *line, size_t len, frame_t *fr)
     int rc = -1;
 
     memset(fr, 0, sizeof(*fr));
+    fr->str_idx1 = -1;
+    fr->str_idx2 = -1;
     if ((len == 0u) || (len > (NET_BOARD_MAX_RECORD - 2u))) { return -1; }
     if ((p >= end) || (*p != '{')) { return -1; }
     p++;
@@ -501,6 +523,28 @@ static int parse_record(const char *line, size_t len, frame_t *fr)
 static int field_is(const frame_t *fr, uint8_t idx, const char *key, uint8_t type)
 {
     return (fr->f[idx].type == type) && (strcmp(fr->f[idx].key, key) == 0);
+}
+
+/* 取第 idx 个字段的字符串值（若该字段为字符串），返回指向缓冲的指针并写 *len；否则 NULL。 */
+static const char *field_str(const frame_t *fr, uint8_t idx, uint16_t *len)
+{
+    if ((int8_t)idx == fr->str_idx1) { *len = fr->str_len; return fr->str; }
+    if ((int8_t)idx == fr->str_idx2) { *len = fr->str2_len; return fr->str2; }
+    *len = 0u;
+    return NULL;
+}
+
+/* 临时码 ref：'t' + 16 位小写十六进制（长度 17），docs/04 §3。 */
+static int temp_ref_valid(const char *s, size_t len)
+{
+    size_t i;
+    if ((s == NULL) || (len != 17u) || (s[0] != 't')) { return 0; }
+    for (i = 1u; i < 17u; i++)
+    {
+        char c = s[i];
+        if (!(((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f')))) { return 0; }
+    }
+    return 1;
 }
 
 static int is_digit(char c)
@@ -558,7 +602,7 @@ static int op_is_unimplemented(const char *op)
 {
     static const char *const list[] = {
         "SETAPW", "CARDBIND", "CARDCLR", "FPBIND", "FPCLR",
-        "CARDLIST", "FPLIST", "USER", "MODE", "TEMPPW", "CARD"
+        "CARDLIST", "FPLIST", "USER", "CARD"
     };
     size_t i;
     for (i = 0u; i < (sizeof(list) / sizeof(list[0])); i++)
@@ -642,6 +686,59 @@ static int validate_request(const frame_t *fr)
         if ((n == 1u) && field_is(fr, 0u, "page", VAL_UINT) && (fr->f[0].num <= 999u))
         {
             return 0;
+        }
+        return -1;
+    }
+    if (strcmp(op, "MODE") == 0)
+    {
+        uint16_t ml = 0u;
+        const char *mv = field_str(fr, 0u, &ml);
+        if (field_is(fr, 0u, "mode", VAL_STR) && (mv != NULL) &&
+            (ml == 4u) && (memcmp(mv, "PEEK", 4u) == 0))
+        {
+            if (n == 1u) { return 0; } /* PEEK 查询 */
+            if ((n == 2u) && field_is(fr, 1u, "enabled", VAL_BOOL)) { return 0; } /* PEEK 设置 */
+        }
+        return -1;
+    }
+    if (strcmp(op, "TEMPPW") == 0)
+    {
+        uint16_t pl = 0u;
+        const char *pv;
+        uint16_t al = 0u;
+        const char *act;
+        /* 按索引读详情：payload {"index":0..31}，无 action 字符串。 */
+        if ((n == 1u) && field_is(fr, 0u, "index", VAL_UINT))
+        {
+            return (fr->f[0].num <= 31u) ? 0 : -1;
+        }
+        act = field_str(fr, 0u, &al);
+        if (!field_is(fr, 0u, "action", VAL_STR) || (act == NULL)) { return -1; }
+        if (strcmp(act, "ADD") == 0)
+        {
+            pv = field_str(fr, 1u, &pl);
+            if ((n == 4u) && field_is(fr, 1u, "pin", VAL_STR) && (pv != NULL) &&
+                pin_valid(pv, (size_t)pl) &&
+                field_is(fr, 2u, "expireSec", VAL_UINT) && (fr->f[2].num <= 0xFFFFFFFFULL) &&
+                field_is(fr, 3u, "maxUses", VAL_UINT) && (fr->f[3].num <= 255u))
+            {
+                return 0;
+            }
+            return -1;
+        }
+        if ((strcmp(act, "LIST") == 0) || (strcmp(act, "CLR") == 0))
+        {
+            return (n == 1u) ? 0 : -1;
+        }
+        if (strcmp(act, "DEL") == 0)
+        {
+            pv = field_str(fr, 1u, &pl);
+            if ((n == 2u) && field_is(fr, 1u, "ref", VAL_STR) && (pv != NULL) &&
+                temp_ref_valid(pv, (size_t)pl))
+            {
+                return 0;
+            }
+            return -1;
         }
         return -1;
     }
@@ -1188,6 +1285,39 @@ static unsigned map_unlock_rc(int32_t rc)
     return 1u; /* -23 BUSY 及其他未列错误 */
 }
 
+/* MODE：查询/设置仅返回 0 或 lock_access_rc_t 负值（docs/04 §5）。 */
+static unsigned map_mode_rc(int32_t rc)
+{
+    if (rc == 0) { return 0u; }
+    if (rc == -8) { return 8u; }
+    if ((rc == -1) || (rc == -7)) { return 7u; } /* ARG / TIME */
+    return 1u;
+}
+
+/* TEMPPW：rc 可为正值 lock_pin_temp_status_t（1..9）或负值 lock_access_rc_t / LOCK_INTEG_ADMIN_ERR_*。
+ * 映射到 docs/04 §5：PARAM/TIME/EXPIRED→7，FULL→12，重复/包含冲突→10，NOT_FOUND→4，其余 BUSY→1。 */
+static unsigned map_temp_rc(int32_t rc)
+{
+    if (rc == 0) { return 0u; }
+    if (rc > 0)
+    {
+        switch (rc)
+        {
+        case 1: case 2: case 3: return 7u;  /* PARAM / TIME / EXPIRED */
+        case 4: return 12u;                 /* FULL（有效项已满 32，TEMP_FULL） */
+        case 5: case 6: return 10u;         /* DUPLICATE_NORMAL / DUPLICATE_TEMP */
+        case 7: case 8: return 1u;          /* VERIFIER / RANDOM 不可用 → BUSY，绝不回成功 */
+        case 9: return 4u;                  /* NOT_FOUND */
+        default: return 1u;
+        }
+    }
+    if (rc == -8) { return 8u; }            /* AUTH */
+    if ((rc == -1) || (rc == -7)) { return 7u; } /* ARG / TIME */
+    if (rc == -3) { return 4u; }            /* NOTFOUND（TEMP_GET/DEL） */
+    if (rc == -4) { return 10u; }           /* CONFLICT */
+    return 1u;                              /* STORE/STATE/BUSY/CANCELLED/... → BUSY */
+}
+
 static int start_pending(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
                          uint8_t op, uint8_t reply_sent, int submit_rc,
                          const char *req_payload, uint16_t req_payload_len)
@@ -1388,6 +1518,66 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
         (void)start_pending(nb, fr, now_ms, NET_BOARD_OP_REMOTE_UNLOCK, 0u, rc,
                             req_payload, req_payload_len);
+        return;
+    }
+    if (strcmp(fr->op, "MODE") == 0)
+    {
+        /* MODE PEEK 查询/设置：经 rtos_admin op8/op9 串行执行，终态后回包。 */
+        if (fr->nfields == 1u)
+        {
+            req.op = NET_BOARD_OP_MODE_PEEK_GET;
+        }
+        else
+        {
+            req.op = NET_BOARD_OP_MODE_PEEK_SET;
+            req.flag = (fr->f[1].num != 0u) ? 1u : 0u;
+        }
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        return;
+    }
+    if (strcmp(fr->op, "TEMPPW") == 0)
+    {
+        if ((fr->nfields == 1u) && field_is(fr, 0u, "index", VAL_UINT))
+        {
+            req.op = NET_BOARD_OP_TEMP_GET;
+            req.index = (uint8_t)fr->f[0].num;
+        }
+        else if (strcmp(fr->str, "ADD") == 0)
+        {
+            uint16_t pl = 0u;
+            const char *pv = field_str(fr, 1u, &pl);
+            req.op = NET_BOARD_OP_TEMP_ADD;
+            if ((pv != NULL) && ((size_t)pl < sizeof(req.pin)))
+            {
+                memcpy(req.pin, pv, (size_t)pl);
+                req.pin[pl] = '\0';
+            }
+            req.expire_sec = (uint32_t)fr->f[2].num;
+            req.max_uses = (uint16_t)fr->f[3].num;
+        }
+        else if (strcmp(fr->str, "LIST") == 0)
+        {
+            req.op = NET_BOARD_OP_TEMP_LIST;
+        }
+        else if (strcmp(fr->str, "CLR") == 0)
+        {
+            req.op = NET_BOARD_OP_TEMP_CLR;
+        }
+        else /* DEL */
+        {
+            uint16_t rl = 0u;
+            const char *rv = field_str(fr, 1u, &rl);
+            req.op = NET_BOARD_OP_TEMP_DEL;
+            if ((rv != NULL) && ((size_t)rl < sizeof(req.ref)))
+            {
+                memcpy(req.ref, rv, (size_t)rl);
+                req.ref[rl] = '\0';
+            }
+        }
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        memset(req.pin, 0, sizeof(req.pin));
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
         return;
     }
     respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
@@ -1651,6 +1841,10 @@ static const char *pending_op_name(uint8_t op)
     if (op == NET_BOARD_OP_CARD_ENROLL) { return "CARDADD"; }
     if (op == NET_BOARD_OP_FP_ENROLL) { return "FPADD"; }
     if (op == NET_BOARD_OP_REMOTE_UNLOCK) { return "UNLOCK"; }
+    if ((op == NET_BOARD_OP_MODE_PEEK_GET) || (op == NET_BOARD_OP_MODE_PEEK_SET)) { return "MODE"; }
+    if ((op == NET_BOARD_OP_TEMP_ADD) || (op == NET_BOARD_OP_TEMP_LIST) ||
+        (op == NET_BOARD_OP_TEMP_GET) || (op == NET_BOARD_OP_TEMP_DEL) ||
+        (op == NET_BOARD_OP_TEMP_CLR)) { return "TEMPPW"; }
     return "";
 }
 
@@ -1754,6 +1948,67 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
         return;
     }
 
+    /* TEMPPW / MODE 查询类成功：按 docs/04 §3 生成带数据的 reply（非空 {}）。 */
+    if (ok != 0)
+    {
+        if (nb->pending_op == NET_BOARD_OP_MODE_PEEK_GET)
+        {
+            char p[24];
+            sb_t q;
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"enabled\":");
+            sb_str(&q, (res->flag != 0u) ? "true" : "false");
+            sb_ch(&q, '}');
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "MODE",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
+        if (nb->pending_op == NET_BOARD_OP_TEMP_LIST)
+        {
+            char p[24];
+            sb_t q;
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"count\":");
+            sb_u64(&q, (uint64_t)res->count);
+            sb_ch(&q, '}');
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "TEMPPW",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
+        if (nb->pending_op == NET_BOARD_OP_TEMP_GET)
+        {
+            char ref[NET_BOARD_TEMP_REF_CAP];
+            char p[96];
+            size_t rl;
+            sb_t q;
+            memcpy(ref, res->ref, sizeof(ref));
+            ref[sizeof(ref) - 1u] = '\0';
+            rl = strlen(ref);
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"ref\":");
+            sb_json_str(&q, ref, rl);
+            sb_str(&q, ",\"expireSec\":");
+            sb_u64(&q, (uint64_t)res->expire_sec);
+            sb_str(&q, ",\"maxUses\":");
+            sb_u64(&q, (uint64_t)res->max_uses);
+            sb_str(&q, ",\"left\":");
+            sb_u64(&q, (uint64_t)res->left);
+            sb_ch(&q, '}');
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "TEMPPW",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
+    }
+
     if (nb->pending_op == NET_BOARD_OP_PIN_SET)
     {
         code = map_setpw_rc(res->rc);
@@ -1769,6 +2024,16 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
     else if (nb->pending_op == NET_BOARD_OP_REMOTE_UNLOCK)
     {
         code = map_unlock_rc(res->rc);
+    }
+    else if ((nb->pending_op == NET_BOARD_OP_MODE_PEEK_GET) ||
+             (nb->pending_op == NET_BOARD_OP_MODE_PEEK_SET))
+    {
+        code = map_mode_rc(res->rc);
+    }
+    else if ((nb->pending_op >= NET_BOARD_OP_TEMP_ADD) &&
+             (nb->pending_op <= NET_BOARD_OP_TEMP_CLR))
+    {
+        code = map_temp_rc(res->rc);
     }
     else if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL)
     {

@@ -31,6 +31,9 @@ export class NetAdminFixture {
     this.proc.stderr.setEncoding("utf8");
     this.proc.stdout.on("data", (c) => this._onData(c));
     this.proc.stderr.on("data", (c) => { this.stderr += c; });
+    // 子进程可能先于 stop() 的 QUIT 写入而退出：吞掉 stdin 的 EPIPE/ECONNRESET，
+    // 避免测试清理阶段抛未捕获异常（docs/42 §8.5）。
+    this.proc.stdin.on("error", () => {});
     this.proc.on("exit", (code, signal) => {
       this.exit = { code, signal };
       for (const w of this.waiters.splice(0)) w.reject(new Error(`fixture exited ${code}/${signal}: ${this.stderr.slice(-300)}`));
@@ -129,7 +132,7 @@ export class NetAdminFixture {
   reset() { return this._ctl("RESET"); }
 
   stop() {
-    try { this.proc.stdin.write("QUIT\n"); } catch { /* ignore */ }
+    try { if (this.proc.stdin.writable) this.proc.stdin.write("QUIT\n"); } catch { /* ignore */ }
     try { this.proc.kill(); } catch { /* ignore */ }
   }
 }

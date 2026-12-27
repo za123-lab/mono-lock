@@ -306,15 +306,45 @@ test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向
     assert.equal(unlock.ok, true);
     assert.deepEqual(unlock.args, []);
 
+    // 10b. MODE PEEK + TEMPPW 全命令（板端 op8..14，经真实 C net_board.c 协议 + 真实 Node 网关）：
+    //      查询/设置、ADD/LIST/详情/DEL/CLR、长码透传与冲突错误映射。
+    assert.deepEqual((await link.cmd("MODE", ["PEEK"])).args, ["0"], "MODE 默认关闭");
+    assert.deepEqual((await link.cmd("MODE", ["PEEK", "1"])).args, [], "MODE 设置开启空结果");
+    assert.deepEqual((await link.cmd("MODE", ["PEEK"])).args, ["1"], "MODE 查询反映设置");
+    // 12 位含前导零临时码：设备已声明 -p12，完整透传。
+    assert.deepEqual((await link.cmd("TEMPPW", ["ADD", "001234567890", "1798300000", "5"])).args, []);
+    assert.deepEqual((await link.cmd("TEMPPW", ["LIST"])).args, ["1"]);
+    assert.deepEqual((await link.cmd("TEMPPW", ["0"])).args, ["t0123456789abcdef", "1798300000", "5", "5"]);
+    // 旧六位兼容：旧码同样可签发。
+    assert.deepEqual((await link.cmd("TEMPPW", ["ADD", "123456", "1798300000", "0"])).args, []);
+    assert.deepEqual((await link.cmd("TEMPPW", ["LIST"])).args, ["2"]);
+    const tempDup = await link.cmd("TEMPPW", ["ADD", "999999", "1798300000", "0"]);
+    assert.equal(tempDup.ok, false);
+    assert.equal(tempDup.code, 10, "重复临时码 → CONFLICT 10");
+    assert.deepEqual((await link.cmd("TEMPPW", ["DEL", "t0123456789abcdef"])).args, []);
+    const tempGone = await link.cmd("TEMPPW", ["0"]);
+    assert.equal(tempGone.ok, false);
+    assert.equal(tempGone.code, 4, "删除后详情不存在 → CARD_NF 4");
+    assert.deepEqual((await link.cmd("TEMPPW", ["CLR"])).args, []);
+    assert.deepEqual((await link.cmd("TEMPPW", ["LIST"])).args, ["0"]);
+
     // 11. 重连：断线清会话/待决；重连重新 HELLO/SYNC/STAT，不重放旧写操作与终态事件。
     const eventCountBefore = events.length;
     const oldPid = dev.child.pid;
+    const seenBase = states.length;
     dev.child.kill();
     await dev.exited;
-    await waitFor(() => states.some((s) => s.online === false), 5000).catch(() => null);
+    await waitFor(() => states.slice(seenBase).some((s) => s.online === false), 5000).catch(() => null);
     dev = spawnC({});
     await waitFor(() => dev.stdout().includes("STATE BOARD_READY"), 8000);
-    await waitFor(() => states.filter((s) => s.online === true && s.ready === true).length >= 2, 8000);
+    // 只依据「重连后新增的 state」判定新连接就绪：须先出现 down，再出现 online+ready。
+    // 原实现用累计 ready 次数（>=2），旧连接的旧 ready 记录可能被计入，存在时序竞态（docs/42 §8.5）。
+    await waitFor(() => {
+      const seq = states.slice(seenBase);
+      const last = seq[seq.length - 1];
+      return seq.some((s) => s.online === false) &&
+        Boolean(last && last.online === true && last.ready === true);
+    }, 8000);
     await sleep(400);
     assert.equal(events.length, eventCountBefore, "重连不得重放旧的终态事件");
     assert.deepEqual((await link.cmd("STAT")).args, ["0", "2", "1"], "重连后状态不变，未重放写指令");
@@ -336,11 +366,17 @@ test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向
     assert.equal(locked.code, 11);
 
     // 重启板端进程（主机替身锁定在内存；板端由 BKP DR2/DR3 持久化，见 port 实现与单测）。
+    const seenBase2 = states.length;
     dev.child.kill();
     await dev.exited;
     dev = spawnC({});
     await waitFor(() => dev.stdout().includes("STATE BOARD_READY"), 8000);
-    await waitFor(() => states.filter((s) => s.online === true && s.ready === true).length >= 3, 8000);
+    await waitFor(() => {
+      const seq = states.slice(seenBase2);
+      const last = seq[seq.length - 1];
+      return seq.some((s) => s.online === false) &&
+        Boolean(last && last.online === true && last.ready === true);
+    }, 8000);
     const relogin = await link.login(ADMIN_PASS);
     assert.equal(relogin.ok, true);
   } finally {

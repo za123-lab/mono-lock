@@ -124,7 +124,16 @@ typedef enum
     LOCK_INTEG_ADMIN_OP_CARD_REVOKE = 4,  /* 撤销一张卡的权限（删除卡本体） */
     LOCK_INTEG_ADMIN_OP_FP_ENROLL = 5,    /* 双采录入一枚指纹模板并登记权限 */
     LOCK_INTEG_ADMIN_OP_FP_DELETE = 6,    /* 删除指定页指纹模板并撤销权限 */
-    LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK = 7 /* 管理员授权远程开锁（仅待机且无异步操作；事件 U） */
+    LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK = 7, /* 管理员授权远程开锁（仅待机且无异步操作；事件 U） */
+    /* ---- TEMPPW / MODE 板端管理（docs/43 §3，2026-12-27 新增）----
+     * 8..14 与 net_board.h 的 NET_BOARD_OP_* 及 rtos_admin 掩码位一一对应。 */
+    LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET = 8, /* MODE PEEK 查询：结果 enabled（0/1） */
+    LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET = 9, /* MODE PEEK 设置：req.flag=0/1，成功空结果 */
+    LOCK_INTEG_ADMIN_OP_TEMP_ADD = 10,     /* TEMPPW ADD：pin/expireSec/maxUses */
+    LOCK_INTEG_ADMIN_OP_TEMP_LIST = 11,    /* TEMPPW LIST：结果 count（有效项数量） */
+    LOCK_INTEG_ADMIN_OP_TEMP_GET = 12,     /* TEMPPW 按索引详情：ref/expireSec/maxUses/left */
+    LOCK_INTEG_ADMIN_OP_TEMP_DEL = 13,     /* TEMPPW DEL：按 ref 删除 */
+    LOCK_INTEG_ADMIN_OP_TEMP_CLR = 14      /* TEMPPW CLR：清空全部临时码 */
 } lock_integ_admin_op_t;
 
 /* 授权守卫：返回 1=该会话已认证且允许执行 op；0=拒绝。ctx 由绑定方提供。 */
@@ -186,5 +195,38 @@ int lock_integ_admin_fp_enroll_begin(uint32_t session_id, uint32_t user_id, uint
 int lock_integ_admin_fp_delete_begin(uint32_t session_id, uint16_t page, uint32_t timeout_ms);
 /* 取消进行中的异步操作：终态记 LOCK_INTEG_ADMIN_ERR_CANCELLED，不报成功。 */
 void lock_integ_admin_cancel(void);
+
+/*
+ * ---- TEMPPW / MODE 板端管理入口（v0.4.0 C 接入；docs/43 §3）----
+ *
+ * 与 1..7 管理入口一致：必须携带已认证管理会话 session_id，先经守卫校验会话与操作权限
+ * （无会话/越权返回 LOCK_ACCESS_ERR_AUTH(-8)）；查询与写入都遵守 docs/04 权限，均在 Input
+ * 任务上下文串行执行，避免与认证并发访问 lock_integ 静态状态。
+ * 持久化：内存变更后立即整份快照落盘，仅落盘成功才返回 0；失败回滚并返回负值，不报成功。
+ *
+ * 返回约定：0=成功；>0=TEMPPW 业务状态 lock_pin_temp_status_t（1..9）；<0=lock_access_rc_t
+ * 或 LOCK_INTEG_ADMIN_ERR_*。MODE 查询/设置仅返回 0 或负值。
+ */
+
+/* MODE PEEK 查询：读当前防窥开关，写入 *enabled（0=关闭，1=开启）；0=成功。 */
+int lock_integ_admin_mode_peek_get(uint32_t session_id, int *enabled);
+/* MODE PEEK 设置：写防窥开关并落盘，enabled 非 0 视为 1；0=成功，<0=失败（落盘失败回滚）。 */
+int lock_integ_admin_mode_peek_set(uint32_t session_id, int enabled);
+
+/* TEMPPW ADD：创建临时码（需可信时间与已绑定随机源，否则拒绝）并落盘。
+ * 成功时把生成的 ref（'t'+16 位十六进制）写入 ref_out（ref_cap 需 >= 18）；0=成功。
+ * 返回 >0 为 lock_pin_temp_status_t（如 TEMP_FULL=4、DUPLICATE=5/6、RANDOM=8），<0 为存储/授权错误。 */
+int lock_integ_admin_temp_add(uint32_t session_id, const char *pin_text,
+                              uint32_t expire_sec, uint16_t max_uses,
+                              char *ref_out, uint32_t ref_cap);
+/* TEMPPW LIST：有效项数量（先按可信时钟清理过期/耗尽项），写入 *count；0=成功。 */
+int lock_integ_admin_temp_list(uint32_t session_id, uint16_t *count);
+/* TEMPPW 详情：按创建顺序读第 index 项（0..31），写入 ref/expire_sec/max_uses/left；
+ * 0=成功；-3=索引越界/不存在；<0 其他错误。绝不回校验值或明文 PIN。 */
+int lock_integ_admin_temp_get(uint32_t session_id, uint8_t index, lock_pin_temp_view_t *out);
+/* TEMPPW DEL：按 ref 删除并落盘；0=成功，>0 业务状态（含 NOT_FOUND=9），<0 存储错误。 */
+int lock_integ_admin_temp_del(uint32_t session_id, const char *ref);
+/* TEMPPW CLR：清空全部临时码并落盘（仅清临时码，不动普通码/卡/指纹/防窥设置）；0=成功。 */
+int lock_integ_admin_temp_clear(uint32_t session_id);
 
 #endif /* LOCK_INTEG_H */

@@ -215,3 +215,31 @@ echo "[native] all host tests passed"
 # P0 固件命令行模拟器 SIM-1：真实 lock_integ 编排 + BSP 替身，跑 S1~S9 回归。
 echo "[native] running SIM-1 lock simulator (S1~S10) ..."
 bash "${ROOT}/tools/run-lock-sim.sh" --test
+# 01 C 板端管理 TEMPPW/MODE（op8..14）真实 lock_integ 端到端（SIM 内存 store 替身，只读 #include lock_integ.c）
+echo "[native] running lock_integ TEMPPW/MODE admin tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -DLOCK_INTEG \
+    -I"${ROOT}/firmware/test/sim/stub" \
+    -I"${ROOT}/firmware/test/sim" \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/app/lock_auth.c" \
+    "${ROOT}/firmware/src/app/lock_cred.c" \
+    "${ROOT}/firmware/src/app/lock_demo_config.c" \
+    "${ROOT}/firmware/src/app/lock_access.c" \
+    "${ROOT}/firmware/src/app/lock_pin_policy.c" \
+    "${ROOT}/firmware/src/app/lock_pin_bridge.c" \
+    "${ROOT}/firmware/src/app/lock_alert.c" \
+    "${ROOT}/firmware/src/app/lock_alert_port.c" \
+    "${ROOT}/firmware/src/app/rtc_time.c" \
+    "${ROOT}/firmware/src/app/lock_event_window.c" \
+    "${ROOT}/firmware/src/app/key_input.c" \
+    "${ROOT}/firmware/src/app/keypad_matrix.c" \
+    "${ROOT}/firmware/src/app/rfid_card.c" \
+    "${ROOT}/firmware/src/app/hall_sensor.c" \
+    "${ROOT}/firmware/src/app/rgb_indicator.c" \
+    "${ROOT}/firmware/src/app/beep_timer.c" \
+    "${ROOT}/firmware/src/app/tts_catalog.c" \
+    "${ROOT}/firmware/src/app/lock_deadline.c" \
+    "${ROOT}/firmware/test/sim/sim_core.c" \
+    "${ROOT}/firmware/test/host/test_lock_integ_temp_admin.c" \
+    -o "${BUILD_DIR}/test_lock_integ_temp_admin${EXE_SUFFIX}"
+"${BUILD_DIR}/test_lock_integ_temp_admin${EXE_SUFFIX}"

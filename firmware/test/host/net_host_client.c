@@ -64,6 +64,18 @@ typedef struct
     uint8_t accepted;       /* 异步录入已回 ACCEPTED */
     uint32_t accept_at_ms;
     uint32_t final_at_ms;
+    /* TEMPPW / MODE（op8..14）请求补充字段与脚本化查询结果（docs/43 §3）。 */
+    uint32_t expire_sec;
+    uint16_t max_uses;
+    uint8_t index;
+    uint8_t flag;
+    char ref[NET_BOARD_TEMP_REF_CAP];
+    uint16_t res_count;
+    uint8_t res_flag;
+    uint32_t res_expire;
+    uint16_t res_max_uses;
+    uint8_t res_left;
+    char res_ref[NET_BOARD_TEMP_REF_CAP];
 } pending_admin_t;
 
 typedef struct
@@ -89,6 +101,12 @@ typedef struct
     uint16_t cards;
     uint16_t fps;
     uint32_t pw_bound_user;
+    /* TEMPPW / MODE 脚本化状态（仅主机互通替身；不替代真实 lock_integ，见 net-board-tls.test.js）。 */
+    uint8_t mode_peek;
+    uint16_t temp_count;
+    char temp_ref[NET_BOARD_TEMP_REF_CAP];
+    uint32_t temp_expire;
+    uint16_t temp_max_uses;
 
     net_board_event_t events[MAX_EVENTS];
     uint8_t event_count;
@@ -308,6 +326,11 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
     memcpy(c->admin.uid, req->uid, sizeof(c->admin.uid));
     c->admin.uid_len = req->uid_len;
     memcpy(c->admin.pin, req->pin, sizeof(c->admin.pin));
+    c->admin.expire_sec = req->expire_sec;
+    c->admin.max_uses = req->max_uses;
+    c->admin.index = req->index;
+    c->admin.flag = req->flag;
+    memcpy(c->admin.ref, req->ref, sizeof(c->admin.ref));
 
     c->admin.accepted = 0u;
     c->admin.accept_at_ms = c->now_ms + 20u;
@@ -354,6 +377,52 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
         if (c->admin_session == 0u) { c->admin.rc = -8; }
         else if (c->pw_bound_user == 999u) { c->admin.rc = -23; }
     }
+    else if (req->op == NET_BOARD_OP_MODE_PEEK_GET)
+    {
+        c->admin.res_flag = c->mode_peek;
+    }
+    else if (req->op == NET_BOARD_OP_MODE_PEEK_SET)
+    {
+        c->mode_peek = req->flag;
+    }
+    else if (req->op == NET_BOARD_OP_TEMP_ADD)
+    {
+        if (strcmp(req->pin, "999999") == 0) { c->admin.rc = 6; } /* 模拟与有效临时码重复 → 10 */
+        else
+        {
+            c->temp_count++;
+            strcpy(c->temp_ref, "t0123456789abcdef");
+            c->temp_expire = req->expire_sec;
+            c->temp_max_uses = req->max_uses;
+        }
+    }
+    else if (req->op == NET_BOARD_OP_TEMP_LIST)
+    {
+        c->admin.res_count = c->temp_count;
+    }
+    else if (req->op == NET_BOARD_OP_TEMP_GET)
+    {
+        if ((req->index == 0u) && (c->temp_count > 0u))
+        {
+            memcpy(c->admin.res_ref, c->temp_ref, sizeof(c->admin.res_ref));
+            c->admin.res_expire = c->temp_expire;
+            c->admin.res_max_uses = c->temp_max_uses;
+            c->admin.res_left = (c->temp_max_uses == 0u) ? 0u : (uint8_t)c->temp_max_uses;
+        }
+        else
+        {
+            c->admin.rc = -3; /* 索引越界/不存在 → 4 */
+        }
+    }
+    else if (req->op == NET_BOARD_OP_TEMP_DEL)
+    {
+        if ((c->temp_count > 0u) && (strcmp(req->ref, c->temp_ref) == 0)) { c->temp_count = 0u; }
+        else { c->admin.rc = 9; } /* ref 不存在（业务状态 9）→ 4 */
+    }
+    else if (req->op == NET_BOARD_OP_TEMP_CLR)
+    {
+        c->temp_count = 0u;
+    }
     if (((req->op == NET_BOARD_OP_CARD_ENROLL) || (req->op == NET_BOARD_OP_FP_ENROLL)) &&
         (c->admin.rc == 0))
     {
@@ -397,6 +466,13 @@ static int op_admin_poll(void *user, net_board_admin_result_t *res)
     res->page = c->admin.res_page;
     memcpy(res->uid, c->admin.res_uid, sizeof(res->uid));
     res->uid_len = c->admin.res_uid_len;
+    /* TEMPPW / MODE 查询结果回填（写操作或无数据为 0，net_board 按 op 解释）。 */
+    res->count = c->admin.res_count;
+    res->flag = c->admin.res_flag;
+    res->expire_sec = c->admin.res_expire;
+    res->max_uses = c->admin.res_max_uses;
+    res->left = c->admin.res_left;
+    memcpy(res->ref, c->admin.res_ref, sizeof(res->ref));
     c->admin.active = 0u;
     return 1;
 }

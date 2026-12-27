@@ -41,6 +41,19 @@ static int g_cancel_calls;
 static int g_cancel_effect = 1;
 static int g_remote_busy;
 
+/* TEMPPW / MODE（op8..14）替身状态。 */
+static int g_peek_value;
+static int g_peek_rc;
+static int g_temp_add_rc;
+static int g_temp_list_rc;
+static int g_temp_get_rc;
+static int g_temp_del_rc;
+static int g_temp_clear_rc;
+static uint16_t g_temp_count;
+static lock_pin_temp_view_t g_temp_view;
+static char g_last_ref[RTOS_ADMIN_TEMP_REF_CAP];
+static char g_last_temp_pin[LOCK_PIN_TEXT_CAP];
+
 static void reset_fakes(void)
 {
     g_guard_fn = NULL;
@@ -65,6 +78,17 @@ static void reset_fakes(void)
     g_cancel_calls = 0;
     g_cancel_effect = 1;
     g_remote_busy = 0;
+    g_peek_value = 0;
+    g_peek_rc = 0;
+    g_temp_add_rc = 0;
+    g_temp_list_rc = 0;
+    g_temp_get_rc = 0;
+    g_temp_del_rc = 0;
+    g_temp_clear_rc = 0;
+    g_temp_count = 0u;
+    memset(&g_temp_view, 0, sizeof(g_temp_view));
+    memset(g_last_ref, 0, sizeof(g_last_ref));
+    memset(g_last_temp_pin, 0, sizeof(g_last_temp_pin));
     g_stub_notify_count = 0u;
 }
 
@@ -252,6 +276,117 @@ void lock_integ_admin_cancel(void)
         g_async_active = 0u;
         g_async_last_rc = LOCK_INTEG_ADMIN_ERR_CANCELLED;
     }
+}
+
+/* ---- TEMPPW / MODE（op8..14）替身：遵循 fake_authorized/fake_store_ready/record_exec 约定 ---- */
+int lock_integ_admin_mode_peek_get(uint32_t session_id, int *enabled)
+{
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    if (g_peek_rc != 0) { return g_peek_rc; }
+    record_exec(LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET);
+    if (enabled != NULL) { *enabled = g_peek_value; }
+    return 0;
+}
+
+int lock_integ_admin_mode_peek_set(uint32_t session_id, int enabled)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0) { return ready; }
+    record_exec(LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET);
+    if (g_peek_rc == 0) { g_peek_value = (enabled != 0) ? 1 : 0; }
+    return g_peek_rc;
+}
+
+int lock_integ_admin_temp_add(uint32_t session_id, const char *pin_text,
+                              uint32_t expire_sec, uint16_t max_uses,
+                              char *ref_out, uint32_t ref_cap)
+{
+    int ready;
+
+    (void)expire_sec;
+    (void)max_uses;
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_TEMP_ADD) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0) { return ready; }
+    record_exec(LOCK_INTEG_ADMIN_OP_TEMP_ADD);
+    memset(g_last_temp_pin, 0, sizeof(g_last_temp_pin));
+    if (pin_text != NULL) { strncpy(g_last_temp_pin, pin_text, sizeof(g_last_temp_pin) - 1u); }
+    if ((g_temp_add_rc == 0) && (ref_out != NULL) && (ref_cap >= (uint32_t)RTOS_ADMIN_TEMP_REF_CAP))
+    {
+        const char *ref = "t0123456789abcdef";
+        strncpy(ref_out, ref, ref_cap - 1u);
+        ref_out[ref_cap - 1u] = '\0';
+    }
+    return g_temp_add_rc;
+}
+
+int lock_integ_admin_temp_list(uint32_t session_id, uint16_t *count)
+{
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_TEMP_LIST) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    if (count == NULL) { return LOCK_ACCESS_ERR_ARG; }
+    if (g_temp_list_rc != 0) { return g_temp_list_rc; }
+    record_exec(LOCK_INTEG_ADMIN_OP_TEMP_LIST);
+    *count = g_temp_count;
+    return 0;
+}
+
+int lock_integ_admin_temp_get(uint32_t session_id, uint8_t index, lock_pin_temp_view_t *out)
+{
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_TEMP_GET) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    if (out == NULL) { return LOCK_ACCESS_ERR_ARG; }
+    if (g_temp_get_rc != 0) { return g_temp_get_rc; }
+    record_exec(LOCK_INTEG_ADMIN_OP_TEMP_GET);
+    (void)index;
+    *out = g_temp_view;
+    return 0;
+}
+
+int lock_integ_admin_temp_del(uint32_t session_id, const char *ref)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_TEMP_DEL) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0) { return ready; }
+    record_exec(LOCK_INTEG_ADMIN_OP_TEMP_DEL);
+    memset(g_last_ref, 0, sizeof(g_last_ref));
+    if (ref != NULL) { strncpy(g_last_ref, ref, sizeof(g_last_ref) - 1u); }
+    return g_temp_del_rc;
+}
+
+int lock_integ_admin_temp_clear(uint32_t session_id)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_TEMP_CLR) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0) { return ready; }
+    record_exec(LOCK_INTEG_ADMIN_OP_TEMP_CLR);
+    return g_temp_clear_rc;
 }
 
 /* ---------------- 测试框架 ---------------- */
@@ -557,7 +692,7 @@ static void test_serial_and_queue(void)
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
     make_req(&req, 48u, 0x2002u, 0u);
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
-    make_req(&req, 49u, 0x2002u, 8u);
+    make_req(&req, 49u, 0x2002u, 15u); /* op 超出合法上界（docs/43 §3 扩展为 1..14）*/
     CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
 }
 
@@ -670,6 +805,134 @@ static void test_rc_to_code(void)
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_DELETE, LOCK_INTEG_ADMIN_ERR_MODULE) == 5);
     /* 未列出的错误不得映射为成功。 */
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, -99) != 0);
+    /* TEMPPW 业务状态（正值 1..9，lock_pin_temp_status_t）→ docs/04 §5 协议码。 */
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_PARAM) == 7);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_TIME) == 7);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_EXPIRED) == 7);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_FULL) == 12);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_DUPLICATE_NORMAL) == 10);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_DUPLICATE_TEMP) == 10);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_NOT_FOUND) == 4);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_ADD, LOCK_PIN_TEMP_ERR_RANDOM) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_GET, LOCK_ACCESS_ERR_NOTFOUND) == 4);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_DEL, LOCK_ACCESS_ERR_NOTFOUND) == 4);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET, LOCK_ACCESS_ERR_AUTH) == 8);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET, LOCK_ACCESS_ERR_STORE) == 1);
+}
+
+/* docs/43 §3：TEMPPW / MODE（op8..14）经管理队列串行执行、会话复查、查询结果回填。 */
+static void test_temp_mode_admin(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+    uint32_t sid = 0x5005u;
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+
+    /* 1) 未授权（未绑定会话）：入队成功但执行返回 -8，不得伪成功。 */
+    make_req(&req, 801u, sid, LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.op == LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET && res.rc == LOCK_ACCESS_ERR_AUTH);
+
+    /* 授权完整会话（含 op8..14）。 */
+    CHECK(rtos_admin_auth_open(sid) == 0);
+    CHECK(g_guard_fn(g_guard_ctx, sid, 8u) == 1);
+    CHECK(g_guard_fn(g_guard_ctx, sid, 14u) == 1);
+
+    /* 2) MODE PEEK 查询：回显当前 flag。 */
+    g_peek_value = 1;
+    make_req(&req, 802u, sid, LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(10u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0 && res.flag == 1u);
+
+    /* 3) MODE PEEK 设置：成功改值；入队拒绝非法 flag（仅 0/1）。 */
+    make_req(&req, 803u, sid, LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET);
+    req.flag = 0u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && g_peek_value == 0);
+    make_req(&req, 804u, sid, LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET);
+    req.flag = 2u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+
+    /* 4) TEMPPW ADD：入队校验 PIN（6～12 位数字）；成功回填 ref；业务失败透传业务码。 */
+    make_req(&req, 805u, sid, LOCK_INTEG_ADMIN_OP_TEMP_ADD);
+    memcpy(req.pin, "12345", 5u); /* 5 位：非法 */
+    req.expire_sec = 4102444800u;
+    req.max_uses = 1u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    memcpy(req.pin, "123456", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(30u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0);
+    CHECK(strcmp(res.ref, "t0123456789abcdef") == 0);
+    CHECK(strcmp(g_last_temp_pin, "123456") == 0);
+    g_temp_add_rc = LOCK_PIN_TEMP_ERR_FULL; /* 满 32 项：透传业务码 4 */
+    make_req(&req, 806u, sid, LOCK_INTEG_ADMIN_OP_TEMP_ADD);
+    memcpy(req.pin, "654321", 6u);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(40u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == LOCK_PIN_TEMP_ERR_FULL);
+    g_temp_add_rc = 0;
+
+    /* 5) TEMPPW LIST：回填有效项数量。 */
+    g_temp_count = 3u;
+    make_req(&req, 807u, sid, LOCK_INTEG_ADMIN_OP_TEMP_LIST);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(50u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && res.count == 3u);
+
+    /* 6) TEMPPW GET：按索引回填详情；索引越界入队拒绝；不存在透传 -3。 */
+    memset(&g_temp_view, 0, sizeof(g_temp_view));
+    strcpy(g_temp_view.ref, "tffffffffffffffff");
+    g_temp_view.expire_sec = 4102444800u;
+    g_temp_view.max_uses = 5u;
+    g_temp_view.left = 4u;
+    make_req(&req, 808u, sid, LOCK_INTEG_ADMIN_OP_TEMP_GET);
+    req.index = 1u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(60u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && res.expire_sec == 4102444800u && res.max_uses == 5u && res.left == 4u);
+    CHECK(strcmp(res.ref, "tffffffffffffffff") == 0);
+    make_req(&req, 809u, sid, LOCK_INTEG_ADMIN_OP_TEMP_GET);
+    req.index = 32u; /* 越界（0..31）：入队拒绝 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    g_temp_get_rc = LOCK_ACCESS_ERR_NOTFOUND;
+    make_req(&req, 810u, sid, LOCK_INTEG_ADMIN_OP_TEMP_GET);
+    req.index = 0u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(70u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_NOTFOUND);
+    g_temp_get_rc = 0;
+
+    /* 7) TEMPPW DEL：入队校验 ref 形态（'t'+16 位小写十六进制）；成功透传并原样传 ref。 */
+    make_req(&req, 811u, sid, LOCK_INTEG_ADMIN_OP_TEMP_DEL);
+    strcpy(req.ref, "X0123456789abcdef"); /* 首字符非 t */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    strcpy(req.ref, "t0123456789abcdeZ"); /* 含非十六进制 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    strcpy(req.ref, "t0123456789abcdef");
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(80u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && strcmp(g_last_ref, "t0123456789abcdef") == 0);
+
+    /* 8) TEMPPW CLR：成功清空。 */
+    make_req(&req, 812u, sid, LOCK_INTEG_ADMIN_OP_TEMP_CLR);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(90u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.rc == 0 && g_exec_count >= 8u);
 }
 
 int main(void)
@@ -680,6 +943,7 @@ int main(void)
     test_serial_and_queue();
     test_session_close_cancels_in_input();
     test_remote_unlock_op7();
+    test_temp_mode_admin();
     test_rc_to_code();
     printf("test_rtos_admin: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

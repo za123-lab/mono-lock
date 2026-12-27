@@ -1879,4 +1879,134 @@ int lock_integ_event_reserve(uint64_t *id_out)
     *id_out = next;
     return 0;
 }
+
+/* ---------------- TEMPPW / MODE 板端管理入口（v0.4.0 C 接入；docs/43 §3） ----------------
+ * 与 1..7 管理入口一致：先经守卫校验会话与操作权限，均在 Input 任务上下文串行执行。
+ * 查询类仅读内存（不落盘），但录入进行中按协议只接受 PING/STAT，故返回 BUSY；
+ * 写入类要求持久化就绪，内存变更后落盘，失败回滚并返回负值，不报成功。
+ * 返回：0 成功；>0 TEMPPW 业务状态；<0 lock_access_rc_t / LOCK_INTEG_ADMIN_ERR_*。 */
+
+static int integ_query_ready(uint32_t session_id, uint8_t op)
+{
+    if (integ_admin_authorized(session_id, op) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    if (s_mgmt_active != 0u)
+    {
+        return (int)LOCK_INTEG_ADMIN_ERR_BUSY; /* 录入期间只接受 PING/STAT（docs/04 §3） */
+    }
+    if ((s_access_ok == 0u) || (s_pin_load_err != 0u))
+    {
+        return (int)LOCK_ACCESS_ERR_STATE; /* 凭据/策略未就绪：不把未就绪当可用 */
+    }
+    return 0;
+}
+
+int lock_integ_admin_mode_peek_get(uint32_t session_id, int *enabled)
+{
+    int ready;
+
+    if (enabled == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
+    ready = integ_query_ready(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET);
+    if (ready != 0) { return ready; }
+    *enabled = (lock_integ_get_peek() != 0) ? 1 : 0;
+    return 0;
+}
+
+int lock_integ_admin_mode_peek_set(uint32_t session_id, int enabled)
+{
+    int ready;
+    int rc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    rc = lock_integ_set_peek((enabled != 0) ? 1 : 0); /* 复用落盘+回滚桥接 */
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET, rc);
+    return rc;
+}
+
+int lock_integ_admin_temp_add(uint32_t session_id, const char *pin_text,
+                              uint32_t expire_sec, uint16_t max_uses,
+                              char *ref_out, uint32_t ref_cap)
+{
+    int ready;
+    int rc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_ADD) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    /* 复用 lock_integ_temp_add：内部校验长度/随机源/可信时间，并落盘（无 store/无随机源拒绝签发）。 */
+    rc = lock_integ_temp_add(pin_text, expire_sec, max_uses, ref_out, ref_cap);
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_ADD, rc);
+    return rc;
+}
+
+int lock_integ_admin_temp_list(uint32_t session_id, uint16_t *count)
+{
+    int ready;
+
+    if (count == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
+    ready = integ_query_ready(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_LIST);
+    if (ready != 0) { return ready; }
+    /* 先按可信时钟清理过期/耗尽项再计数（time 不可信时仅按耗尽清理）。 */
+    *count = (uint16_t)lock_pin_bridge_temp_count(&s_bridge, &s_clock);
+    return 0;
+}
+
+int lock_integ_admin_temp_get(uint32_t session_id, uint8_t index, lock_pin_temp_view_t *out)
+{
+    int ready;
+    int got;
+
+    if (out == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
+    ready = integ_query_ready(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_GET);
+    if (ready != 0) { return ready; }
+    got = lock_pin_bridge_temp_get(&s_bridge, &s_clock, index, out);
+    if (got == 0) { return (int)LOCK_ACCESS_ERR_NOTFOUND; } /* 索引越界/不存在 */
+    return 0;
+}
+
+int lock_integ_admin_temp_del(uint32_t session_id, const char *ref)
+{
+    int ready;
+    int rc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_DEL) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+    rc = lock_integ_temp_del(ref); /* 复用按 ref 删除+落盘+失败回滚 */
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_DEL, rc);
+    return rc;
+}
+
+int lock_integ_admin_temp_clear(uint32_t session_id)
+{
+    int ready;
+    lock_access_rc_t rc;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_CLR) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_pin_bridge_temp_clear(&s_bridge); /* 仅清临时码并落盘，失败已从 02 重新 load 回滚 */
+    lock_access_admin_set_online(&s_access, 0);
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_CLR, (int)rc);
+    return (int)rc;
+}
+
 #endif /* LOCK_INTEG */

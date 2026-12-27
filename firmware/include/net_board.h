@@ -34,7 +34,7 @@
 #define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
 #define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
 #define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
-#define NET_BOARD_ADMIN_OP_MASK   0xFEu  /* bit1..bit7：改密/解绑/录卡/删卡/录指纹/删指纹/远程开锁 */
+#define NET_BOARD_ADMIN_OP_MASK   0x7FFEu  /* bit n = 允许操作号 n；bit1..bit14 覆盖既有 1..7 与新增 8..14（docs/43 §3） */
 
 /* HELLO firmware 值末尾附加该能力后缀，声明本固件支持 6～12 位 PIN（docs/04 §2）。
  * 网关仅对带该后缀的已认证固件放开长码；旧固件不带后缀仍只允许六位。 */
@@ -47,6 +47,16 @@
 #define NET_BOARD_OP_FP_ENROLL    5u
 #define NET_BOARD_OP_FP_DELETE    6u
 #define NET_BOARD_OP_REMOTE_UNLOCK 7u
+/* TEMPPW / MODE 板端管理操作号（docs/43 §3，2026-12-27 新增）。 */
+#define NET_BOARD_OP_MODE_PEEK_GET 8u
+#define NET_BOARD_OP_MODE_PEEK_SET 9u
+#define NET_BOARD_OP_TEMP_ADD      10u
+#define NET_BOARD_OP_TEMP_LIST     11u
+#define NET_BOARD_OP_TEMP_GET      12u
+#define NET_BOARD_OP_TEMP_DEL      13u
+#define NET_BOARD_OP_TEMP_CLR      14u
+/* 临时码 ref 文本缓冲（'t' + 16 位小写十六进制 + NUL），与 lock_pin_policy 一致。 */
+#define NET_BOARD_TEMP_REF_CAP     18u
 
 /* 01 rtos_admin 结果类别（与 rtos_admin.h 数值一致）。 */
 #define NET_BOARD_RES_FINAL       0u
@@ -78,7 +88,13 @@ typedef struct
     uint16_t page;
     uint8_t  uid[10];
     uint8_t  uid_len;
-    char     pin[LOCK_PIN_TEXT_CAP]; /* 6～12 位数字 + NUL（仅 PIN_SET） */
+    char     pin[LOCK_PIN_TEXT_CAP]; /* PIN_SET / TEMP_ADD：6～12 位数字 + NUL */
+    /* TEMPPW / MODE 管理补充字段（未用字段保持 0，处理方按 op 忽略）。 */
+    uint32_t expire_sec; /* TEMP_ADD：过期 Unix 秒 */
+    uint16_t max_uses;   /* TEMP_ADD：0=不限，1..255 */
+    uint8_t  index;      /* TEMP_GET：0..31 */
+    uint8_t  flag;       /* MODE_PEEK_SET：0=关闭，1=开启 */
+    char     ref[NET_BOARD_TEMP_REF_CAP]; /* TEMP_DEL：'t' + 16 位十六进制 */
 } net_board_admin_req_t;
 
 typedef struct
@@ -90,6 +106,13 @@ typedef struct
     uint8_t  kind;       /* NET_BOARD_RES_FINAL / NET_BOARD_RES_ACCEPTED */
     uint8_t  uid[10];    /* CARDADD 成功终态真实 UID（无则 uid_len=0） */
     uint8_t  uid_len;
+    /* TEMPPW / MODE 查询类结果字段（写操作或无数据时保持 0，处理方按 op 忽略）。 */
+    uint16_t count;      /* TEMP_LIST：有效项数量 */
+    uint8_t  flag;       /* MODE_PEEK_GET：0=关闭，1=开启 */
+    uint32_t expire_sec; /* TEMP_GET：过期 Unix 秒 */
+    uint16_t max_uses;   /* TEMP_GET：0=不限 */
+    uint8_t  left;       /* TEMP_GET：剩余次数（0=不限或已耗尽） */
+    char     ref[NET_BOARD_TEMP_REF_CAP]; /* TEMP_GET：ref（脱敏，仅引用） */
 } net_board_admin_result_t;
 
 typedef struct

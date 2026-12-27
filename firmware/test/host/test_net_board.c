@@ -640,6 +640,286 @@ int main(void)
         CHECK(nb.stat_frames_out == out_before);
     }
 
+    /* 18b. MODE / TEMPPW（op8..14）：查询/设置/ADD/LIST/详情/DEL/CLR 与错误码映射、长码透传。 */
+    {
+        char exp[256];
+        int submits_before;
+        uint32_t inv_before;
+
+        /* (a) MODE PEEK 查询：提交后不立即回包；终态回 {"enabled":true}。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"MODE\",\"payload\":{\"mode\":\"PEEK\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_MODE_PEEK_GET);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_MODE_PEEK_GET;
+        f.poll_res.rc = 0;
+        f.poll_res.flag = 1u;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"MODE\",\"payload\":{\"enabled\":true}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (b) MODE PEEK 设置开启：flag=1 透传，成功空结果。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"MODE\",\"payload\":{\"mode\":\"PEEK\",\"enabled\":true}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_MODE_PEEK_SET);
+        CHECK(f.last_req.flag == 1u);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_MODE_PEEK_SET;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"MODE\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (c) TEMPPW ADD：12 位含前导零完整透传（不截断），成功空结果。 */
+        submits_before = f.submit_count;
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"ADD\",\"pin\":\"001234567890\",\"expireSec\":1798300000,\"maxUses\":5}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.submit_count == submits_before + 1);
+        CHECK(f.last_req.op == NET_BOARD_OP_TEMP_ADD);
+        CHECK(strcmp(f.last_req.pin, "001234567890") == 0);
+        CHECK(f.last_req.expire_sec == 1798300000u);
+        CHECK(f.last_req.max_uses == 5u);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_ADD;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"TEMPPW\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (d) TEMPPW ADD 与有效临时码重复（业务状态 6）→ code 10。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"ADD\",\"pin\":\"111111\",\"expireSec\":1798300000,\"maxUses\":0}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_ADD;
+        f.poll_res.rc = 6;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        HAS(&f, "\"code\":10");
+
+        /* (e) TEMPPW ADD 有效项已满（业务状态 4）→ code 12。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"ADD\",\"pin\":\"222222\",\"expireSec\":1798300000,\"maxUses\":0}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_ADD;
+        f.poll_res.rc = 4;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        HAS(&f, "\"code\":12");
+
+        /* (f) 5 位非法 PIN 的 TEMPPW ADD：结构非法丢弃，不提交、不回显。 */
+        submits_before = f.submit_count;
+        inv_before = nb.stat_invalid;
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"ADD\",\"pin\":\"12345\",\"expireSec\":1798300000,\"maxUses\":0}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.submit_count == submits_before);
+        CHECK(nb.stat_invalid >= inv_before + 1u);
+
+        /* (g) TEMPPW LIST：返回有效项数量。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"LIST\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_TEMP_LIST);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_LIST;
+        f.poll_res.rc = 0;
+        f.poll_res.count = 2u;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"TEMPPW\",\"payload\":{\"count\":2}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (h) TEMPPW 按索引读详情：回 ref/expireSec/maxUses/left（只脱敏元数据）。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"index\":3}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_TEMP_GET);
+        CHECK(f.last_req.index == 3u);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_GET;
+        f.poll_res.rc = 0;
+        strcpy(f.poll_res.ref, "t0123456789abcdef");
+        f.poll_res.expire_sec = 1798300000u;
+        f.poll_res.max_uses = 5u;
+        f.poll_res.left = 4u;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"TEMPPW\",\"payload\":{\"ref\":\"t0123456789abcdef\",\"expireSec\":1798300000,\"maxUses\":5,\"left\":4}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (i) TEMPPW 详情索引不存在（-3）→ code 4。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"index\":9}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_GET;
+        f.poll_res.rc = -3;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        HAS(&f, "\"code\":4");
+
+        /* (j) TEMPPW DEL 按 ref：ref 完整透传，成功空结果。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"DEL\",\"ref\":\"t0123456789abcdef\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_TEMP_DEL);
+        CHECK(strcmp(f.last_req.ref, "t0123456789abcdef") == 0);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_DEL;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"TEMPPW\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (k) TEMPPW DEL ref 不存在（业务状态 9）→ code 4。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"DEL\",\"ref\":\"tffffffffffffffff\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_DEL;
+        f.poll_res.rc = 9;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        HAS(&f, "\"code\":4");
+
+        /* (l) TEMPPW CLR：成功空结果。 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"CLR\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.last_req.op == NET_BOARD_OP_TEMP_CLR);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_TEMP_CLR;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"TEMPPW\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        /* (m) 未授权（无会话）：MODE/TEMPPW 一律 code 8，不提交。 */
+        {
+            uint32_t saved_sid = nb.admin_session;
+            int submit_mark = f.submit_count;
+            nb.admin_session = 0u;
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"MODE\",\"payload\":{\"mode\":\"PEEK\"}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            HAS(&f, "\"code\":8");
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"LIST\"}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            HAS(&f, "\"code\":8");
+            CHECK(f.submit_count == submit_mark);
+            nb.admin_session = saved_sid; /* 恢复会话，后续用例继续 */
+            nb.admin_at_ms = now;
+        }
+
+        /* (n) 结构/语法非法一律丢弃（不回显、不提交）：覆盖各可选组件的越界与类型错误。 */
+        {
+            uint32_t inv_before = nb.stat_invalid;
+            int smark = f.submit_count;
+            /* MODE.enabled 必须为布尔，数字 1/0 亦非法。 */
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"MODE\",\"payload\":{\"mode\":\"PEEK\",\"enabled\":1}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            EXPECT(&f, "");
+            /* TEMPPW 索引 32 越界（有效 0..31）。 */
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"index\":32}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            EXPECT(&f, "");
+            /* TEMPPW DEL ref 必须为小写十六进制（大写非法）。 */
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"DEL\",\"ref\":\"T0123456789ABCDEF\"}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            EXPECT(&f, "");
+            /* TEMPPW ADD maxUses 256 越界（0..255）。 */
+            seq++;
+            snprintf(line, sizeof(line),
+                     "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"TEMPPW\",\"payload\":{\"action\":\"ADD\",\"pin\":\"123456\",\"expireSec\":1798300000,\"maxUses\":256}}\n",
+                     (unsigned)seq);
+            feed(&nb, &f, line, now);
+            EXPECT(&f, "");
+            CHECK(nb.stat_invalid >= inv_before + 4u);
+            CHECK(f.submit_count == smark);
+        }
+    }
+
     /* 19. 断线：清会话/取消待决；重连重新 HELLO，不重放旧事件。 */
     seq++;
     snprintf(line, sizeof(line),
