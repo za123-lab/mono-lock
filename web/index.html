@@ -102,6 +102,8 @@
           </div>
           <h1 class="gate__title">管理员登录</h1>
           <p class="gate__sub">联网电子锁管理台</p>
+          <!-- 会话失效 / 网关恢复后的重新登录提示：紧跟标题，不与设备在线状态混写 -->
+          <p class="gate__notice" id="login-notice" role="status" aria-live="polite" hidden></p>
         </div>
 
         <p class="gate__status" id="login-status" data-tone="pending" role="status" aria-live="polite">
@@ -139,15 +141,15 @@
 
         <div class="rail__foot">
           <dl class="rail__status">
-            <div class="rail__row">
+            <div class="rail__row rail__row--device">
               <dt>设备</dt>
               <dd><span class="dot dot--pulse" id="toc-dot" data-on="0"></span><span id="toc-state">设备状态未知</span></dd>
             </div>
-            <div class="rail__row">
+            <div class="rail__row rail__row--gw">
               <dt>网关</dt>
               <dd><span class="dot" id="side-gw-dot" data-on="pending"></span><span id="conn-text">网关连接中</span></dd>
             </div>
-            <div class="rail__row">
+            <div class="rail__row rail__row--auth">
               <dt>会话</dt>
               <dd><span class="dot" id="auth-dot" data-on="0"></span><span id="auth-state">认证待确认</span><span class="mono rail__left" id="session-left"></span></dd>
             </div>
@@ -254,6 +256,9 @@
                   <p class="ov__why" id="unlock-hint"></p>
                 </div>
 
+                <!-- 操作反馈就地显示：登录成功与开锁成功只留这一处可读确认，不弹浮层遮挡内容 -->
+                <p class="ov__fb" id="op-feedback" role="status" aria-live="polite" hidden></p>
+
                 <div class="ov__alerts" id="overview-alerts" aria-live="polite"></div>
               </div>
 
@@ -300,7 +305,7 @@
                 </div>
                 <div class="spec__row">
                   <dt>会话</dt>
-                  <dd><span class="dot" id="ov-auth-dot" data-on="0"></span><span id="fact-auth">认证待确认</span></dd>
+                  <dd><span class="dot" id="ov-auth-dot" data-on="0"></span><span id="fact-auth">认证待确认</span><span class="mono spec__left" id="ov-session-left"></span></dd>
                 </div>
                 <div class="spec__row">
                   <dt>固件</dt>
@@ -311,6 +316,7 @@
                   <dd id="fact-last">待获取</dd>
                 </div>
               </dl>
+              <p class="spec__note">卡片与指纹数量来自设备 STAT 回报，人员数量来自网关人员表。</p>
             </details>
           </section>
 
@@ -382,7 +388,7 @@
               <span class="head__count mono" id="users-count">—</span>
             </header>
 
-            <div class="split">
+            <div class="split" id="users-split">
               <div class="split__list">
                 <form class="addline" id="form-user">
                   <label class="field field--grow">

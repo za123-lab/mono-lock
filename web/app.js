@@ -51,6 +51,8 @@ const state = {
   resuming: false,
   /** 登录页提示文案（空则使用默认在线提示） */
   gateMsg: "",
+  /** 登录页标题下方的会话失效 / 网关恢复提示（与设备在线状态分开呈现） */
+  gateNotice: "",
   /** 远程开锁已受理、等待门锁 UNLOCK 事件或状态 4 确认 */
   unlockPending: false,
   /** 录入等待（WAIT 已受理后 30 秒窗口）：{ kind: "card" | "fp", until } */
@@ -59,6 +61,8 @@ const state = {
   tempResult: null,
   /** 人员章当前选中的人员编号（桌面右栏 / 手机弹窗共用） */
   selectedUser: null,
+  /** 总览区就地操作反馈：{ text, tone }，成功类只留这一处确认，不弹浮层 */
+  opFeedback: null,
 };
 
 let pwSelectUsersKey = null;
@@ -171,6 +175,29 @@ function clearToasts() {
   for (const timer of toastTimers) clearTimeout(timer);
   toastTimers.clear();
   els.toastArea.replaceChildren();
+}
+
+let opFeedbackTimer = null;
+
+/**
+ * 总览区就地反馈：登录成功、开锁成功这类「已在当前页面发生」的结果用它，
+ * 不弹浮层遮挡最近动态。异常与连接中断仍走 toast。
+ */
+function setOpFeedback(text, tone = "ok", duration = 4000) {
+  clearTimeout(opFeedbackTimer);
+  state.opFeedback = text ? { text, tone } : null;
+  if (text && duration > 0) {
+    opFeedbackTimer = setTimeout(() => {
+      state.opFeedback = null;
+      renderCover();
+    }, duration);
+  }
+  renderCover();
+}
+
+function clearOpFeedback() {
+  clearTimeout(opFeedbackTimer);
+  state.opFeedback = null;
 }
 
 /** 按钮忙碌态：保留原始内容，恢复时还原。 */
@@ -317,6 +344,7 @@ function clearSensitiveState() {
   state.enroll = null;
   state.tempResult = null;
   state.selectedUser = null;
+  clearOpFeedback();
   clearTimeout(unlockTimer);
   pwSelectUsersKey = null;
   pwSelectSyncedTo = undefined;
@@ -363,6 +391,7 @@ function dropAuth(reason = "会话已失效，请重新登录") {
   updateSessionDisplay();
   renderAuth();
   render();
+  showGateHint();
   window.scrollTo({ top: 0 });
 }
 
@@ -440,21 +469,23 @@ function sessionLeftSeconds() {
 
 /** 每秒刷新会话剩余时间；到期立即退出并清空敏感视图。 */
 function updateSessionDisplay() {
-  if (!els.sessionLeft) return;
+  const targets = [els.sessionLeft, els.ovSessionLeft].filter(Boolean);
+  if (!targets.length) return;
   if (!state.authed) {
-    els.sessionLeft.textContent = "";
+    for (const t of targets) t.textContent = "";
     return;
   }
   const left = sessionLeftSeconds();
   if (left == null) {
-    els.sessionLeft.textContent = "";
+    for (const t of targets) t.textContent = "";
     return;
   }
   if (left <= 0) {
     if (!state.resuming) dropAuth("会话已超时，请重新登录");
     return;
   }
-  els.sessionLeft.textContent = `${Math.floor(left / 60)}:${pad2(left % 60)}`;
+  const text = `${Math.floor(left / 60)}:${pad2(left % 60)}`;
+  for (const t of targets) t.textContent = text;
 }
 
 function gateStatus() {
@@ -473,6 +504,10 @@ function showGateHint(message = "") {
   els.loginStatus.dataset.tone = gs.tone;
   els.loginStatusDot.dataset.on = gs.dot;
   els.loginStatusText.textContent = gs.text;
+  if (els.loginNotice) {
+    els.loginNotice.hidden = !state.gateNotice;
+    els.loginNotice.textContent = state.gateNotice;
+  }
   if (state.loggingIn) {
     els.loginBtn.disabled = true;
     return;
@@ -526,12 +561,13 @@ async function doLogin(ev) {
     state.authed = true;
     state.reauth = false;
     state.gateMsg = "";
+    state.gateNotice = "";
     els.gate.hidden = true;
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
     els.loginMsg.dataset.kind = "";
     state.gateMsg = "";
-    toast("登录成功，已确认管理员会话", "ok");
+    setOpFeedback("登录成功，已确认管理员会话", "ok");
     entered = false;
     enterApp();
   } else if (state.conn !== "open") {
@@ -577,10 +613,12 @@ async function tryResume() {
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
     els.loginMsg.dataset.kind = "";
-    toast(wasReauth ? "会话已重新确认，正在刷新状态" : "已恢复会话", "ok");
+    setOpFeedback(wasReauth ? "会话已重新确认，正在刷新状态" : "已恢复会话", "ok");
     entered = false;
     enterApp();
   } else if (res.code === 8) {
+    // 网关已恢复但旧会话被拒：明确写出「网关已恢复」，不让人误以为设备在线就等于已登录
+    state.gateNotice = gatewayOpen() ? "网关已恢复，请重新登录" : "会话已失效，请重新登录";
     dropAuth(res.msg || "会话已失效，请重新登录");
   } else {
     state.gateMsg = res.msg || "设备未就绪，稍后自动恢复会话";
@@ -593,6 +631,7 @@ async function tryResume() {
 function logout() {
   if (gatewayOpen()) link.send({ type: "logout" });
   location.hash = "";
+  state.gateNotice = "";
   dropAuth("");
   showGateHint();
 }
@@ -933,7 +972,7 @@ function currentWord() {
     case 6: return { word: "录卡中", sub: "门锁已进入录卡模式，请在 30 秒内刷卡。", state: "busy", tone: "warn", dot: "pending" };
     case 7: return { word: "录指纹中", sub: "门锁已进入指纹录入模式，请按提示完成两次按压。", state: "busy", tone: "warn", dot: "pending" };
     case 8: return { word: "暂时锁定", sub: "连续验证失败后进入 60 秒锁定，期间正确凭证也会被拒绝。", state: "denied", tone: "danger", dot: "0" };
-    default: return { word: "待机", sub: "等待认证（密码 / 刷卡 / 指纹）。", state: "idle", tone: "idle", dot: "1" };
+    default: return { word: "待机", sub: "等待身份验证。", state: "idle", tone: "idle", dot: "1" };
   }
 }
 
@@ -1007,23 +1046,44 @@ function renderCover() {
     els.bannerIcon.innerHTML = icon(kind === "auth" ? "shield" : "wifiOff");
   }
 
-  // 远程开锁说明（最终禁用状态由 syncActionControls 统一同步）
-  let hint = "仅当设备在线、就绪且门锁处于待机状态时可远程开锁。";
+  // 远程开锁说明：可用时不写说明（按钮本身即结论），不可用时只写当前原因。
+  // 已开锁的回锁说明由状态副标题承担，这里不重复。
+  let hint = "";
   if (state.unlockPending) hint = "已发送开锁指令，正在等待门锁确认（不会自动重发）。";
   else if (state.authed && gatewayOpen() && state.device.online && state.device.ready) {
     const st = state.device.state;
     if (st === 1) hint = "门锁正在输入密码，暂不能远程开锁。";
     else if (st === 2) hint = "门锁正在等待刷卡，暂不能远程开锁。";
     else if (st === 3) hint = "门锁正在验证指纹，暂不能远程开锁。";
-    else if (st === 4) hint = "门锁已是开锁状态，约 5 秒后自动回锁。";
+    else if (st === 4) hint = "";
     else if (st === 5) hint = "门锁刚拒绝了一次验证，约 2 秒后回到待机。";
     else if (st === 6) hint = "门锁处于录卡模式，暂不能远程开锁。";
     else if (st === 7) hint = "门锁处于指纹录入模式，暂不能远程开锁。";
     else if (st === 8) hint = "门锁处于失败锁定状态（60 秒），期间远程开锁会被拒绝。";
-  } else if (state.reauth && gatewayOpen()) {
+  } else if (state.conn === "closed") {
+    hint = "网关连接已断开，暂不能远程开锁。";
+  } else if (state.conn !== "open") {
+    hint = "正在连接网关，暂不能远程开锁。";
+  } else if (state.reauth || !state.authed) {
     hint = "会话待确认，暂不能远程开锁。";
+  } else if (!state.device.online) {
+    hint = "门锁离线，暂不能远程开锁。";
+  } else if (!state.device.ready) {
+    hint = "门锁握手中，暂不能远程开锁。";
   }
   els.unlockHint.textContent = hint;
+  els.unlockHint.hidden = !hint;
+
+  // 就地操作反馈：成功类只留这一处确认
+  const fb = state.opFeedback;
+  if (els.opFeedback) {
+    els.opFeedback.hidden = !fb;
+    if (fb) {
+      els.opFeedback.textContent = fb.text;
+      els.opFeedback.dataset.tone = fb.tone;
+    }
+  }
+
   updateSessionDisplay();
 }
 
@@ -1124,12 +1184,12 @@ function renderOverview() {
 
   const cards = state.device.cards;
   els.factCards.textContent = cards == null ? "—" : String(cards);
-  els.statCardsHint.textContent = cards != null ? "来自设备 STAT 回报" : canOperate() ? "待获取" : "暂不可用";
+  els.statCardsHint.textContent = cards != null ? "" : canOperate() ? "待获取" : "暂不可用";
   const fps = state.device.fps;
   els.factFps.textContent = fps == null ? "—" : String(fps);
-  els.statFpsHint.textContent = fps != null ? "来自设备 STAT 回报" : canOperate() ? "待获取" : "暂不可用";
+  els.statFpsHint.textContent = fps != null ? "" : canOperate() ? "待获取" : "暂不可用";
   els.factUsers.textContent = state.usersLoaded ? String(state.users.length) : "—";
-  els.statUsersHint.textContent = state.usersLoaded ? "来自网关人员表" : canOperate() ? "待获取" : "暂不可用";
+  els.statUsersHint.textContent = state.usersLoaded ? "" : canOperate() ? "待获取" : "暂不可用";
 
   // 最近一次开锁
   const lastOk = okRecs[0];
@@ -1162,7 +1222,7 @@ function attendanceRowHtml(a) {
   </div>`;
 }
 
-/** 总览「最近动态」紧凑行：时间 / 方式与人员 / 结果。 */
+/** 总览「最近动态」紧凑行：首行给时间 / 方式 / 结果，人员或卡号放次行。 */
 function feedItemHtml(r) {
   const ok = r.result === "ok";
   const trust = recordTrust(r);
@@ -1170,7 +1230,8 @@ function feedItemHtml(r) {
   const time = trust === "ok" || trust === "suspect" ? fmtTime(r.ts).slice(0, 5) : "待核";
   return `<div class="feed__i" data-result="${ok ? "ok" : "deny"}">
     <span class="feed__t">${time}</span>
-    <span class="feed__m">${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")}${who.text ? ` · ${escapeHtml(who.text)}` : ""}</span>
+    <span class="feed__m">${escapeHtml(METHOD_TEXT[r.method] ?? "未知方式")}</span>
+    <span class="feed__who${who.muted ? " feed__who--muted" : ""}">${escapeHtml(who.text)}</span>
     <span class="feed__r">${ok ? "成功" : "拒绝"}${trust !== "ok" ? " · 时间待核" : ""}</span>
   </div>`;
 }
@@ -1213,9 +1274,9 @@ function todayDenyRecords() {
 function renderOverviewAlerts() {
   const issues = liveIssues();
   const denies = denyRecords();
-  const todayDenies = todayDenyRecords();
   const lines = [];
 
+  // 真正的活动告警才置顶并配红色文字
   for (const i of issues.slice(0, 3)) {
     lines.push(`<p class="issue-line issue-line--${i.tone === "warn" ? "warn" : "danger"}">
       <span class="dot issue-line__dot" data-on="${i.tone === "warn" ? "pending" : "0"}"></span>
@@ -1224,33 +1285,18 @@ function renderOverviewAlerts() {
     </p>`);
   }
 
-  if (!state.recordsLoaded) {
-    lines.push(`<p class="issue-line">
-      <span class="dot issue-line__dot" data-on="off"></span>
-      <span class="issue-line__t">验证失败</span>
-      <span class="issue-line__d">待获取</span>
-    </p>`);
-  } else if (todayDenies.length) {
-    const lastDeny = denies[0];
-    const last = lastDeny
-      ? `，最近一次 ${escapeHtml(METHOD_TEXT[lastDeny.method] ?? "未知方式")} · ${recordTrust(lastDeny) === "ok" ? fmtDateTime(lastDeny.ts) : "时间待核"}`
-      : "";
-    lines.push(`<p class="issue-line issue-line--danger">
-      <span class="dot issue-line__dot" data-on="0"></span>
-      <span class="issue-line__t">今日验证失败 ${todayDenies.length} 次</span>
-      <span class="issue-line__d">已加载记录中累计 ${denies.length} 条${last}</span>
-    </p>`);
-  }
-
-  if (!lines.length && inApp() && state.authed && gatewayOpen()) {
+  // 正常时只用一行；历史失败次数与明细进告警中心，不在总览占位
+  if (!issues.length && inApp() && state.authed && gatewayOpen()) {
     lines.push(`<p class="issue-line issue-line--ok">
       <span class="dot issue-line__dot" data-on="1"></span>
-      <span class="issue-line__t">无异常</span>
-      <span class="issue-line__d">连接、设备与锁定状态均正常</span>
+      <span class="issue-line__t">当前无活动告警</span>
     </p>`);
   }
 
-  els.overviewAlerts.innerHTML = `${lines.join("")}<button class="link" data-goto="alerts" type="button">查看告警中心</button>`;
+  // 有历史失败或活动告警时才留入口，避免无内容时多出一行
+  const hasDetail = issues.length > 0 || (state.recordsLoaded && denies.length > 0);
+  els.overviewAlerts.innerHTML =
+    lines.join("") + (hasDetail ? `<button class="link" data-goto="alerts" type="button">查看告警中心</button>` : "");
 }
 
 /* ── 记录列表（按日分组的时间轴） ─────────────────────────────────────── */
@@ -1371,14 +1417,15 @@ function renderAlerts() {
     : `<div class="alert alert--ok">
         <span class="dot alert__dot" data-on="1"></span>
         <div>
-          <div class="alert__t">当前无告警</div>
+          <div class="alert__t">当前无活动告警</div>
           <div class="alert__d">网关、设备、会话与锁定状态均正常。</div>
         </div>
       </div>`;
 
+  // 历史失败：先给今日次数，再说明统计范围与时间可信口径
   els.alertsSummary.textContent = !state.recordsLoaded
     ? "正在读取开锁记录…"
-    : `统计范围：最近加载的 ${state.records.length} 条记录，其中拒绝 ${denies.length} 条，今日 ${todayDenies.length} 条。仅时间可信的事件计入今日。`;
+    : `今日验证失败 ${todayDenies.length} 次。统计范围：最近加载的 ${state.records.length} 条记录，其中拒绝 ${denies.length} 条；仅时间可信的事件计入今日。`;
 
   if (!state.recordsLoaded) els.alertsDenyList.innerHTML = loadingState("正在读取开锁记录…");
   else if (!denies.length) els.alertsDenyList.innerHTML = emptyState("shield", "没有验证失败事件", "最近加载的开锁记录中没有拒绝事件。");
@@ -1648,6 +1695,8 @@ function renderUsers() {
       })
     : all;
   els.usersCount.textContent = state.usersLoaded ? `${all.length} 人` : "—";
+  // 人员为零时收起右栏，只留添加入口；有人员后再恢复双栏
+  if (els.usersSplit) els.usersSplit.dataset.single = state.usersLoaded && !all.length ? "1" : "0";
 
   if (!state.usersLoaded) {
     els.usersList.innerHTML = loadingState(canOperate() ? "正在读取人员列表…" : "等待设备就绪后读取人员…");
@@ -2058,13 +2107,14 @@ async function doUnlock() {
     render();
     return;
   }
-  // 应答只表示“已受理”；实际开锁以 UNLOCK 事件 / 设备状态 4 为准，绝不伪造成功
-  toast("远程开锁请求已受理，等待门锁确认…", "info");
+  // 应答只表示“已受理”；实际开锁以 UNLOCK 事件（U 方式）为准，绝不伪造成功
+  setOpFeedback("远程开锁请求已受理，等待门锁确认…", "pending", 0);
   clearTimeout(unlockTimer);
   unlockTimer = setTimeout(() => {
     if (epoch !== sessionEpoch || !state.unlockPending) return;
     state.unlockPending = false;
-    toast("未收到门锁开锁确认，请刷新状态或核对记录（不会自动重发）", "err");
+    setOpFeedback("", "pending", 0);
+    toast("未收到本次远程开锁的确认，请刷新状态或核对记录（不会自动重发）", "err");
     render();
   }, 4000);
   render();
@@ -2729,11 +2779,10 @@ function bindServerEvents() {
       // 门锁离开录卡 / 录指纹模式，等待窗口随之结束（终态仍以事件与列表刷新为准）
       if (state.device.state !== 6 && state.enroll?.kind === "card") state.enroll = null;
       if (state.device.state !== 7 && state.enroll?.kind === "fp") state.enroll = null;
-      // 远程开锁确认：门锁上报“已开锁（4）”即真实成功
+      // 设备状态 4 只说明「门锁已开锁」，不能证明是本次远程请求所致
+      // （自动演示刷卡也会让状态变成 4）。本次请求的确认只认 UNLOCK 事件的 U 方式。
       if (state.unlockPending && state.device.online && state.device.ready && state.device.state === 4) {
-        state.unlockPending = false;
-        clearTimeout(unlockTimer);
-        toast("门锁已开锁（远程）", "ok");
+        setOpFeedback("门锁已开锁，正在确认是否来自本次请求…", "pending", 0);
       }
     }
     render();
@@ -2748,9 +2797,7 @@ function bindServerEvents() {
       if (st !== 6 && state.enroll?.kind === "card") state.enroll = null;
       if (st !== 7 && state.enroll?.kind === "fp") state.enroll = null;
       if (state.unlockPending && st === 4) {
-        state.unlockPending = false;
-        clearTimeout(unlockTimer);
-        toast("门锁已开锁（远程）", "ok");
+        setOpFeedback("门锁已开锁，正在确认是否来自本次请求…", "pending", 0);
       }
       render();
       return;
@@ -2763,11 +2810,13 @@ function bindServerEvents() {
       const bound = user && user !== "--" ? `用户 ${user}${userName(user) ? `（${userName(user)}）` : ""}` : "";
       const who = [id, bound].filter(Boolean).join(" · ");
       if (method === "U" && state.unlockPending) {
+        // 本次请求的确认：就地反馈，不弹浮层
         state.unlockPending = false;
         clearTimeout(unlockTimer);
-        toast(`门锁已开锁（远程）${who ? " · " + who : ""}`, "ok");
+        setOpFeedback(`本次远程开锁已由门锁确认${who ? " · " + who : ""}`, "ok");
       } else {
-        toast(`门锁开锁：${METHOD_TEXT[method] ?? method}${who ? " · " + who : ""}`, "ok");
+        // 设备侧事件（刷卡 / 密码 / 指纹 / 自动演示）：只说明来源，不暗示远程命令成功
+        toast(`门锁开锁：${METHOD_TEXT[method] ?? method}${who ? " · " + who : ""}`, "info");
       }
       return;
     }

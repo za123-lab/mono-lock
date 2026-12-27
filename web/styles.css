@@ -42,9 +42,9 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", "Roboto Mono", monospace;
 
-  --type-xs: 12px;
-  --type-sm: 13px;
-  --type-base: 14px;
+  --type-xs: 13px;
+  --type-sm: 14px;
+  --type-base: 15px;
   --type-md: 16px;
   --type-lg: 20px;
   --type-xl: 28px;
@@ -604,6 +604,13 @@ select.input {
   color: var(--ink-3);
 }
 
+/* 会话失效 / 网关恢复提示：紧跟标题，与下方设备在线状态分开 */
+.gate__notice {
+  margin-top: 4px;
+  font-size: var(--type-sm);
+  color: var(--signal);
+}
+
 .gate__status {
   display: flex;
   align-items: center;
@@ -737,6 +744,10 @@ select.input {
 }
 
 .rail__left {
+  color: var(--ink-3);
+}
+
+.spec__left {
   color: var(--ink-3);
 }
 
@@ -926,14 +937,15 @@ select.input {
 /* ── 12. 总览 ─────────────────────────────────────────────────────────── */
 .ov {
   display: grid;
-  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr) minmax(240px, 300px);
+  grid-template-columns: minmax(240px, 274px) minmax(0, 1fr) minmax(240px, 300px);
   gap: var(--gutter);
   align-items: start;
 }
 
+/* 锁图按 viewBox 352×512 等比：宽 274px ≈ 高 398px */
 .ov__figure {
   width: 100%;
-  max-width: 340px;
+  max-width: 274px;
 }
 
 .ov__core {
@@ -941,7 +953,6 @@ select.input {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding-top: 4px;
 }
 
 .ov__door {
@@ -1006,6 +1017,21 @@ select.input {
   max-width: 36em;
 }
 
+/* 就地操作反馈：一行文字，不遮挡内容 */
+.ov__fb {
+  margin-top: 12px;
+  font-size: var(--type-sm);
+  color: var(--ink-2);
+}
+
+.ov__fb[data-tone="ok"] {
+  color: var(--ok-ink);
+}
+
+.ov__fb[data-tone="pending"] {
+  color: var(--ink-3);
+}
+
 .ov__alerts {
   display: flex;
   flex-direction: column;
@@ -1047,6 +1073,16 @@ select.input {
   color: var(--danger-ink);
 }
 
+/* 历史失败：次级信息，不与活动告警争抢注意力 */
+.issue-line--muted .issue-line__t {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.issue-line--muted .issue-line__d {
+  color: var(--ink-3);
+}
+
 .ov__feed {
   display: flex;
   flex-direction: column;
@@ -1070,7 +1106,8 @@ select.input {
 
 .feed__i {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr) auto;
+  grid-template-columns: 46px auto minmax(0, 1fr) auto;
+  grid-template-areas: "t m who r";
   align-items: baseline;
   gap: 10px;
   padding: 9px 0;
@@ -1083,20 +1120,32 @@ select.input {
 }
 
 .feed__t {
+  grid-area: t;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
 .feed__m {
+  grid-area: m;
+  color: var(--ink);
+}
+
+.feed__who {
+  grid-area: who;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink);
+  color: var(--ink-2);
+}
+
+.feed__who--muted {
+  color: var(--ink-3);
 }
 
 .feed__r {
+  grid-area: r;
   color: var(--ink-3);
 }
 
@@ -1108,7 +1157,7 @@ select.input {
 .tally {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-top: 40px;
+  margin-top: 32px;
   border-top: 1px solid var(--line);
 }
 
@@ -1150,6 +1199,10 @@ select.input {
 .tally__n {
   font-size: var(--type-xs);
   color: var(--ink-3);
+}
+
+.tally__n:empty {
+  display: none;
 }
 
 /* ── 14. 折叠区与规格表 ───────────────────────────────────────────────── */
@@ -1240,6 +1293,12 @@ details[open] > .filter__summary::before {
 .kv-mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.spec__note {
+  margin-top: 12px;
+  font-size: var(--type-xs);
+  color: var(--ink-3);
 }
 
 /* ── 15. 筛选抽屉 ─────────────────────────────────────────────────────── */
@@ -1668,6 +1727,15 @@ details[open] > .filter__summary::before {
   border-left: 1px solid var(--line);
   position: sticky;
   top: 28px;
+}
+
+/* 人员为零：收起右栏，只留添加入口，避免出现一句无处可点的「选择左侧人员」 */
+.split[data-single="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.split[data-single="1"] .split__pane {
+  display: none;
 }
 
 .addline {
@@ -2554,31 +2622,47 @@ details[open] > .filter__summary::before {
     max-width: none;
   }
 
-  /* 手机：总览首屏要同时看见门名、状态、主操作与至少一条动态 */
+  /* 手机：总览首屏要同时看见门名、状态、主操作与至少一条完整动态 */
   .ov {
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+    gap: 12px;
   }
 
   .ov__figure {
-    max-width: 176px;
+    max-width: 148px;
     margin: 0 auto;
+  }
+
+  .ov__core {
+    gap: 6px;
   }
 
   .ov__word {
     font-size: var(--type-xl);
+    margin-top: 2px;
   }
 
   .ov__act {
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
   .ov__act .btn {
     width: 100%;
   }
 
+  .ov__fb {
+    margin-top: 8px;
+  }
+
+  .ov__alerts {
+    margin-top: 12px;
+    padding-top: 12px;
+    gap: 6px;
+  }
+
   .ov__feed {
-    padding-top: 16px;
+    padding-top: 12px;
+    gap: 8px;
   }
 
   .tally {
@@ -2666,6 +2750,13 @@ details[open] > .filter__summary::before {
     justify-content: flex-start;
   }
 
+  /* 手机最近动态：首行只给时间 / 方式 / 结果，人员或卡号放次行 */
+  .feed__i {
+    grid-template-columns: 46px minmax(0, 1fr) auto;
+    grid-template-areas: "t m r" "t who who";
+    gap: 2px 10px;
+  }
+
   .gate {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2740,13 +2831,43 @@ details[open] > .filter__summary::before {
   .person__count {
     grid-column: 2;
   }
+}
 
-  .feed__i {
-    grid-template-columns: 42px minmax(0, 1fr);
+/* 矮屏手机（如 320×568）：展示区收至约 110～140px，隐藏重复型号行，
+   保证未唤起键盘时就能看到登录按钮。软键盘弹起时仍可自然滚动。 */
+@media (max-width: 960px) and (max-height: 700px) {
+  .gate__stage {
+    padding: 14px 20px;
+    gap: 0;
   }
 
-  .feed__r {
-    grid-column: 2;
+  .gate__figure {
+    width: min(96px, 30%);
+  }
+
+  .gate__model {
+    display: none;
+  }
+
+  .gate__panel {
+    padding: 20px var(--pad-x-sm) 24px;
+    gap: 14px;
+  }
+
+  .gate__brand--compact {
+    margin-bottom: 6px;
+  }
+
+  .gate__title {
+    font-size: var(--type-lg);
+  }
+
+  .gate__status {
+    padding: 8px 0;
+  }
+
+  .gate__form .btn {
+    margin-top: 4px;
   }
 }
 
@@ -2783,6 +2904,36 @@ details[open] > .filter__summary::before {
   .gate__panel {
     padding-top: 36px;
     padding-bottom: 36px;
+  }
+
+  /* 侧栏：十个导航项必须完整可读。压缩品牌区与底部状态区，
+     只留一行连接摘要与退出；固件与会话详情归入总览「连接与设备」。 */
+  .rail {
+    gap: 16px;
+    padding: 18px 0 14px;
+  }
+
+  .rail__brand {
+    padding: 0 20px;
+  }
+
+  .rail__nav {
+    gap: 0;
+  }
+
+  .nav-item {
+    min-height: 42px;
+  }
+
+  .rail__foot {
+    gap: 12px;
+    padding: 12px 20px 0;
+  }
+
+  .rail__row--device,
+  .rail__row--auth,
+  .rail__fw {
+    display: none;
   }
 }
 
