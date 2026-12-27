@@ -54,6 +54,23 @@ static uint32_t g_auth_fails;
 static time_t g_lock_until;
 static char g_last_uid_hex[32];
 
+/* 主机夹具用确定性随机源（仅限测试夹具；真实板端绑定硬件 RNG）。 */
+static uint32_t g_test_rand_state = 0x12345678u;
+
+static int test_rand_fill(void *ctx, uint8_t *out, uint32_t len)
+{
+    uint32_t *s = (uint32_t *)ctx;
+    uint32_t i;
+
+    if ((s == NULL) || (out == NULL)) { return 0; }
+    for (i = 0u; i < len; i++)
+    {
+        *s = (*s * 1103515245u) + 12345u;
+        out[i] = (uint8_t)((*s >> 16) & 0xFFu);
+    }
+    return 1;
+}
+
 static int parse_hex_uid(const char *hex, uint8_t *out, uint8_t *len)
 {
     size_t n = strlen(hex);
@@ -181,7 +198,7 @@ static void handle_line(char *line)
             {
                 g_session_id++;
             }
-            sim_admin_bind_stub(g_session_id);
+            sim_admin_bind_stub_mask(g_session_id, 0x7FFEu); /* op1..14 全部管理操作 */
             printf("#C {\"ok\":1,\"session\":%" PRIu32 "}\n", g_session_id);
         }
     }
@@ -191,6 +208,138 @@ static void handle_line(char *line)
         sim_admin_unbind();
         g_session_id = 0u;
         puts("#C {\"ok\":1}");
+    }
+    else if (strcmp(cmd, "CLOCK") == 0)
+    {
+        unsigned long sec = 0ul;
+        unsigned long tr = 0ul;
+
+        if (sscanf(line, "%*s %lu %lu", &sec, &tr) == 2)
+        {
+            lock_integ_set_clock((uint32_t)sec, (uint8_t)((tr != 0ul) ? 1u : 0u));
+            puts("#C {\"ok\":1}");
+        }
+        else
+        {
+            puts("#C {\"ok\":0}");
+        }
+    }
+    else if (strcmp(cmd, "MODE_GET") == 0)
+    {
+        unsigned long sid = 0ul;
+        int en = 0;
+
+        if (sscanf(line, "%*s %lu", &sid) == 1)
+        {
+            int rc = lock_integ_admin_mode_peek_get((uint32_t)sid, &en);
+            printf("#C {\"rc\":%d,\"enabled\":%d}\n", rc, (en != 0) ? 1 : 0);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1,\"enabled\":0}");
+        }
+    }
+    else if (strcmp(cmd, "MODE_SET") == 0)
+    {
+        unsigned long sid = 0ul;
+        unsigned long flag = 0ul;
+
+        if (sscanf(line, "%*s %lu %lu", &sid, &flag) == 2)
+        {
+            int rc = lock_integ_admin_mode_peek_set((uint32_t)sid, (flag != 0ul) ? 1 : 0);
+            printf("#C {\"rc\":%d}\n", rc);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1}");
+        }
+    }
+    else if (strcmp(cmd, "TEMP_ADD") == 0)
+    {
+        unsigned long sid = 0ul;
+        unsigned long exp = 0ul;
+        unsigned long mu = 0ul;
+        char pin[24];
+        char ref[24];
+
+        if ((sscanf(line, "%*s %lu %23s %lu %lu", &sid, pin, &exp, &mu) == 4) &&
+            (mu <= 255ul))
+        {
+            memset(ref, 0, sizeof(ref));
+            {
+                int rc = lock_integ_admin_temp_add((uint32_t)sid, pin, (uint32_t)exp,
+                                                   (uint16_t)mu, ref, sizeof(ref));
+                printf("#C {\"rc\":%d}\n", rc);
+            }
+        }
+        else
+        {
+            puts("#C {\"rc\":-1}");
+        }
+    }
+    else if (strcmp(cmd, "TEMP_LIST") == 0)
+    {
+        unsigned long sid = 0ul;
+        uint16_t cnt = 0u;
+
+        if (sscanf(line, "%*s %lu", &sid) == 1)
+        {
+            int rc = lock_integ_admin_temp_list((uint32_t)sid, &cnt);
+            printf("#C {\"rc\":%d,\"count\":%u}\n", rc, (unsigned)cnt);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1,\"count\":0}");
+        }
+    }
+    else if (strcmp(cmd, "TEMP_GET") == 0)
+    {
+        unsigned long sid = 0ul;
+        unsigned long idx = 0ul;
+        lock_pin_temp_view_t v;
+
+        memset(&v, 0, sizeof(v));
+        if ((sscanf(line, "%*s %lu %lu", &sid, &idx) == 2) && (idx <= 255ul))
+        {
+            int rc = lock_integ_admin_temp_get((uint32_t)sid, (uint8_t)idx, &v);
+            printf("#C {\"rc\":%d,\"ref\":\"%s\",\"expireSec\":%" PRIu32
+                   ",\"maxUses\":%u,\"left\":%u}\n",
+                   rc, v.ref, (uint32_t)v.expire_sec,
+                   (unsigned)v.max_uses, (unsigned)v.left);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1,\"ref\":\"\",\"expireSec\":0,\"maxUses\":0,\"left\":0}");
+        }
+    }
+    else if (strcmp(cmd, "TEMP_DEL") == 0)
+    {
+        unsigned long sid = 0ul;
+        char ref[32];
+
+        if (sscanf(line, "%*s %lu %31s", &sid, ref) == 2)
+        {
+            int rc = lock_integ_admin_temp_del((uint32_t)sid, ref);
+            printf("#C {\"rc\":%d}\n", rc);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1}");
+        }
+    }
+    else if (strcmp(cmd, "TEMP_CLR") == 0)
+    {
+        unsigned long sid = 0ul;
+
+        if (sscanf(line, "%*s %lu", &sid) == 1)
+        {
+            int rc = lock_integ_admin_temp_clear((uint32_t)sid);
+            printf("#C {\"rc\":%d}\n", rc);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1}");
+        }
     }
     else if (strcmp(cmd, "PIN_SET") == 0)
     {
@@ -549,6 +698,12 @@ int main(void)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     sim_reset();
+    {
+        lock_pin_random_if_t rif;
+        rif.ctx = &g_test_rand_state;
+        rif.fill = test_rand_fill;
+        lock_integ_bind_random(&rif);
+    }
     memset(g_last_uid_hex, 0, sizeof(g_last_uid_hex));
 
     while (fgets(line, sizeof(line), stdin) != NULL)

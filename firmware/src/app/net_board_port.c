@@ -178,6 +178,12 @@ static int rng_hw(void *ctx, uint8_t *out, size_t len)
     return 0;
 }
 
+/* 临时码签发随机源（docs/04 §3、docs/43 §3）：复用板载硬件 RNG，绝不使用确定性替身。 */
+static int port_pin_rand_fill(void *ctx, uint8_t *out, uint32_t len)
+{
+    return (rng_hw(ctx, out, (size_t)len) == 0) ? 1 : 0;
+}
+
 /* ---- TLS 发送回调（经 01 net_link TCP 通道异步 CIPSEND） ---- */
 
 static int port_tls_tx(void *io, const uint8_t *data, size_t len)
@@ -689,6 +695,14 @@ int net_board_port_init(void)
         {
             lock_integ_set_clock(sec, 1u);
         }
+    }
+    /* 把板载硬件 RNG 绑定给 lock_integ（TEMPPW ADD 需要真随机源；失败则拒绝签发）。
+     * 若 lock_integ 初始化晚于本函数，其初始化流程会保留并重新应用该绑定。 */
+    {
+        lock_pin_random_if_t rif;
+        rif.ctx = NULL;
+        rif.fill = port_pin_rand_fill;
+        lock_integ_bind_random(&rif);
     }
 
     memset(&bops, 0, sizeof(bops));

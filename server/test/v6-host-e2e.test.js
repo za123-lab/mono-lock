@@ -345,3 +345,222 @@ test("v0.4.0 N1/N3 主机互通：真实 TLS 网关 + 真实 C lock_integ 管理
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// 第 43 轮跨模块联调（N3/L2）：真实网页 Link → Node 网关（TLS1.3 双向认证 + 指纹）
+// → 主机设备适配 → 真实 C lock_integ（lock_access / lock_pin_policy / 夹具 SIM 持久存储）。
+// 覆盖：管理认证、普通改密（6→12 位前导零）、MODE PEEK 防窥开关、TEMPPW ADD/LIST/详情/DEL/CLR、
+// 临时码有限次扣减与耗尽、重启（模拟断电复位）后凭据/防窥/余量保持，以及网关日志不泄漏口令。
+test("v0.4.0 L2/N3 主机互通：临时码/防窥/长码改密/重启持久化（真实 TLS 网关 + 真实 C）", { skip: FIXTURE_SKIP }, async (t) => {
+  const exe = FIXTURE_EXE;
+  assert.ok(fs.existsSync(exe), `缺少主机 fixture：${exe}（先运行 bash tools/run-net-admin-fixture.sh）`);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lock-v6-admin-temp-"));
+  const certs = makeCerts(tmp);
+  const [tcpPort, webPort] = await Promise.all([freePort(), freePort()]);
+  const dataDir = path.join(tmp, "data");
+  const deviceId = "lock-net-01";
+  const adminPass = "host-net-admin-2026";
+  const gw = await startGateway(certs, tcpPort, webPort, dataDir, deviceId);
+
+  const oldWs = globalThis.WebSocket;
+  const oldLocation = globalThis.location;
+  globalThis.WebSocket = WebSocket;
+  globalThis.location = new URL(gw.base);
+  const { Link, bindReplies } = await import("../../web/ws.js");
+  const link = new Link();
+  bindReplies(link);
+  const events = [];
+  const states = [];
+  link.on("event", (m) => events.push({ name: m.name, args: m.args, ts: m.ts }));
+  link.on("state", (m) => states.push(m));
+  link.on("error", () => {});
+
+  let fixture = null;
+  let dev = null;
+
+  const unlockBy = (method) => waitFor(() => events.find((e) => e.name === "UNLOCK" && e.args[0] === method), 3000);
+  const denyOnce = () => waitFor(() => events.find((e) => e.name === "DENY"), 3000);
+
+  try {
+    fixture = new NetAdminFixture(exe, { LOCK_TEST_ADMIN_PASSWORD: adminPass });
+    assert.equal((await fixture.ping()).ok, 1);
+    const sock = await connectTls(tcpPort, certs);
+    // firmware 后缀 -p12：网关对已认证 HELLO 放行 6～12 位 PIN（与板端一致）。
+    dev = new HostV6Device({ socket: sock, fixture, deviceId, firmware: "0.4.0-host-p12", adminPassword: adminPass });
+    dev.start();
+    link.connect();
+    await waitFor(() => states.some((s) => s.online === true && s.ready === true), 6000);
+
+    // 1) 管理认证：错误口令 8，正确口令登录。
+    const bad = await link.login("wrong-admin-pass-2026");
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, 8);
+    const login1 = await link.login(adminPass);
+    assert.equal(login1.ok, true);
+
+    // 2) 普通码先设为 6 位（旧版兼容长度），本地键盘验证。
+    let r = await link.cmd("SETPW", ["246810"]);
+    assert.equal(r.ok, true);
+    events.length = 0;
+    await fixture.type("246810");
+    await fixture.advance(800);
+    await unlockBy("P");
+    await fixture.advance(6500);
+
+    // 3) 防窥默认关闭；未登录/未开启不得改变。
+    r = await link.cmd("MODE", ["PEEK"]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.args, ["0"]);
+
+    // 4) 临时码签发：与普通码同值或包含完整普通码 → CONFLICT 10（即使防窥关闭）。
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expire = String(nowSec + 600);
+    r = await link.cmd("TEMPPW", ["ADD", "99246810", expire, "2"]);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 10);
+    r = await link.cmd("TEMPPW", ["ADD", "246810", expire, "2"]);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 10);
+
+    // 5) 签发带前导零的 8 位临时码；LIST / 详情（按索引，绝不回显 PIN）。
+    r = await link.cmd("TEMPPW", ["ADD", "00098765", expire, "2"]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.args, []);
+    r = await link.cmd("TEMPPW", ["LIST"]);
+    assert.deepEqual(r.args, ["1"]);
+    r = await link.cmd("TEMPPW", ["0"]);
+    assert.equal(r.ok, true);
+    const ref = r.args[0];
+    assert.match(ref, /^t[0-9a-f]{16}$/);
+    assert.deepEqual(r.args.slice(1), [expire, "2", "2"]);
+
+    // 6) 开启防窥：混串输入按普通码真实长度滑窗命中；查询与设置一致。
+    r = await link.cmd("MODE", ["PEEK", "1"]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.args, []);
+    r = await link.cmd("MODE", ["PEEK"]);
+    assert.deepEqual(r.args, ["1"]);
+    events.length = 0;
+    await fixture.type("9124681088"); // 16 位内，含连续 246810 窗口
+    await fixture.advance(800);
+    await unlockBy("P");
+    await fixture.advance(6500);
+
+    // 7) 临时码本地认证：精确匹配，仅扣一次并记 T 事件（不走防窥）。
+    events.length = 0;
+    await fixture.type("00098765");
+    await fixture.advance(800);
+    await unlockBy("T");
+    await fixture.advance(6500);
+    r = await link.cmd("TEMPPW", ["0"]);
+    assert.deepEqual(r.args.slice(1), [expire, "2", "1"]);
+
+    // 8) 模拟断电复位（SIM store 保留）：重新对时并登录后，防窥/临时码余量/普通码均保持。
+    await fixture.reset();
+    await fixture.clock(nowSec, 1);
+    const login2 = await link.login(adminPass);
+    assert.equal(login2.ok, true);
+    r = await link.cmd("MODE", ["PEEK"]);
+    assert.deepEqual(r.args, ["1"]);
+    r = await link.cmd("TEMPPW", ["0"]);
+    assert.deepEqual(r.args, [ref, expire, "2", "1"]);
+
+    // 9) 用掉最后一次后耗尽并拒绝；重启后不复活。
+    events.length = 0;
+    await fixture.type("00098765");
+    await fixture.advance(800);
+    await unlockBy("T");
+    await fixture.advance(6500);
+    r = await link.cmd("TEMPPW", ["LIST"]);
+    assert.deepEqual(r.args, ["0"]);
+    events.length = 0;
+    await fixture.type("00098765");
+    await fixture.advance(800);
+    await denyOnce();
+    await fixture.advance(2500);
+
+    // 10) 新增两条 → 删除其中一条 → 不存在 ref 返回 4 → CLR 清空，普通码不受影响。
+    r = await link.cmd("TEMPPW", ["ADD", "111000", expire, "0"]);
+    assert.equal(r.ok, true);
+    r = await link.cmd("TEMPPW", ["ADD", "222000", expire, "0"]);
+    assert.equal(r.ok, true);
+    r = await link.cmd("TEMPPW", ["LIST"]);
+    assert.deepEqual(r.args, ["2"]);
+    r = await link.cmd("TEMPPW", ["0"]);
+    assert.equal(r.ok, true);
+    const refA = r.args[0];
+    assert.deepEqual(r.args.slice(1), [expire, "0", "0"]); // 不限次 left 为 0
+    r = await link.cmd("TEMPPW", ["1"]);
+    assert.equal(r.ok, true);
+    const refB = r.args[0];
+    assert.notEqual(refB, refA);
+    r = await link.cmd("TEMPPW", ["DEL", refA]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.args, []);
+    r = await link.cmd("TEMPPW", ["LIST"]);
+    assert.deepEqual(r.args, ["1"]);
+    r = await link.cmd("TEMPPW", ["0"]);
+    assert.equal(r.args[0], refB);
+    r = await link.cmd("TEMPPW", ["DEL", refA]);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 4);
+    r = await link.cmd("TEMPPW", ["CLR"]);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.args, []);
+    r = await link.cmd("TEMPPW", ["LIST"]);
+    assert.deepEqual(r.args, ["0"]);
+
+    // 11) 普通改密到 12 位带前导零：旧码拒绝、新码生效。
+    r = await link.cmd("SETPW", ["000123456789"]);
+    assert.equal(r.ok, true);
+    events.length = 0;
+    await fixture.type("246810");
+    await fixture.advance(800);
+    await denyOnce();
+    await fixture.advance(2500);
+    events.length = 0;
+    await fixture.type("000123456789");
+    await fixture.advance(800);
+    await unlockBy("P");
+    await fixture.advance(6500);
+
+    // 12) 再次重启后新码仍有效（持久化）；关闭防窥并重启后设置保持关闭。
+    await fixture.reset();
+    await fixture.clock(nowSec, 1);
+    const login3 = await link.login(adminPass);
+    assert.equal(login3.ok, true);
+    events.length = 0;
+    await fixture.type("000123456789");
+    await fixture.advance(800);
+    await unlockBy("P");
+    await fixture.advance(6500);
+    r = await link.cmd("MODE", ["PEEK", "0"]);
+    assert.equal(r.ok, true);
+    await fixture.reset();
+    await fixture.clock(nowSec, 1);
+    const login4 = await link.login(adminPass);
+    assert.equal(login4.ok, true);
+    r = await link.cmd("MODE", ["PEEK"]);
+    assert.deepEqual(r.args, ["0"]);
+    events.length = 0;
+    await fixture.type("9124681088");
+    await fixture.advance(800);
+    await denyOnce();
+    await fixture.advance(2500);
+
+    // 网关日志不得泄漏管理口令或 PIN。
+    assert.equal(gw.output().includes(adminPass), false);
+    assert.equal(gw.output().includes("00098765"), false);
+    assert.equal(gw.output().includes("000123456789"), false);
+  } finally {
+    dev?.close();
+    fixture?.stop();
+    link.close();
+    globalThis.WebSocket = oldWs;
+    globalThis.location = oldLocation;
+    gw.child.kill();
+    await sleep(200);
+    if (gw.child.exitCode === null) gw.child.kill("SIGKILL");
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -128,6 +128,14 @@ export class NetAdminFixture {
   store(on) { return this._ctl(`STORE ${on}`); }
   storeFail(on) { return this._ctl(`STOREFAIL ${on}`); }
   notifyFail(on) { return this._ctl(`NOTIFYFAIL ${on}`); }
+  clock(sec, trusted = 1) { return this._ctl(`CLOCK ${sec} ${trusted}`); }
+  modeGet(session) { return this._ctl(`MODE_GET ${session}`); }
+  modeSet(session, flag) { return this._ctl(`MODE_SET ${session} ${flag ? 1 : 0}`); }
+  tempAdd(session, pin, expireSec, maxUses) { return this._ctl(`TEMP_ADD ${session} ${pin} ${expireSec} ${maxUses}`); }
+  tempList(session) { return this._ctl(`TEMP_LIST ${session}`); }
+  tempGet(session, index) { return this._ctl(`TEMP_GET ${session} ${index}`); }
+  tempDel(session, ref) { return this._ctl(`TEMP_DEL ${session} ${ref}`); }
+  tempClr(session) { return this._ctl(`TEMP_CLR ${session}`); }
   fpDelay(ms) { return this._ctl(`FPDELAY ${ms}`); }
   reset() { return this._ctl("RESET"); }
 
@@ -183,6 +191,28 @@ function cardFailCode(rc) {
 function fpFailCode(rc) {
   if (rc === -4) return 10;
   return 5;
+}
+/* 与板端 net_board.c map_mode_rc / map_temp_rc 同语义（仅主机适配用）。 */
+function mapModeRc(rc) {
+  if (rc === 0) return 0;
+  if (rc === -8) return 8;
+  if (rc === -1 || rc === -7) return 7;
+  return 1;
+}
+function mapTempRc(rc) {
+  if (rc === 0) return 0;
+  if (rc > 0) {
+    if (rc === 1 || rc === 2 || rc === 3) return 7;
+    if (rc === 4) return 12;
+    if (rc === 5 || rc === 6) return 10;
+    if (rc === 9) return 4;
+    return 1;
+  }
+  if (rc === -8) return 8;
+  if (rc === -1 || rc === -7) return 7;
+  if (rc === -3) return 4;
+  if (rc === -4) return 10;
+  return 1;
 }
 function failCodeFor(cmd, rc) {
   switch (cmd) {
@@ -268,7 +298,11 @@ export class HostV6Device {
       const frame = decode(line);
       if (!frame) { this.onLog("warn", "host-device: 丢弃非法 v6 记录"); continue; }
       if (frame.kind === "reply" && !this.helloDone) {
-        if (frame.seq === 1 && frame.cmd === "HELLO") this.helloDone = true;
+        if (frame.seq === 1 && frame.cmd === "HELLO") {
+          this.helloDone = true;
+          // HELLO 应答携带首次对时（docs/04 §6）：主机夹具同样只在可信时间下签发临时码。
+          this.fixture.clock(Number(frame.args?.[0] ?? 0), 1).catch(() => {});
+        }
         continue;
       }
       if (frame.kind !== "request") continue;
@@ -303,7 +337,10 @@ export class HostV6Device {
     };
 
     if (cmd === "PING") return finish({ ok: true, args: [] });
-    if (cmd === "TIME") return finish({ ok: true, args: [] });
+    if (cmd === "TIME") {
+      await this.fixture.clock(Number(args[0]), 1).catch(() => {});
+      return finish({ ok: true, args: [] });
+    }
 
     if (this.pending || this.holdReply) {
       if (cmd !== "PING" && cmd !== "STAT") return finish({ ok: false, code: 1 });
@@ -405,6 +442,48 @@ export class HostV6Device {
         if (r.rc !== 0) return finish({ ok: false, code: failCodeFor("UNLOCK", r.rc) });
         this._touchAdmin();
         return finish({ ok: true, args: [] });
+      }
+      case "MODE": {
+        if (args.length === 1 && args[0] === "PEEK") {
+          const r = await this.fixture.modeGet(this.adminSession);
+          if (r.rc !== 0) return finish({ ok: false, code: mapModeRc(r.rc) });
+          this._touchAdmin();
+          return finish({ ok: true, args: [r.enabled ? "1" : "0"] });
+        }
+        const r = await this.fixture.modeSet(this.adminSession, args[1] === "1" ? 1 : 0);
+        if (r.rc !== 0) return finish({ ok: false, code: mapModeRc(r.rc) });
+        this._touchAdmin();
+        return finish({ ok: true, args: [] });
+      }
+      case "TEMPPW": {
+        if (args[0] === "ADD") {
+          const r = await this.fixture.tempAdd(this.adminSession, args[1], Number(args[2]), Number(args[3]));
+          if (r.rc !== 0) return finish({ ok: false, code: mapTempRc(r.rc) });
+          this._touchAdmin();
+          return finish({ ok: true, args: [] });
+        }
+        if (args[0] === "LIST") {
+          const r = await this.fixture.tempList(this.adminSession);
+          if (r.rc !== 0) return finish({ ok: false, code: mapTempRc(r.rc) });
+          this._touchAdmin();
+          return finish({ ok: true, args: [String(r.count)] });
+        }
+        if (args[0] === "CLR") {
+          const r = await this.fixture.tempClr(this.adminSession);
+          if (r.rc !== 0) return finish({ ok: false, code: mapTempRc(r.rc) });
+          this._touchAdmin();
+          return finish({ ok: true, args: [] });
+        }
+        if (args[0] === "DEL") {
+          const r = await this.fixture.tempDel(this.adminSession, args[1]);
+          if (r.rc !== 0) return finish({ ok: false, code: mapTempRc(r.rc) });
+          this._touchAdmin();
+          return finish({ ok: true, args: [] });
+        }
+        const r = await this.fixture.tempGet(this.adminSession, Number(args[0]));
+        if (r.rc !== 0) return finish({ ok: false, code: mapTempRc(r.rc) });
+        this._touchAdmin();
+        return finish({ ok: true, args: [r.ref, String(r.expireSec), String(r.maxUses), String(r.left)] });
       }
       default:
         return finish({ ok: false, code: 7 });

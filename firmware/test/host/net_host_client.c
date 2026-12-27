@@ -8,6 +8,10 @@
  *       01 的 rtos_admin/lock_integ（真实 C 管理链路已在 server/test/v6-host-e2e.test.js 验证）；
  *       不替代实板验收。
  */
+/* Linux/WSL 下 -std=c11 不暴露 getaddrinfo/nanosleep 声明，需显式声明 POSIX 2008。 */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
