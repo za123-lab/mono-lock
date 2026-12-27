@@ -10,13 +10,29 @@
  * 每个回调独立经 bus_spi_flash_lock/unlock 取放 SPI1 协调权（Flash CS=PB14，
  * 进入前拉高 RC522 CS=PG7；Bus 任务在持锁期间拒绝 RFID 请求）。适配器不跨回调持锁。
  *
- * 分区约束（02 lock_store_w25q.h、docs/17 §4 第 14 项）：
- *   - 固定 2 个 4 KiB 扇区（4 KiB 数据 + 4 KiB 已写标记），base 4 KiB 对齐；
- *   - 禁止 [0x000000,0x00100000) 前 1 MiB 与 [0x00E00000,0x01000000) 末尾 2 MiB
- *     （含 M1 自检 0xFFF000）；
- *   - H1 尚未核实空闲隔离区，RTOS_STORE_PARTITION_CONFIRMED 必须为 0；此时 init
- *     返回 -2，不发起任何 Flash 读写，store 不注入，管理写操作返回 -5。
- *   - 核实后只改下面三个常量，无需改 lock_integ / 适配器 / 帧层。
+ * 分区参数与依据（02 交付；docs/43 §3.5、docs/17 §4 第 14 项、docs/32 §10）：
+ *   - 物理布局：固定 2 个连续、4 KiB 对齐的扇区（8 KiB）：
+ *       [base, base+4 KiB)   数据区（单槽帧：[16B 头 LAS1|seq|len|crc32] + payload）
+ *       [base+4 KiB, base+8 KiB) 已写标记扇区（首次写前编程，之后不擦，防半写误判空白）
+ *   - 允许写入区间：base 4 KiB 对齐，且 base >= 0x00100000 且 base + 8 KiB <= 0x00E00000。
+ *   - 已知占用/保留区依据：
+ *       [0x000000,0x00100000) 前 1 MiB：docs/11 资源账本「事件环初始 1 MiB」预算；
+ *       [0x00E00000,0x01000000) 末尾 2 MiB：docs/11「末尾 2 MiB 暂保留」，其中
+ *         0x00FFF000 为 M1 自检写测扇区（docs/05 20261224-13 实板擦写并还原全 FF）
+ *         且为 m2_rfid 每 5 s 只读 16 B 的地址——该扇区被自检擦写占用，不可作隔离区。
+ *   - 已有可靠硬件证据仅证明：器件读 JEDEC 为 EF 40 18、末扇区 0x00FFF000 可擦写并在
+ *     整板断电后保持（docs/05 20261224-13）。JEDEC 或全 0xFF 不足以证明
+ *     [0x00100000,0x00E00000) 中任一段空闲可写（docs/43 §3.5）。
+ *   - 截至本轮 H1 尚未核实空闲隔离区（docs/03 §5「W25Q128 读 ID、隔离区擦写及与 RC522
+ *     并发回归」未勾选；docs/05 20261226-37「W25Q 分区均待验证」），故：
+ *       RTOS_STORE_PARTITION_CONFIRMED = 0 → init 返回 -2，不发起任何 Flash 事务、不注入
+ *       store，管理写操作返回 -5。RTOS_STORE_BASE_ADDR 暂以 0 作「未确认哨兵」：即便误置
+ *       confirmed=1，也会因低于允许下界被 init 以 ERR_OVERLAP 拒绝（安全 fail-closed）。
+ *   - 待 H1 书面确认后，仅改下面三个常量即可接入（不改 lock_integ / 适配器 / 帧层）：
+ *       RTOS_STORE_BASE_ADDR           = 核实后的 4 KiB 对齐空闲扇区起始（>= 0x00100000）
+ *       RTOS_STORE_SECTOR_COUNT        = 2（固定：1 数据 + 1 已写标记）
+ *       RTOS_STORE_PARTITION_CONFIRMED = 1
+ *     待实板确认的具体问题清单见 docs/32 §10.6。
  */
 #include <string.h>
 #include "rtos_admin.h"
@@ -27,9 +43,9 @@
 #include "w25q128.h"
 #include "h1_io.h"
 
-#define RTOS_STORE_BASE_ADDR           0u
+#define RTOS_STORE_BASE_ADDR           0u /* 未确认哨兵：待 H1 核实后填 4 KiB 对齐空闲起始 */
 #define RTOS_STORE_SECTOR_COUNT        LOCK_STORE_W25Q_SECTOR_COUNT
-#define RTOS_STORE_PARTITION_CONFIRMED 0u
+#define RTOS_STORE_PARTITION_CONFIRMED 0u /* 未核实保持 0：拒绝访问、不擦写 */
 
 static lock_store_w25q_t s_board_w25q;
 static lock_access_store_t s_board_store;

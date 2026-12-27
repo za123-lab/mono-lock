@@ -711,6 +711,183 @@ static void test_save_failure_reload_semantics(void)
     check_bus_clean();
 }
 
+/* ================================================================== */
+/* T7 事件编号（EL 高水位/淘汰 + EC 游标）断电保存（新增持久化字段）   */
+/* ================================================================== */
+static void test_event_high_water_persist(void)
+{
+    uint64_t last = 0u;
+    uint64_t evict = 0u;
+    uint64_t cur = 0u;
+
+    printf("== T7 事件编号（EL 高水位/淘汰 + EC 游标）断电保存 ==\n");
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK); /* 空白→演示 */
+
+    /* 设备事件号高水位（05 export）与接收端已提交游标，均为 uint64，禁止截断。 */
+    CHECK(lock_access_event_high_water_set(&g_acc, 1234567890123ULL, 1234000000000ULL) == LOCK_ACCESS_OK);
+    CHECK(lock_access_event_cursor_set(&g_acc, 1234567890100ULL) == LOCK_ACCESS_OK);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
+    check_bus_clean();
+
+    /* 重启：重新初始化适配器 + lock_access，事件号/游标应恢复。 */
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    lock_access_event_high_water_get(&g_acc, &last, &evict);
+    cur = lock_access_event_cursor(&g_acc);
+    CHECK(last == 1234567890123ULL);
+    CHECK(evict == 1234000000000ULL);
+    CHECK(cur == 1234567890100ULL);
+    check_bus_clean();
+}
+
+/* ================================================================== */
+/* T8 临时码（TR）+ 防窥断电保存；核销后重启余量不复活、耗尽不恢复     */
+/* ================================================================== */
+static void test_temp_policy_persist(void)
+{
+    lock_access_policy_snapshot_t snap;
+    lock_access_policy_snapshot_t rd;
+    uint8_t left = 0u;
+    uint8_t i;
+
+    printf("== T8 临时码(TR)+防窥断电保存；核销后重启不恢复 ==\n");
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+
+    memset(&snap, 0, sizeof(snap));
+    snap.peek_enabled = 1u;
+    snap.count = 1u;
+    strcpy(snap.items[0].ref, "t00000000000000a1");
+    snap.items[0].expire_sec = 2000000000u;
+    snap.items[0].max_uses = 3u;
+    snap.items[0].left = 3u;
+
+    for (i = 0u; i < LOCK_ACCESS_VERIFIER_BYTES; i++)
+    {
+        snap.items[0].verifier[i] = (uint8_t)(0xA0u + i);
+    }
+    CHECK(lock_access_policy_store(&g_acc, &snap) == LOCK_ACCESS_OK); /* 内含 flush，落盘成功 */
+    check_bus_clean();
+
+    /* 重启：临时码、余量、防窥均应恢复。 */
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_policy_peek(&g_acc) == 1);
+    memset(&rd, 0, sizeof(rd));
+    CHECK(lock_access_policy_load(&g_acc, &rd) == LOCK_ACCESS_OK);
+    CHECK(rd.count == 1u);
+    CHECK(rd.peek_enabled == 1u);
+    CHECK(strcmp(rd.items[0].ref, "t00000000000000a1") == 0);
+    CHECK(rd.items[0].max_uses == 3u);
+    CHECK(rd.items[0].left == 3u);
+
+    /* 核销 3→2，重启后余量仍为 2（不复活为 3）。 */
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000a1", 3u, 2u) == LOCK_ACCESS_OK);
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000a1", &left) == 1 && left == 2u);
+
+    /* 核销 2→1，重启后余量仍为 1。 */
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000a1", 2u, 1u) == LOCK_ACCESS_OK);
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000a1", &left) == 1 && left == 1u);
+
+    /* 核销至 0（耗尽移除），重启后该 ref 不存在（不复活）。 */
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000a1", 1u, 0u) == LOCK_ACCESS_OK);
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000a1", &left) == 0);
+    check_bus_clean();
+}
+
+/* ================================================================== */
+/* T9 存储层对 LA1/LA2/LA3 载荷字节透明（旧数据兼容 / 新版格式基础）   */
+/* ================================================================== */
+static void test_payload_format_transparent(void)
+{
+    /* 三种版本行代表旧快照(LA1)、新版(LA2，含 PL 长度)、未知版本(LA3)。
+     * 存储适配器只搬运字节，不解析版本；故 LA2 数据写入/读回不被改写，
+     * 未知 LA3 也不会被存储层截断——语义解释由 lock_access(B 组)负责。 */
+    static const char *cases[3] =
+    {
+        "LA1\nNU 5\nEC 0\nEL 0 0\nPK 0\nP 1 0 old-six\n",
+        "LA2\nNU 7\nPL 12\nEL 9 8\nP 2 0 long-code\n",
+        "LA3\nNU 1\nUNKNOWN 42\n"
+    };
+    uint32_t i;
+    char rb[256];
+    uint32_t rl = 0u;
+
+    printf("== T9 存储层对 LA1/LA2/LA3 载荷字节透明 ==\n");
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    for (i = 0u; i < 3u; i++)
+    {
+        uint32_t len = (uint32_t)strlen(cases[i]);
+
+        CHECK(g_store.write(g_store.ctx, cases[i], len) == 0);
+        memset(rb, 0, sizeof(rb));
+        rl = 0u;
+        CHECK(g_store.read(g_store.ctx, rb, (uint32_t)sizeof(rb), &rl) == 0);
+        CHECK(rl == len);
+        CHECK(memcmp(rb, cases[i], len) == 0);
+        check_bus_clean();
+    }
+}
+
+/* ================================================================== */
+/* T10 事件号/临时码写失败：ERR_STORE 不误报，旧有效配置保留          */
+/* ================================================================== */
+static void test_event_temp_write_failure(void)
+{
+    uint64_t last = 0u;
+    uint64_t evict = 0u;
+    uint8_t left = 0u;
+    lock_access_policy_snapshot_t snap;
+
+    printf("== T10 事件号/临时码写失败不误报且旧有效配置保留 ==\n");
+
+    /* 建立含事件号与临时码的基线快照 S1。 */
+    fake_reset();
+    CHECK(env_init(TEST_BASE, TEST_SECTORS, 1u) == LOCK_STORE_W25Q_OK);
+    CHECK(lock_access_init(&g_acc, &g_store) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+    memset(&snap, 0, sizeof(snap));
+    snap.count = 1u;
+    strcpy(snap.items[0].ref, "t00000000000000b2");
+    snap.items[0].expire_sec = 2000000000u;
+    snap.items[0].max_uses = 5u;
+    snap.items[0].left = 5u;
+
+    CHECK(lock_access_policy_store(&g_acc, &snap) == LOCK_ACCESS_OK);
+    CHECK(lock_access_event_high_water_set(&g_acc, 500ULL, 480ULL) == LOCK_ACCESS_OK);
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK); /* 基线 S1 落盘 */
+    check_bus_clean();
+
+    /* 10.1 事件号更新写失败（协调锁失败）：ERR_STORE；重载仍是 S1 的 500/480，未误报新值。 */
+    CHECK(lock_access_event_high_water_set(&g_acc, 600ULL, 580ULL) == LOCK_ACCESS_OK);
+    g_fake.fail_lock = 1;
+    CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
+    g_fake.fail_lock = 0;
+    CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_OK);
+    lock_access_event_high_water_get(&g_acc, &last, &evict);
+    CHECK(last == 500ULL && evict == 480ULL);
+
+    /* 10.2 临时码核销写失败（擦除失败）：ERR_STORE 不扣次；重载余量仍 5。 */
+    lock_access_admin_set_online(&g_acc, 1); /* 重载后内存登录态需重建（不落盘） */
+    g_fake.fail_erase = 1;
+    CHECK(lock_access_temp_consume(&g_acc, "t00000000000000b2", 5u, 4u) == LOCK_ACCESS_ERR_STORE);
+    g_fake.fail_erase = 0;
+    CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_OK);
+    CHECK(lock_access_temp_left_get(&g_acc, "t00000000000000b2", &left) == 1 && left == 5u);
+    check_bus_clean();
+}
+
 int main(void)
 {
     test_unconfirmed_and_geometry();
@@ -719,6 +896,10 @@ int main(void)
     test_write_failure();
     test_marker_and_first_write_failure();
     test_save_failure_reload_semantics();
+    test_event_high_water_persist();
+    test_temp_policy_persist();
+    test_payload_format_transparent();
+    test_event_temp_write_failure();
     printf("test_lock_store_w25q: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;
