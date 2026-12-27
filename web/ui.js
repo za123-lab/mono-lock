@@ -77,6 +77,7 @@ export const els = {
   inpSetpw: id("inp-setpw"),
   inpSetpwUser: id("inp-setpw-user"),
   pwBindNote: id("pw-bind-note"),
+  pinCapNote: id("pin-cap-note"),
   formSetapw: id("form-setapw"),
   inpSetapw: id("inp-setapw"),
   peekOn: id("peek-on"),
@@ -133,4 +134,5 @@ export const els = {
   tempList: id("temp-list"),
   tempListBtn: id("temp-list-btn"),
   tempClear: id("temp-clear"),
+  tempCapNote: id("temp-cap-note"),
 };

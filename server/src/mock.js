@@ -14,7 +14,7 @@ import { log } from "./log.js";
 
 /** 设备身份：必须与服务端配置的 deviceId 一致，否则握手会被断开。 */
 const DEVICE_ID = "mock-01";
-const FW = "1.0.0-mock-p12";
+const FW_DEFAULT = "1.0.0-mock-p12";
 
 /** 协议 §3 容量上限（项目预算，非实测）。 */
 const MAX_CARDS = 256;
@@ -72,6 +72,8 @@ export class MockDevice {
   /** @param {{tcpPort:number}} cfg */
   constructor(cfg) {
     this.cfg = cfg;
+    // 固件标识决定长码能力：默认声明 -p12（支持 6～12 位）；可用 MOCK_FW / cfg.mockFw 演示旧固件仅 6 位。
+    this.fw = String(cfg.mockFw ?? process.env.MOCK_FW ?? FW_DEFAULT).trim() || FW_DEFAULT;
     this.st = new MockState();
     const password = cfg.mockPassword ?? process.env.MOCK_ADMIN_PASSWORD;
     if (!adminPassword(password)) throw new Error("模拟器缺少有效管理口令");
@@ -122,7 +124,7 @@ export class MockDevice {
         this.st.maxReqSeq = 0;
         this.st.reqArgs = [];
         log.info("MOCK", "虚拟门锁已连上服务端，发送 HELLO");
-        this._send("request", "HELLO", [DEVICE_ID, FW], 1);
+        this._send("request", "HELLO", [DEVICE_ID, this.fw], 1);
         resolve();
       });
       sock.on("data", (chunk) => {
