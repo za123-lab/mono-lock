@@ -292,19 +292,29 @@ static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
                                    uint8_t uid_len)
 {
     uint64_t ev_id;
+    uint64_t occurred_ms = 0u;
+    uint8_t time_trusted = 0u;
+
+    (void)now; /* 发生时间只取可信 UTC 时钟；单调毫秒不是 UTC，不写入未知事件 */
+
+    if ((s_clock.trusted != 0u) && (s_clock.unix_sec != 0u))
+    {
+        occurred_ms = (uint64_t)s_clock.unix_sec * 1000u;
+        time_trusted = 1u;
+    }
 
     if ((ev_method == (uint8_t)LOCK_EVENT_METHOD_CARD) &&
         (result == (uint8_t)LOCK_EVENT_RESULT_OK))
     {
-        ev_id = lock_event_window_record_uid(&s_evwin, (uint64_t)now, ev_method,
-            person, uid, uid_len, result, 0u); /* 无 RTC：time_trusted=0，occurred 用单调毫秒 */
+        ev_id = lock_event_window_record_uid(&s_evwin, occurred_ms, ev_method,
+            person, uid, uid_len, result, time_trusted);
     }
     else
     {
         uint32_t ref = (ev_method == (uint8_t)LOCK_EVENT_METHOD_CARD) ? 0u : cred_ref;
 
-        ev_id = lock_event_window_record(&s_evwin, (uint64_t)now, ev_method, person, ref,
-            result, 0u);
+        ev_id = lock_event_window_record(&s_evwin, occurred_ms, ev_method, person, ref,
+            result, time_trusted);
     }
 
     if (ev_id == 0u)
