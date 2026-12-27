@@ -284,6 +284,12 @@ static int port_admin_submit(void *user, const net_board_admin_req_t *req)
     memcpy(r.uid, req->uid, sizeof(r.uid));
     r.uid_len = req->uid_len;
     memcpy(r.pin, req->pin, sizeof(r.pin));
+    /* TEMPPW / MODE 补充字段（docs/43 §3）：原样透传给 rtos_admin，未用字段由 memset 清零。 */
+    r.expire_sec = req->expire_sec;
+    r.max_uses = req->max_uses;
+    r.index = req->index;
+    r.flag = req->flag;
+    memcpy(r.ref, req->ref, sizeof(r.ref));
     rc = rtos_admin_submit(&r);
     memset(r.pin, 0, sizeof(r.pin));
     return rc;
@@ -310,6 +316,13 @@ static int port_admin_poll(void *user, net_board_admin_result_t *res)
         memcpy(res->uid, rr.uid, rr.uid_len);
         res->uid_len = rr.uid_len;
     }
+    /* TEMPPW / MODE 查询结果字段（docs/43 §3）：写操作或无数据时均为 0，按 op 解释。 */
+    res->count = rr.count;
+    res->flag = rr.flag;
+    res->expire_sec = rr.expire_sec;
+    res->max_uses = rr.max_uses;
+    res->left = rr.left;
+    memcpy(res->ref, rr.ref, sizeof(res->ref));
     return 1;
 }
 
