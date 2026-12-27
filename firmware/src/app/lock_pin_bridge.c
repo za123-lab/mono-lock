@@ -337,6 +337,40 @@ lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char
     return st;
 }
 
+/* ---------------- 临时码列表 / 按索引详情 / 清空（TEMPPW LIST / 详情 / CLR） ---------------- */
+
+uint8_t lock_pin_bridge_temp_count(lock_pin_bridge_t *b, const lock_pin_clock_t *clock)
+{
+    if ((b == NULL) || (b->pin == NULL)) { return 0u; }
+    if (clock != NULL) { (void)lock_pin_policy_prune(b->pin, clock); } /* 过期/耗尽清理仅改内存 */
+    return lock_pin_policy_count(b->pin);
+}
+
+int lock_pin_bridge_temp_get(lock_pin_bridge_t *b, const lock_pin_clock_t *clock,
+                             uint8_t index, lock_pin_temp_view_t *out)
+{
+    if ((b == NULL) || (b->pin == NULL) || (out == NULL)) { return 0; }
+    if (clock != NULL) { (void)lock_pin_policy_prune(b->pin, clock); }
+    return lock_pin_policy_get(b->pin, index, out);
+}
+
+lock_access_rc_t lock_pin_bridge_temp_clear(lock_pin_bridge_t *b)
+{
+    lock_access_rc_t rc;
+
+    if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_ACCESS_ERR_ARG; }
+
+    lock_pin_policy_temp_clear(b->pin);
+    rc = lock_pin_bridge_sync_store(b, NULL);
+    if (rc != LOCK_ACCESS_OK)
+    {
+        /* 落盘失败：02 policy_store 已回滚（仍含原临时码）；从 acc 重新 load 恢复 03 内存，
+         * 清空不生效，保留旧快照。 */
+        (void)lock_pin_bridge_load(b);
+    }
+    return rc;
+}
+
 int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled)
 {
     lock_access_rc_t rc;

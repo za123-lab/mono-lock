@@ -571,6 +571,73 @@ static void test_workspace_reentrancy_recovery(void)
     state_cleanup(path);
 }
 
+/* B 补齐：临时码列表/按索引详情/清空桥接（落盘 + 写失败回滚）。 */
+static void test_temp_list_get_clear(void)
+{
+    env_t e;
+    const char *path = STATE_DIR "bridge_list_clear.dat";
+    lock_pin_clock_t c = clk(T0, 1);
+    lock_pin_temp_view_t a;
+    lock_pin_temp_view_t b;
+    lock_pin_temp_view_t c3;
+    lock_pin_temp_view_t gv;
+    const uint8_t pin[6] = { 0u, 0u, 0u, 1u, 2u, 3u };
+
+    env_open(&e, path, 1);
+    lock_access_admin_set_online(&e.acc, 1);
+    CHECK(lock_access_pin_set(&e.acc, pin, 6u, 0u) == LOCK_ACCESS_OK);
+
+    /* 三个临时码：有限 2 次、不限次、40 秒后过期。 */
+    CHECK(do_add(&e, "111111", T0 + 3600u, 2u, &c, &a) == LOCK_PIN_TEMP_OK);
+    CHECK(do_add(&e, "222222", T0 + 3600u, 0u, &c, &b) == LOCK_PIN_TEMP_OK);
+    CHECK(do_add(&e, "333333", T0 + 40u, 1u, &c, &c3) == LOCK_PIN_TEMP_OK);
+
+    /* 列表数量与按创建顺序详情：字段与创建一致（视图仅四字段，无校验值）。 */
+    CHECK(lock_pin_bridge_temp_count(&e.br, &c) == 3u);
+    CHECK(lock_pin_bridge_temp_get(&e.br, &c, 0u, &gv) == 1);
+    CHECK(strcmp(gv.ref, a.ref) == 0);
+    CHECK(gv.expire_sec == (T0 + 3600u) && gv.max_uses == 2u && gv.left == 2u);
+    CHECK(lock_pin_bridge_temp_get(&e.br, &c, 1u, &gv) == 1);
+    CHECK(strcmp(gv.ref, b.ref) == 0);
+    CHECK(gv.max_uses == 0u && gv.left == 0u); /* 不限次：0/0 */
+    CHECK(lock_pin_bridge_temp_get(&e.br, &c, 2u, &gv) == 1);
+    CHECK(strcmp(gv.ref, c3.ref) == 0);
+    CHECK(lock_pin_bridge_temp_get(&e.br, &c, 3u, &gv) == 0); /* 越界返回 0 */
+
+    /* 时间推进到第三条过期后：列表自动清理过期项（内存视图），仅剩两项。 */
+    {
+        lock_pin_clock_t c50 = clk(T0 + 50u, 1);
+        CHECK(lock_pin_bridge_temp_count(&e.br, &c50) == 2u);
+        CHECK(lock_pin_bridge_temp_get(&e.br, &c50, 2u, &gv) == 0);
+    }
+
+    /* 清空 CLR：落盘成功，内存与 02 持久快照均为空，重启后仍为空。 */
+    CHECK(lock_pin_bridge_temp_clear(&e.br) == LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_count(&e.br, &c) == 0u);
+    {
+        lock_access_t a2;
+        lock_access_policy_snapshot_t disk;
+        CHECK(lock_access_init(&a2, &e.backend) == LOCK_ACCESS_OK);
+        CHECK(lock_access_policy_load(&a2, &disk) == LOCK_ACCESS_OK);
+        CHECK(disk.count == 0u);
+    }
+    env_restart(&e);
+    CHECK(lock_pin_bridge_temp_count(&e.br, &c) == 0u);
+
+    /* 重启后 admin_online 不序列化（归 0）：管理写操作需重新置在线。 */
+    lock_access_admin_set_online(&e.acc, 1);
+
+    /* 写失败：清空不生效（从 02 回滚旧快照），记录保留。 */
+    CHECK(do_add(&e, "444444", T0 + 3600u, 1u, &c, &a) == LOCK_PIN_TEMP_OK);
+    CHECK(do_add(&e, "555555", T0 + 3600u, 1u, &c, &b) == LOCK_PIN_TEMP_OK);
+    e.fs.fail_write = 1;
+    CHECK(lock_pin_bridge_temp_clear(&e.br) != LOCK_ACCESS_OK);
+    CHECK(lock_pin_bridge_temp_count(&e.br, &c) == 2u);
+    e.fs.fail_write = 0;
+
+    state_cleanup(path);
+}
+
 int main(void)
 {
     printf("test_lock_pin_bridge: 02×03 真实接口联合测试（B1~B4 + 写失败 + 重启 + 整改回归）\n");
@@ -585,6 +652,7 @@ int main(void)
     test_persist_not_ready_blocks_finite();
     test_temp_add_del_double_return();
     test_workspace_reentrancy_recovery();
+    test_temp_list_get_clear(); /* B 补齐：临时码列表/详情/清空 */
 
     printf("test_lock_pin_bridge: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

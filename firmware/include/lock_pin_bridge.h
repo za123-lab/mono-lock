@@ -115,6 +115,29 @@ lock_pin_temp_status_t lock_pin_bridge_temp_add(
 lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char *ref,
                                                 lock_access_rc_t *store_rc);
 
+/* ---- 临时码列表 / 按索引详情 / 清空（TEMPPW LIST / 详情 / CLR）----
+ * 补齐 03 策略层已有 lock_pin_policy_count/get/prune/temp_clear 的落盘化桥接，供 01 lock_integ
+ * 的 TEMPPW 板端命令直接消费，避免 C 侧另写第二套遍历或直接触碰策略内表。 */
+
+/* 有效项数量（TEMPPW LIST 条数）。先按 clock 清理已过期/耗尽项再计数：
+ * clock 为 NULL 表示时间不可信、仅按次数耗尽清理（不按时间）。只改内存视图，不落盘；
+ * 真正的持久化在增删/清空时统一经 lock_pin_bridge_sync_store。 */
+uint8_t lock_pin_bridge_temp_count(lock_pin_bridge_t *b, const lock_pin_clock_t *clock);
+
+/* 按创建顺序读取第 index 个有效项详情（TEMPPW 按索引读详情）。
+ * 先按 clock 清理过期/耗尽项。
+ * 只回 ref / expire_sec / max_uses / left（lock_pin_temp_view_t），绝不回校验值或明文 PIN。
+ * 返回 1 成功；0 表示越界 / 参数错误 / 未初始化。clock 语义同上。 */
+int lock_pin_bridge_temp_get(lock_pin_bridge_t *b, const lock_pin_clock_t *clock,
+                             uint8_t index, lock_pin_temp_view_t *out);
+
+/* 清空全部临时码（TEMPPW CLR）并整份快照落盘。
+ * 仅清临时码，不动普通码/卡/指纹/防窥开关。
+ * 返回 0=已清空且落盘成功；<0=lock_access_rc_t
+ * （落盘失败已从 02 重新 load 回滚，清空不生效）。
+ * 管理员在线与「实板仅隔离测试库执行」由 01 调用方负责。 */
+lock_access_rc_t lock_pin_bridge_temp_clear(lock_pin_bridge_t *b);
+
 /* 设置防窥（虚位）开关并落盘。返回 0 成功；<0 失败（落盘失败时回滚内存）。需管理员在线。 */
 int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled);
 
