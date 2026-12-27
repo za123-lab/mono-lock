@@ -554,7 +554,23 @@ static int adm_send(uint8_t *frame, int n, uint32_t now)
     {
         return -1;
     }
-    (void)now;
+    /* 每次实际发出命令都重新起算本步等待窗（与 fa_send 更新 s_sent_at 对称）。
+     * 录入重发 GenImg（GEN1/WAIT_REL/GEN2）若沿用 adm_enter 时的旧截止，超过首次
+     * 500 ms 后下一拍就会立即超时并 flush RX，传感器应答被丢弃，表现为永远“无手指”。 */
+    if ((s_adm_step == (uint8_t)ADM_ST_GEN1) || (s_adm_step == (uint8_t)ADM_ST_GEN2) ||
+        (s_adm_step == (uint8_t)ADM_ST_WAIT_REL))
+    {
+        s_adm_deadline = now + ADM_GEN_ATTEMPT_MS;
+    }
+    else if ((s_adm_step == (uint8_t)ADM_ST_STORE) || (s_adm_step == (uint8_t)ADM_ST_VERIFY) ||
+             (s_adm_step == (uint8_t)ADM_ST_DEL_VERIFY))
+    {
+        s_adm_deadline = now + ADM_WRITE_TIMEOUT_MS;
+    }
+    else
+    {
+        s_adm_deadline = now + ADM_CMD_TIMEOUT_MS;
+    }
     s_adm_awaiting = 1u;
     s_adm_pending = 0u;
     return 0;

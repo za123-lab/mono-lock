@@ -182,6 +182,12 @@ run_case test_fp_auth -DLOCK_INTEG \
     "${ROOT}/firmware/src/app/fp_auth.c" \
     "${ROOT}/firmware/test/host/test_fp_auth.c"
 
+# 指纹管理双采录入：带延迟应答模拟，验证 GenImg 重试跨过首次等待窗后仍正常推进（deadline 刷新回归）
+run_case test_fp_auth_admin -DLOCK_INTEG \
+    "${ROOT}/firmware/src/drivers/fpm10a.c" \
+    "${ROOT}/firmware/src/app/fp_auth.c" \
+    "${ROOT}/firmware/test/host/test_fp_auth_admin.c"
+
 # 公共接口契约(lock_iface.h)：02~05 调用顺序最小可编译示例（内存替身，非业务实现）
 run_case test_lock_iface \
     "${ROOT}/firmware/test/host/test_lock_iface.c"
