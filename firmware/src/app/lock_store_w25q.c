@@ -8,7 +8,7 @@
  *   1) 未确认分区（partition_confirmed=0）或几何非法：init 失败，绝不访问 Flash。
  *   2) 所有 Flash 事务经注入的 lock_store_w25q_io_t（已协调 SPI1 访问路径）完成；
  *      适配器不跨回调持有总线，也不把读错误当成空白。
- *   3) 写入顺序：先置已写标记（仅首次）→ 擦数据扇区 → 按 256 B 页编程帧头+载荷 →
+ *   3) 写入顺序：先置已写标记（仅首次）→ 擦数据扇区 → 按 256 B 页编程并校验载荷 → 写帧头 →
  *      读回校验。任一步失败返回错误（上层 lock_access_flush 返回 ERR_STORE，不报保存成功）。
  *   4) read 只有在「标记扇区与数据区都全 0xFF」时才返回 1（空白）；只要写标记存在，
  *      数据区即使全 FF 或半写也返回 0（内容），由 lock_store_frame 判损坏并 fail-closed。
@@ -212,16 +212,16 @@ static int w25q_write_frame(lock_store_w25q_t *w, const uint8_t *head, uint32_t 
         if (rc != 0) { return LOCK_STORE_W25Q_ERR_FLASH; }
     }
 
-    /* 3) 按页边界编程帧头与载荷（两段紧邻，构成同一槽）。 */
-    rc = w25q_program_seg(w, w->data_addr, head, head_len);
-    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
+    /* 3) 先逐页写载荷并读回，失败时帧头保持擦除态，不发布新授权。 */
     rc = w25q_program_seg(w, w->data_addr + head_len, body, body_len);
     if (rc != LOCK_STORE_W25Q_OK) { return rc; }
-
-    /* 4) 写后读回校验：校验失败不得报告成功。 */
-    rc = w25q_verify_seg(w, w->data_addr, head, head_len);
+    rc = w25q_verify_seg(w, w->data_addr + head_len, body, body_len);
     if (rc != LOCK_STORE_W25Q_OK) { return rc; }
-    return w25q_verify_seg(w, w->data_addr + head_len, body, body_len);
+
+    /* 4) 最后提交原格式帧头，读回一致才报告成功。 */
+    rc = w25q_program_seg(w, w->data_addr, head, head_len);
+    if (rc != LOCK_STORE_W25Q_OK) { return rc; }
+    return w25q_verify_seg(w, w->data_addr, head, head_len);
 }
 
 static int w25q_medium_read(void *ctx, uint8_t *buf, uint32_t cap, uint32_t *out_len)

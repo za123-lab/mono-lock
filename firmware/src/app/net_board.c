@@ -4,10 +4,10 @@
  *
  * 实现范围：HELLO / PING / TIME / SYNC / STAT / AUTH / SETPW / CARDDEL /
  *           CARDADD(WAIT+终态事件) / FPADD(WAIT+终态事件) / FPDEL(等真实终态后回包) /
- *           UNLOCK（转 ops.remote_unlock）/ PWINFO / CARDS / FPCNT /
+ *           UNLOCK（转 ops.remote_unlock）/ PWINFO / CARDS / FPCNT / CARDLIST / FPLIST /
  *           MODE PEEK（查询/设置，op8/op9）/ TEMPPW ADD·LIST·详情·DEL·CLR（op10..14）。
- * 其余协议指令（SETAPW/USER/CARDBIND/FPBIND/CARDCLR/FPCLR/列表类）
- * 不在本轮板端链路范围：结构合法时明确回 error 1（BUSY），不伪造成功。
+ * 其余协议指令（SETAPW/USER/CARDBIND/FPBIND/CARDCLR/FPCLR/CARD）
+ * 不在本轮板端链路范围：已登录时明确回 error 15（UNSUPPORTED），不伪造成功。
  */
 #include <string.h>
 #include "net_board.h"
@@ -602,7 +602,7 @@ static int op_is_unimplemented(const char *op)
 {
     static const char *const list[] = {
         "SETAPW", "CARDBIND", "CARDCLR", "FPBIND", "FPCLR",
-        "CARDLIST", "FPLIST", "USER", "CARD"
+        "USER", "CARD"
     };
     size_t i;
     for (i = 0u; i < (sizeof(list) / sizeof(list[0])); i++)
@@ -612,7 +612,7 @@ static int op_is_unimplemented(const char *op)
     return 0;
 }
 
-/* 校验并返回 0=合法可处理；-1=结构非法（丢弃不回显）；1=已知但未实现（回 BUSY）。 */
+/* 校验并返回 0=合法可处理；-1=结构非法（丢弃不回显）；1=已知未实现；7=游标越界。 */
 static int validate_request(const frame_t *fr)
 {
     const char *op = fr->op;
@@ -624,6 +624,13 @@ static int validate_request(const frame_t *fr)
         strcmp(op, "FPCNT") == 0)
     {
         return (n == 0u) ? 0 : -1;
+    }
+    if ((strcmp(op, "CARDLIST") == 0) || (strcmp(op, "FPLIST") == 0))
+    {
+        int fp = (op[0] == 'F');
+        if (n == 0u) { return 0; }
+        if ((n != 1u) || !field_is(fr, 0u, fp ? "afterPage" : "offset", VAL_UINT)) { return -1; }
+        return (fr->f[0].num <= (fp ? 999u : 255u)) ? 0 : 7;
     }
     if (strcmp(op, "TIME") == 0)
     {
@@ -865,16 +872,52 @@ static int encode_frame(net_board_t *nb, uint64_t id, const char *kind, const ch
     return 0;
 }
 
-static void cache_store(net_board_t *nb, uint64_t seq, const char *op,
-                        const char *payload, uint16_t payload_len,
-                        const char *wire, size_t wire_len)
+#define LIST_ROWS 0xffffu
+
+static int list_payload(char *buf, size_t cap, int fp, const lock_credential_page_t *rows)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    unsigned j, k;
+    int cursor = -1;
+    sb_t sb;
+    sb_init(&sb, buf, cap);
+    sb_str(&sb, "{\"items\":[");
+    for (j = 0u; j < rows->count; j++)
+    {
+        const lock_credential_item_t *r = &rows->items[j];
+        if (j != 0u) { sb_ch(&sb, ','); }
+        if (fp)
+        {
+            if (((int)r->page <= cursor) || (r->page > 999u)) { sb.err = 1u; break; }
+            cursor = (int)r->page;
+            sb_str(&sb, "{\"page\":");
+            sb_u64(&sb, r->page);
+        }
+        else
+        {
+            if ((r->uid_len != 4u) && (r->uid_len != 7u) && (r->uid_len != 10u))
+            { sb.err = 1u; break; }
+            sb_str(&sb, "{\"uid\":\"");
+            for (k = 0u; k < r->uid_len; k++)
+            {
+                sb_ch(&sb, hex[r->uid[k] >> 4]);
+                sb_ch(&sb, hex[r->uid[k] & 15u]);
+            }
+            sb_ch(&sb, '"');
+        }
+        sb_str(&sb, ",\"userId\":");
+        if (r->user_id == 0u) { sb_str(&sb, "null"); }
+        else { sb_u64(&sb, r->user_id); }
+        sb_ch(&sb, '}');
+    }
+    sb_str(&sb, "]}");
+    return (sb.err == 0u) ? 0 : -1;
+}
+
+static net_board_cache_entry_t *cache_alloc(net_board_t *nb, uint64_t seq, const char *op,
+                                             const char *payload, uint16_t payload_len)
 {
     net_board_cache_entry_t *e;
-
-    if ((payload_len > NET_BOARD_ARGS_MAX) || (wire_len > NET_BOARD_REPLY_MAX))
-    {
-        return;
-    }
     e = &nb->cache[nb->cache_next % NET_BOARD_CACHE_DEPTH];
     nb->cache_next = (uint8_t)((nb->cache_next + 1u) % NET_BOARD_CACHE_DEPTH);
     memset(e, 0, sizeof(*e));
@@ -882,8 +925,18 @@ static void cache_store(net_board_t *nb, uint64_t seq, const char *op,
     strncpy(e->op, op, sizeof(e->op) - 1u);
     e->payload_len = payload_len;
     memcpy(e->payload, payload, payload_len);
+    return e;
+}
+
+static void cache_store(net_board_t *nb, uint64_t seq, const char *op,
+                        const char *payload, uint16_t payload_len,
+                        const char *wire, size_t wire_len)
+{
+    net_board_cache_entry_t *e;
+    if ((payload_len > NET_BOARD_ARGS_MAX) || (wire_len > NET_BOARD_REPLY_MAX)) { return; }
+    e = cache_alloc(nb, seq, op, payload, payload_len);
     e->wire_len = (uint16_t)wire_len;
-    memcpy(e->wire, wire, wire_len);
+    memcpy(e->reply.wire, wire, wire_len);
 }
 
 /* 发送应答并缓存（供重复请求回放）。 */
@@ -969,7 +1022,14 @@ static int cache_find(net_board_t *nb, uint64_t seq, const char *op,
         if ((strcmp(e->op, op) == 0) && (e->payload_len == payload_len) &&
             (memcmp(e->payload, payload, payload_len) == 0))
         {
-            memcpy(out_wire, e->wire, e->wire_len);
+            if (e->wire_len == LIST_ROWS)
+            {
+                char buf[NET_BOARD_WIRE_MAX];
+                if (list_payload(buf, sizeof(buf), op[0] == 'F', &e->reply.rows) != 0) { return -1; }
+                return encode_frame(nb, seq, "reply", op, buf, 0u, 0,
+                                    out_wire, NET_BOARD_WIRE_MAX, out_wire_len);
+            }
+            memcpy(out_wire, e->reply.wire, e->wire_len);
             *out_wire_len = e->wire_len;
             return 0;
         }
@@ -1262,7 +1322,7 @@ static unsigned card_terminal_code(int32_t rc)
     if (rc == -1) { return 7u; }
     if (rc == -23) { return 1u; }
     if (rc == -2) { return 3u; }
-    if (rc == -3) { return 4u; }
+    if (rc == -3) { return 13u; }
     if (rc == -4) { return 10u; }
     return 2u;
 }
@@ -1315,7 +1375,7 @@ static unsigned map_temp_rc(int32_t rc)
     if ((rc == -1) || (rc == -7)) { return 7u; } /* ARG / TIME */
     if (rc == -3) { return 4u; }            /* NOTFOUND（TEMP_GET/DEL） */
     if (rc == -4) { return 10u; }           /* CONFLICT */
-    return 1u;                              /* STORE/STATE/BUSY/CANCELLED/... → BUSY */
+    return 1u;                              /* STATE/BUSY/CANCELLED/... → BUSY */
 }
 
 static int start_pending(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
@@ -1680,9 +1740,46 @@ static void handle_read_op(net_board_t *nb, const frame_t *fr,
     respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 1u);
 }
 
+static void handle_list(net_board_t *nb, const frame_t *fr, uint32_t now_ms)
+{
+    lock_credential_page_t rows;
+    const char *req = &nb->line_buf[fr->payload_off];
+    int fp = (fr->op[0] == 'F');
+    int cursor = (fr->nfields == 0u) ? -1 : (int)fr->f[0].num;
+    memset(&rows, 0, sizeof(rows));
+    if ((nb->ops.list == NULL) || (nb->ops.list(nb->ops.user, fp, cursor, &rows) != 0) ||
+        (rows.count > (fp ? LOCK_FP_BATCH : LOCK_CARD_BATCH)))
+    {
+        respond_error(nb, fr->id, fr->op, req, fr->payload_len, (nb->ops.list == NULL) ? 15u : 1u);
+        return;
+    }
+    if ((fp && (rows.count != 0u) && ((int)rows.items[0].page <= cursor)) ||
+        (list_payload(nb->tx_scratch, sizeof(nb->tx_scratch), fp, &rows) != 0))
+    {
+        respond_error(nb, fr->id, fr->op, req, fr->payload_len, 14u);
+        return;
+    }
+    {
+        char wire[NET_BOARD_WIRE_MAX];
+        size_t len;
+        net_board_cache_entry_t *e;
+        if ((encode_frame(nb, fr->id, "reply", fr->op, nb->tx_scratch, 0u, 0,
+                          wire, sizeof(wire), &len) != 0) ||
+            (out_queue(nb, (const uint8_t *)wire, len) != 0))
+        {
+            nb->fatal = 1u;
+            return;
+        }
+        e = cache_alloc(nb, fr->id, fr->op, req, fr->payload_len);
+        e->reply.rows = rows;
+        e->wire_len = LIST_ROWS;
+    }
+    touch_admin(nb, now_ms);
+}
+
 static void handle_request(net_board_t *nb, const frame_t *fr, uint32_t now_ms)
 {
-    char cached[NET_BOARD_REPLY_MAX];
+    char *cached = nb->tx_scratch;
     size_t cached_len = 0u;
     int found = 0;
     int vr;
@@ -1696,6 +1793,14 @@ static void handle_request(net_board_t *nb, const frame_t *fr, uint32_t now_ms)
     {
         nb->stat_invalid++;
         return; /* 非法结构不执行、不续活、不回显 */
+    }
+    /* A cached list must not outlive administrator authorization. */
+    if (((strcmp(fr->op, "CARDLIST") == 0) || (strcmp(fr->op, "FPLIST") == 0)) &&
+        !admin_valid(nb, now_ms))
+    {
+        if (fr->id > nb->max_req_seq) { nb->max_req_seq = fr->id; }
+        respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 8u);
+        return;
     }
     if (fr->id <= nb->max_req_seq)
     {
@@ -1717,7 +1822,8 @@ static void handle_request(net_board_t *nb, const frame_t *fr, uint32_t now_ms)
 
     if (vr > 0)
     {
-        respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 1u);
+        unsigned code = !admin_valid(nb, now_ms) ? 8u : ((vr == 7) ? 7u : 15u);
+        respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, code);
         return;
     }
 
@@ -1792,6 +1898,11 @@ static void handle_request(net_board_t *nb, const frame_t *fr, uint32_t now_ms)
             return;
         }
         handle_read_op(nb, fr, req_payload, req_payload_len);
+        return;
+    }
+    if ((strcmp(fr->op, "CARDLIST") == 0) || (strcmp(fr->op, "FPLIST") == 0))
+    {
+        handle_list(nb, fr, now_ms);
         return;
     }
     handle_admin(nb, fr, now_ms, req_payload, req_payload_len);
@@ -1945,6 +2056,14 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
                           nb->pending_payload, nb->pending_payload_len,
                           "{\"status\":\"WAIT\"}");
         }
+        return;
+    }
+
+    /* Uniform storage and timeout status, both before WAIT and in asynchronous FAIL. */
+    if ((res->rc == -5) || (res->rc == -9) || (res->rc == -21))
+    {
+        nb->pending_valid = 0u;
+        finish_pending_response(nb, 0, (res->rc == -21) ? 9u : 14u, now_ms);
         return;
     }
 
@@ -2469,11 +2588,11 @@ void net_board_loop(net_board_t *nb, uint32_t now_ms)
             {
                 nb->stat_admin_fail++;
                 (void)terminal_event(nb, (op == NET_BOARD_OP_CARD_ENROLL) ? "CARDADD" : "FPADD",
-                                     0, "", (op == NET_BOARD_OP_CARD_ENROLL) ? 2u : 5u, now_ms);
+                                     0, "", 9u, now_ms);
             }
             else
             {
-                finish_pending_response(nb, 0, 1u, now_ms);
+                finish_pending_response(nb, 0, 9u, now_ms);
             }
         }
 

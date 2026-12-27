@@ -343,6 +343,7 @@ static int op_admin_submit(void *user, const net_board_admin_req_t *req)
     if (req->op == NET_BOARD_OP_PIN_SET)
     {
         if (strcmp(req->pin, "000000") == 0) { c->admin.rc = -1; }
+        else if (req->user_id == 998u) { c->admin.rc = -5; }
         else if (req->user_id == 999u) { c->admin.rc = -3; }
         else { c->pw_bound_user = req->user_id; }
     }

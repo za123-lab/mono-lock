@@ -2,7 +2,7 @@
  * net_board —— 板端 v6 协议会话引擎（HELLO/SYNC/STAT/AUTH/SETPW 及管理指令）。
  *
  * 依据：docs/04-通信协议.md（RFC 7464 记录、紧凑 JSON 子集、v6 字段顺序/错误码/WAIT 与终态）、
- *       docs/38-网络接入接口契约-v040-N1N3.md（连接状态/会话/投递/回包）、
+ *       docs/archive/38-v0.4.0网络接入与TLS实施汇总.md（连接状态/会话/投递/回包）、
  *       docs/07（管理口令加盐验证、失败锁定跨重连保留、断线清授权）。
  *
  * 边界：
@@ -20,15 +20,16 @@
 #define NET_BOARD_H
 
 #include <stdint.h>
+#include "lock_credential_page.h"
 #include <stddef.h>
 #include "lock_pin_limits.h"
 
 #define NET_BOARD_MAX_RECORD      2048u /* 单条 v6 记录上限（含 0x1E 与 0x0A） */
 #define NET_BOARD_ARGS_MAX        288u  /* 入站 payload 原文/字符串缓冲上限 */
-#define NET_BOARD_WIRE_MAX        1536u /* 单条出站记录缓冲上限 */
+#define NET_BOARD_WIRE_MAX        1856u /* 单条出站记录缓冲上限 */
 #define NET_BOARD_OUT_BUF_SIZE    4096u /* 出站环形缓冲 */
 #define NET_BOARD_CACHE_DEPTH     4u    /* 重复请求应答缓存深度 */
-#define NET_BOARD_REPLY_MAX       384u  /* 缓存单条应答 wire 上限 */
+#define NET_BOARD_REPLY_MAX       384u /* 缓存单条应答 wire 上限 */
 
 #define NET_BOARD_SESSION_MS      300000u /* 管理会话空闲 300 s */
 #define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
@@ -143,6 +144,7 @@ typedef struct
     /* 可选只读查询（NULL → 返回 BUSY 1）。 */
     int (*pw_info)(void *user, uint32_t *user_id); /* 0=成功，*user_id=0 表示未绑定 */
     int (*cards_count)(void *user, uint16_t *count);
+    int (*list)(void *user, int fp, int cursor, lock_credential_page_t *out);
     int (*fpcnt)(void *user, uint16_t *count);
 
     /* 事件窗口（01/05 接线）：sync_plan 返回 0 或 10(CONFLICT)；sync_next 返回 1=取到。 */
@@ -169,7 +171,12 @@ typedef struct
     uint16_t payload_len;
     char     payload[NET_BOARD_ARGS_MAX];
     uint16_t wire_len;
-    char     wire[NET_BOARD_REPLY_MAX];
+    /* Large lists retain immutable rows instead of four full JSON buffers. */
+    union
+    {
+        char wire[NET_BOARD_REPLY_MAX];
+        lock_credential_page_t rows;
+    } reply;
 } net_board_cache_entry_t;
 
 typedef struct

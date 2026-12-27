@@ -798,10 +798,10 @@ static void test_rc_to_code(void)
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_NOTFOUND) == 13);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_ACCESS_ERR_NOTFOUND) == 13);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_CONFLICT) == 10);
-    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_STORE) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_STORE) == 14);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, LOCK_ACCESS_ERR_STATE) == 1);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_CARD_ENROLL, LOCK_INTEG_ADMIN_ERR_CANCELLED) == 2);
-    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_ENROLL, LOCK_INTEG_ADMIN_ERR_TIMEOUT) == 5);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_ENROLL, LOCK_INTEG_ADMIN_ERR_TIMEOUT) == 9);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_FP_DELETE, LOCK_INTEG_ADMIN_ERR_MODULE) == 5);
     /* 未列出的错误不得映射为成功。 */
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_PIN_SET, -99) != 0);
@@ -817,7 +817,7 @@ static void test_rc_to_code(void)
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_GET, LOCK_ACCESS_ERR_NOTFOUND) == 4);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_TEMP_DEL, LOCK_ACCESS_ERR_NOTFOUND) == 4);
     CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET, LOCK_ACCESS_ERR_AUTH) == 8);
-    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET, LOCK_ACCESS_ERR_STORE) == 1);
+    CHECK(rtos_admin_rc_to_code(LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET, LOCK_ACCESS_ERR_STORE) == 14);
 }
 
 /* docs/43 §3：TEMPPW / MODE（op8..14）经管理队列串行执行、会话复查、查询结果回填。 */

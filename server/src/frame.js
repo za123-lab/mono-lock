@@ -13,6 +13,8 @@ export const ERR_NAMES = Object.freeze({
   11: "LOCKED",
   12: "TEMP_FULL",
   13: "USER_FAIL",
+  14: "STORE",
+  15: "UNSUPPORTED",
 });
 
 /** 协议 §4.1 状态码。 */
@@ -78,7 +80,7 @@ function fpList(args) {
   return true;
 }
 const events = {
-  STATE:[[state]], CARDADD:[["OK",uid],["FAIL",/^(?:[1-9]|1[0-3])$/]], FPADD:[["OK",page],["FAIL",/^(?:[1-9]|1[0-3])$/]],
+  STATE:[[state]], CARDADD:[["OK",uid],["FAIL",/^(?:[1-9]|1[0-5])$/]], FPADD:[["OK",page],["FAIL",/^(?:[1-9]|1[0-5])$/]],
   UNLOCK:[[/^[PUT]$/],[/^[PUT]$/,person],["R",uid],["R",uid,person],["F",page],["F",page,person]],
   DENY:[[/^[PRFUT]$/,person]]
 };
@@ -146,7 +148,7 @@ function valid([v, seq, kind, cmd, args, ts], length) {
   if (length !== 5 || (cmd !== "HELLO" && !Object.hasOwn(rules,cmd))) return false;
   if (kind === "request") return matches(cmd === "HELLO" ?
     [[/^[a-zA-Z0-9_-]{1,48}$/, /^[a-zA-Z0-9_.-]{1,48}$/]] : rules[cmd], args);
-  if (kind === "error") return matches([[/^([1-9]|1[0-3])$/]],args);
+  if (kind === "error") return matches([[/^([1-9]|1[0-5])$/]],args);
   return kind === "reply" && matches(results[cmd] ?? [[]],args);
 }
 export function encode(seq, kind, cmd, args = [], ts) {

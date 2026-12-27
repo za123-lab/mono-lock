@@ -863,7 +863,7 @@ static void scenario_s11_rfid_uid_record(void)
     uint32_t n;
 
     fprintf(stderr, "== S11 刷卡事件真实 UID（4/7/10 字节/前导零/归属）与零泄露回归 ==\n");
-    sim_store_set_enabled(0);
+    sim_store_set_enabled(1); /* 管理登记须有 SIM 持久后端 */
 
     /* A. 前导零 4 字节卡 + 非零人员归属 + 持续贴卡抑制 + 移开再贴 */
     sim_reset();

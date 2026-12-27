@@ -182,6 +182,12 @@ run_case test_fp_auth -DLOCK_INTEG \
     "${ROOT}/firmware/src/app/fp_auth.c" \
     "${ROOT}/firmware/test/host/test_fp_auth.c"
 
+# 指纹管理双采录入：带延迟应答模拟，验证 GenImg 重试跨过首次等待窗后仍正常推进（deadline 刷新回归）
+run_case test_fp_auth_admin -DLOCK_INTEG \
+    "${ROOT}/firmware/src/drivers/fpm10a.c" \
+    "${ROOT}/firmware/src/app/fp_auth.c" \
+    "${ROOT}/firmware/test/host/test_fp_auth_admin.c"
+
 # 公共接口契约(lock_iface.h)：02~05 调用顺序最小可编译示例（内存替身，非业务实现）
 run_case test_lock_iface \
     "${ROOT}/firmware/test/host/test_lock_iface.c"
@@ -243,3 +249,31 @@ echo "[native] running lock_integ TEMPPW/MODE admin tests ..."
     "${ROOT}/firmware/test/host/test_lock_integ_temp_admin.c" \
     -o "${BUILD_DIR}/test_lock_integ_temp_admin${EXE_SUFFIX}"
 "${BUILD_DIR}/test_lock_integ_temp_admin${EXE_SUFFIX}"
+# 认证事件发生时间接入可信时钟（未知/可信/撤销，PIN 与刷卡路径）
+echo "[native] running lock_integ event time tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -DLOCK_INTEG \
+    -I"${ROOT}/firmware/test/sim/stub" \
+    -I"${ROOT}/firmware/test/sim" \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/app/lock_auth.c" \
+    "${ROOT}/firmware/src/app/lock_cred.c" \
+    "${ROOT}/firmware/src/app/lock_demo_config.c" \
+    "${ROOT}/firmware/src/app/lock_access.c" \
+    "${ROOT}/firmware/src/app/lock_pin_policy.c" \
+    "${ROOT}/firmware/src/app/lock_pin_bridge.c" \
+    "${ROOT}/firmware/src/app/lock_alert.c" \
+    "${ROOT}/firmware/src/app/lock_alert_port.c" \
+    "${ROOT}/firmware/src/app/rtc_time.c" \
+    "${ROOT}/firmware/src/app/lock_event_window.c" \
+    "${ROOT}/firmware/src/app/key_input.c" \
+    "${ROOT}/firmware/src/app/keypad_matrix.c" \
+    "${ROOT}/firmware/src/app/rfid_card.c" \
+    "${ROOT}/firmware/src/app/hall_sensor.c" \
+    "${ROOT}/firmware/src/app/rgb_indicator.c" \
+    "${ROOT}/firmware/src/app/beep_timer.c" \
+    "${ROOT}/firmware/src/app/tts_catalog.c" \
+    "${ROOT}/firmware/src/app/lock_deadline.c" \
+    "${ROOT}/firmware/test/sim/sim_core.c" \
+    "${ROOT}/firmware/test/host/test_lock_integ_event_time.c" \
+    -o "${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"
+"${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"

@@ -115,6 +115,8 @@ const ERR_TEXT = {
   11: "管理员锁定中",
   12: "临时密码已满",
   13: "用户操作失败",
+  14: "设备存储未启用或保存失败，请核对设备记录",
+  15: "当前固件不支持此操作",
 };
 
 function todayKey(d = new Date()) {
@@ -151,6 +153,10 @@ function relTime(ts) {
 }
 
 function errText(res) {
+  if ((res?.code === 14 && res.msg === "STORE") ||
+      (res?.code === 15 && res.msg === "UNSUPPORTED")) {
+    return ERR_TEXT[res.code] + "（" + res.code + "）";
+  }
   if (res?.msg) return res.msg;
   return ERR_TEXT[res?.code] ?? `错误 ${res?.code ?? "?"}`;
 }
