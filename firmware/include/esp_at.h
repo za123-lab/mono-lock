@@ -51,6 +51,7 @@ typedef enum
     ESP_CMD_CIFSR,
     ESP_CMD_CIPSTART,
     ESP_CMD_CIPCLOSE,
+    ESP_CMD_CIPSTATUS,
     ESP_CMD_CIPSEND,
     ESP_CMD_RAW
 } esp_cmd_id_t;
@@ -153,6 +154,8 @@ typedef struct
     const uint8_t    *pending_payload;
     size_t            pending_payload_len;
     uint8_t           already_connected; /* 捕获到 ALREADY CONNECTED 标志 */
+    uint8_t           cip_status;        /* 最近一次 CIPSTATUS 回报的 STATUS:<n>（0xFF=未捕获） */
+    uint8_t           cip_status_valid;
 
     /* 链路状态与捕获的非敏感只读信息 */
     uint8_t           wifi_connected;
@@ -198,6 +201,9 @@ esp_err_t esp_at_cmd_cipdinfo_off(esp_at_t *esp, uint32_t now_ms, uint32_t timeo
 esp_err_t esp_at_cmd_cifsr(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_ms);
 esp_err_t esp_at_cmd_cwqap(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_ms);
 esp_err_t esp_at_cmd_cipclose(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_ms);
+esp_err_t esp_at_cmd_cipstatus(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_ms);
+/* 返回最近一次 CIPSTATUS 捕获的 STATUS 编号；未捕获或非法返回 -1。 */
+int esp_at_get_cip_status(const esp_at_t *esp);
 
 /* 加入 Wi-Fi AP；内部自动按乐鑫规则转义 \ " , 并在发送后立即清零栈缓冲。 */
 esp_err_t esp_at_cmd_cwjap(esp_at_t *esp, const char *ssid, const char *pwd,

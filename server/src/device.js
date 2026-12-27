@@ -48,8 +48,21 @@ export class DeviceLink extends EventEmitter {
         ca:readFileSync(c.ca), cert:readFileSync(c.cert), key:readFileSync(c.key),
         requestCert:true, rejectUnauthorized:true, minVersion:"TLSv1.3", handshakeTimeout:8000
       }, s => {
-        if (!s.authorized || s.getPeerCertificate().fingerprint256 !== c.fingerprint) return s.destroy();
+        const peer = `${s.remoteAddress ?? "?"}:${s.remotePort ?? "?"}`;
+        if (!s.authorized) {
+          log.warn("NET", `TLS 客户端证书未通过校验，拒绝 ${peer} reason=${s.authorizationError ?? "?"}`);
+          return s.destroy();
+        }
+        if (s.getPeerCertificate().fingerprint256 !== c.fingerprint) {
+          log.warn("NET", `设备证书指纹不匹配，拒绝 ${peer}`);
+          return s.destroy();
+        }
+        log.info("NET", `TLS1.3 双向认证通过 ${peer}`);
         this._onConnection(s);
+      });
+      this.server.on("tlsClientError", (err, sock) => {
+        const peer = sock ? `${sock.remoteAddress ?? "?"}:${sock.remotePort ?? "?"}` : "?";
+        log.warn("NET", `TLS 握手错误 ${peer} ${err?.code ?? err?.name ?? "ERR"}: ${err?.message ?? ""}`);
       });
     }
     return new Promise((resolve,reject) => {
@@ -79,8 +92,14 @@ export class DeviceLink extends EventEmitter {
   _onConnection(socket) {
     const peer = `${socket.remoteAddress ?? "?"}:${socket.remotePort ?? "?"}`;
 
-    if (this.socket) return socket.destroy();
-    const helloDeadline = setTimeout(() => socket.destroy(), 8000);
+    if (this.socket) {
+      log.warn("NET", `拒绝新连接 ${peer}：已有设备连接占用`);
+      return socket.destroy();
+    }
+    const helloDeadline = setTimeout(() => {
+      log.warn("NET", `HELLO 超时 ${peer}，断开`);
+      socket.destroy();
+    }, 8000);
     socket.once("close", () => clearTimeout(helloDeadline));
     this.helloDeadline = helloDeadline;
     this.socket = socket;
@@ -192,6 +211,7 @@ export class DeviceLink extends EventEmitter {
         this.lastSeen = Date.now();
         this.info = {fw:args[1],proto:"6.0",helloAt:this.lastSeen};
         this.handshaken = true;
+        log.info("NET", `HELLO 通过 fw=${args[1]} peer=${this.socket.remoteAddress ?? "?"}:${this.socket.remotePort ?? "?"}`);
         this.socket.write(encode(seq,"reply","HELLO",[String(Math.floor(Date.now()/1000))]));
         this.emit("hello",this.info);
         this.emit("state",this.state());

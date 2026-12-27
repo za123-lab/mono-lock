@@ -61,6 +61,8 @@ typedef struct
     size_t (*on_rx)(void *user, const uint8_t *data, size_t len);
     /* 上层 net_esp_sta_send() 的异步结果通知（SEND OK=1，失败/超时=0；可为 NULL）。 */
     void (*on_tx_done)(void *user, int ok);
+    /* 可选诊断：ESP 普通文本行观测（不含 +IPD 二进制；可为 NULL，默认不启用）。 */
+    void (*on_line)(void *user, const char *line);
 } net_esp_sta_cb_t;
 
 typedef struct

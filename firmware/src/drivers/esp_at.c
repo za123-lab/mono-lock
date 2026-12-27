@@ -7,7 +7,50 @@
 #include "esp_at.h"
 #include "lock_deadline.h"
 
+#ifdef NET_TLS_DIAG
+/* 诊断构建：把命令终态/关键节点写入 net_link.c 的 RAM 环形记录（由 J-Link 读取）。 */
+extern void esp_at_diag_res(esp_cmd_id_t cmd, esp_cmd_res_t res);
+extern void net_link_diag_ring(const char *line);
+#define ESP_DIAG_TAG(s) net_link_diag_ring(s)
+#else
+#define ESP_DIAG_TAG(s) ((void)0)
+#endif
+
 static const char s_ipd_prefix[5] = {'+', 'I', 'P', 'D', ','};
+
+#ifdef NET_TLS_DIAG
+/* 诊断构建：无符号十进制追加（仅诊断标签使用）。 */
+static size_t esp_diag_u32(char *b, size_t p, size_t cap, uint32_t v)
+{
+    char t[10];
+    size_t n = 0u;
+
+    if (v == 0u)
+    {
+        t[n++] = '0';
+    }
+    while (v > 0u)
+    {
+        t[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while ((n > 0u) && ((p + 1u) < cap))
+    {
+        b[p++] = t[--n];
+    }
+    b[p] = '\0';
+    return p;
+}
+
+/* 诊断构建：统计等待 CIPSEND 提示符期间真正到达解析器的字节数（不再逐字节写环，避免淹没有效记录）。 */
+static uint8_t s_diag_prompt_n;
+static void esp_diag_prompt_byte(uint8_t b, esp_at_t *esp)
+{
+    (void)b;
+    (void)esp;
+    s_diag_prompt_n++;
+}
+#endif
 
 /* 防止编译器优化掉敏感栈缓冲清零。 */
 static void secure_zero(void *ptr, size_t len)
@@ -223,6 +266,11 @@ static void finish_cmd(esp_at_t *esp, esp_cmd_res_t res)
 {
     esp_cmd_id_t cmd = esp->active_cmd;
 
+#ifdef NET_TLS_DIAG
+    /* 诊断构建：与响应行同序记录命令结束结果（只记编号与结果，不含任何口令）。 */
+    esp_at_diag_res(cmd, res);
+#endif
+
     esp->tx_state = ESP_TX_IDLE;
     esp->active_cmd = ESP_CMD_NONE;
     esp->pending_payload = NULL;
@@ -423,6 +471,18 @@ static void handle_text_line(esp_at_t *esp, const char *line)
     }
 
     /* ESP_TX_WAIT_OK */
+    if (esp->active_cmd == ESP_CMD_CIPSTATUS)
+    {
+        if (strncmp(line, "STATUS:", 7u) == 0)
+        {
+            char c = line[7];
+            if ((c >= '0') && (c <= '9') && (line[8] == '\0'))
+            {
+                esp->cip_status = (uint8_t)(c - '0');
+                esp->cip_status_valid = 1u;
+            }
+        }
+    }
     if (strcmp(line, "ALREADY CONNECTED") == 0)
     {
         /* 无法证明对端即本请求目标：仅记录冲突证据，绝不据此把未知连接标记为已连(W06) */
@@ -502,13 +562,16 @@ static void handle_send_prompt(esp_at_t *esp)
 {
     int rc;
 
+    ESP_DIAG_TAG(">PROMPT");
     if ((esp->tx_state != ESP_TX_WAIT_PROMPT) ||
         (esp->pending_payload == NULL) || (esp->pending_payload_len == 0u))
     {
+        ESP_DIAG_TAG(">PROMPT_IGN");
         return;
     }
 
     rc = esp->io.write(esp->io_ctx, esp->pending_payload, esp->pending_payload_len);
+    ESP_DIAG_TAG((rc == 0) ? ">PW_OK" : ">PW_FAIL");
     if (rc != 0)
     {
         finish_cmd(esp, ESP_RES_SEND_FAIL);
@@ -621,10 +684,38 @@ void esp_at_feed(esp_at_t *esp, const uint8_t *data, size_t len, uint32_t now_ms
 
     esp->stats.rx_bytes += (uint32_t)len;
 
+#ifdef NET_TLS_DIAG
+    /* 诊断构建：命令在途时记录本批到达解析器的长度/发送态/剩余预算（X=已到期）。 */
+    if (esp->tx_state != ESP_TX_IDLE)
+    {
+        char fb[28];
+        size_t fp = 0u;
+        int expired = lock_deadline_expired(now_ms, esp->cmd_deadline_ms);
+
+        fb[fp++] = '>';
+        fb[fp++] = 'F';
+        fp = esp_diag_u32(fb, fp, sizeof(fb), (uint32_t)len);
+        fb[fp++] = '/';
+        fp = esp_diag_u32(fb, fp, sizeof(fb), (uint32_t)esp->tx_state);
+        fb[fp++] = '/';
+        if (expired != 0)
+        {
+            fb[fp++] = 'X';
+            fb[fp] = '\0';
+        }
+        else
+        {
+            (void)esp_diag_u32(fb, fp, sizeof(fb), (uint32_t)(esp->cmd_deadline_ms - now_ms));
+        }
+        net_link_diag_ring(fb);
+    }
+#endif
+
     /* W05：先判到期再解释输入——截止点即到期；到期一律 TIMEOUT，隔离本批输入不解释 */
     if ((esp->tx_state != ESP_TX_IDLE) &&
         (lock_deadline_expired(now_ms, esp->cmd_deadline_ms) != 0))
     {
+        ESP_DIAG_TAG(">FEXP");
         finish_cmd(esp, ESP_RES_TIMEOUT);
         return;
     }
@@ -683,6 +774,12 @@ void esp_at_feed(esp_at_t *esp, const uint8_t *data, size_t len, uint32_t now_ms
             continue;
         }
 
+#ifdef NET_TLS_DIAG
+        if (esp->tx_state == ESP_TX_WAIT_PROMPT)
+        {
+            esp_diag_prompt_byte(data[idx], esp);
+        }
+#endif
         if (esp->parse_state == ESP_PARSE_IPD_HEAD)
         {
             uint8_t b = data[idx++];
@@ -694,6 +791,7 @@ void esp_at_feed(esp_at_t *esp, const uint8_t *data, size_t len, uint32_t now_ms
                 {
                     esp->stats.parse_errors++;
                     esp->parse_state = ESP_PARSE_DESYNC;  /* 非法头：隔离尾流，禁止文本解析(W04) */
+                    ESP_DIAG_TAG(">BADIPD");
                     reset_text_line(esp);
                 }
                 else
@@ -709,6 +807,7 @@ void esp_at_feed(esp_at_t *esp, const uint8_t *data, size_t len, uint32_t now_ms
             {
                 esp->stats.parse_errors++;
                 esp->parse_state = ESP_PARSE_DESYNC;
+                ESP_DIAG_TAG(">BADHDR");
                 reset_text_line(esp);
             }
             else
@@ -724,6 +823,23 @@ void esp_at_feed(esp_at_t *esp, const uint8_t *data, size_t len, uint32_t now_ms
             uint8_t b = data[idx++];
 
             /* 处于等待发送提示符时，行首 '>' 立即触发发送原始负载。 */
+#ifdef NET_TLS_DIAG
+            if (b == (uint8_t)'>')
+            {
+                char gb[20];
+                size_t gp = 0u;
+                uint32_t gl = (uint32_t)esp->line_len;
+                uint32_t gt = (uint32_t)esp->tx_state;
+                gb[gp++] = '>';
+                gb[gp++] = 'G';
+                gb[gp++] = 'T';
+                gb[gp++] = (char)('0' + (gl % 10u));
+                gb[gp++] = '/';
+                gb[gp++] = (char)('0' + (gt % 10u));
+                gb[gp] = '\0';
+                net_link_diag_ring(gb);
+            }
+#endif
             if ((esp->tx_state == ESP_TX_WAIT_PROMPT) && (esp->line_len == 0u) && (b == (uint8_t)'>'))
             {
                 handle_send_prompt(esp);
@@ -798,6 +914,7 @@ void esp_at_tick(esp_at_t *esp, uint32_t now_ms)
     {
         esp->stats.parse_errors++;
         esp->parse_state = ESP_PARSE_DESYNC;
+        ESP_DIAG_TAG(">IPD_TO");
         reset_text_line(esp);
         esp->ipd_remaining = 0u;
     }
@@ -808,6 +925,17 @@ void esp_at_tick(esp_at_t *esp, uint32_t now_ms)
     }
     if (lock_deadline_expired(now_ms, esp->cmd_deadline_ms) != 0)
     {
+#ifdef NET_TLS_DIAG
+        {
+            char tb[28];
+            size_t tp = 0u;
+            tb[tp++] = '>';
+            tb[tp++] = 'T';
+            tb[tp++] = 'T';
+            tp = esp_diag_u32(tb, tp, sizeof(tb), now_ms);
+            net_link_diag_ring(tb);
+        }
+#endif
         finish_cmd(esp, ESP_RES_TIMEOUT);
     }
 }
@@ -841,12 +969,38 @@ static esp_err_t start_simple_cmd(esp_at_t *esp, esp_cmd_id_t cmd,
     {
         esp->sta_ip[0] = '\0';
     }
+    else if (cmd == ESP_CMD_CIPSTATUS)
+    {
+        esp->cip_status = 0xFFu;
+        esp->cip_status_valid = 0u;
+    }
 
     esp->active_cmd = cmd;
     esp->tx_state = next_state;
     esp->cmd_deadline_ms = now_ms + timeout_ms;
     esp->already_connected = 0u;
     esp->stats.cmd_started++;
+#ifdef NET_TLS_DIAG
+    {
+        char tb[24];
+        size_t tp = 0u;
+        uint32_t tv = (uint32_t)len;
+        tb[tp++] = '>';
+        tb[tp++] = 'T';
+        tb[tp++] = 'X';
+        tb[tp++] = (char)('0' + (((int)cmd / 10) % 10));
+        tb[tp++] = (char)('0' + ((int)cmd % 10));
+        tb[tp++] = ':';
+        if (tv >= 1000u) { tb[tp++] = (char)('0' + ((tv / 1000u) % 10u)); }
+        if (tv >= 100u) { tb[tp++] = (char)('0' + ((tv / 100u) % 10u)); }
+        if (tv >= 10u) { tb[tp++] = (char)('0' + ((tv / 10u) % 10u)); }
+        tb[tp++] = (char)('0' + (tv % 10u));
+        tb[tp++] = '@';
+        tb[tp] = '\0';
+        tp = esp_diag_u32(tb, tp, sizeof(tb), now_ms);
+        net_link_diag_ring(tb);
+    }
+#endif
 
     rc = esp->io.write(esp->io_ctx, buf, len);
     if (rc != 0)
@@ -920,6 +1074,20 @@ esp_err_t esp_at_cmd_cipclose(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_m
     return start_literal(esp, ESP_CMD_CIPCLOSE, "AT+CIPCLOSE\r\n", now_ms, timeout_ms);
 }
 
+esp_err_t esp_at_cmd_cipstatus(esp_at_t *esp, uint32_t now_ms, uint32_t timeout_ms)
+{
+    return start_literal(esp, ESP_CMD_CIPSTATUS, "AT+CIPSTATUS\r\n", now_ms, timeout_ms);
+}
+
+int esp_at_get_cip_status(const esp_at_t *esp)
+{
+    if ((esp == NULL) || (esp->cip_status_valid == 0u))
+    {
+        return -1;
+    }
+    return (int)esp->cip_status;
+}
+
 esp_err_t esp_at_cmd_cwjap(esp_at_t *esp, const char *ssid, const char *pwd,
                            uint32_t now_ms, uint32_t timeout_ms)
 {
@@ -989,6 +1157,9 @@ esp_err_t esp_at_cmd_cipsend(esp_at_t *esp, const uint8_t *data, size_t len,
     {
         return ESP_ERR_PARAM;
     }
+#ifdef NET_TLS_DIAG
+    s_diag_prompt_n = 0u;
+#endif
     esp->pending_payload = data;
     esp->pending_payload_len = len;
     err = start_simple_cmd(esp, ESP_CMD_CIPSEND, (const uint8_t *)buf, cmd_len,

@@ -48,6 +48,8 @@
 #define MBEDTLS_ECDSA_C
 #define MBEDTLS_ECP_C
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
+/* P-256（NIST 素数域）专用快速模约减；不改变曲线/密钥/认证要求，仅替代通用 mpi_mod_mpi 路径。 */
+#define MBEDTLS_ECP_NIST_OPTIM
 #define MBEDTLS_GCM_C
 #define MBEDTLS_HKDF_C
 #define MBEDTLS_MD_C

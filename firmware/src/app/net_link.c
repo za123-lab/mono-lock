@@ -18,6 +18,11 @@
 #ifndef NET_LINK_HOST_TEST
 #include "stm32f4xx_hal.h"
 #include "board_pins.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#ifdef NET_TLS_DIAG
+#include "h1_io.h"
+#endif
 #endif
 
 #define NET_LINK_RX_CHUNK          128u
@@ -141,6 +146,124 @@ static void net_link_on_ip(void *user, const char *ip)
     (void)ip; /* 需要时由上层调用 net_link_ip() 读取，不在此打印。 */
 }
 
+#ifdef NET_TLS_DIAG
+#ifndef NET_LINK_HOST_TEST
+static uint8_t s_diag_unstick_done;
+
+/* 诊断构建：仅首次启动时向 USART3 冲掉 ESP 可能残留的 CIPSEND 数据态（一次性）。 */
+static void net_link_diag_unstick_esp(void)
+{
+    uint8_t fl[64];
+    uint32_t k;
+    uint32_t guard;
+
+    if (s_diag_unstick_done != 0u)
+    {
+        return;
+    }
+    s_diag_unstick_done = 1u;
+    for (k = 0u; k < sizeof(fl); k++)
+    {
+        fl[k] = (uint8_t)'A';
+    }
+    for (k = 0u; k < 16u; k++)
+    {
+        guard = 0u;
+        while ((bsp_usart3_tx_busy() != 0) && (guard < 4000000u)) { guard++; }
+        (void)bsp_usart3_send(fl, (uint32_t)sizeof(fl), 1000u);
+    }
+    guard = 0u;
+    while ((bsp_usart3_tx_busy() != 0) && (guard < 4000000u)) { guard++; }
+    (void)bsp_usart3_send((const uint8_t *)"\r\nAT\r\n", 6u, 1000u);
+    guard = 0u;
+    while ((bsp_usart3_tx_busy() != 0) && (guard < 4000000u)) { guard++; }
+}
+
+/* 诊断构建：ESP 响应行 RAM 环形记录（供 J-Link 读取，避免与心跳抢 UART1 TX）。 */
+#define NET_DIAG_LINE_SLOTS 40u
+#define NET_DIAG_LINE_LEN   44u
+char g_net_diag_lines[NET_DIAG_LINE_SLOTS][NET_DIAG_LINE_LEN];
+volatile uint32_t g_net_diag_line_wr;
+
+void net_link_diag_ring(const char *line)
+{
+    uint32_t slot = g_net_diag_line_wr % NET_DIAG_LINE_SLOTS;
+    size_t i = 0u;
+
+    memset(g_net_diag_lines[slot], 0, NET_DIAG_LINE_LEN);
+    while ((line[i] != '\0') && (i < (NET_DIAG_LINE_LEN - 1u)))
+    {
+        g_net_diag_lines[slot][i] = line[i];
+        i++;
+    }
+    g_net_diag_lines[slot][i] = '\0';
+    g_net_diag_line_wr++;
+}
+
+/* esp_at.c 的诊断命令终态记录（cmd 编号，res 值），用于和响应行对齐。 */
+void esp_at_diag_res(esp_cmd_id_t cmd, esp_cmd_res_t res)
+{
+    char b[24];
+    size_t p = 0u;
+    uint32_t v;
+
+    b[p++] = '>';
+    b[p++] = 'C';
+    b[p++] = (char)('0' + (((int)cmd / 10) % 10));
+    b[p++] = (char)('0' + ((int)cmd % 10));
+    b[p++] = '=';
+    v = (uint32_t)res;
+    b[p++] = (char)('0' + (v % 10u));
+    b[p] = '\0';
+    net_link_diag_ring(b);
+}
+
+/* 诊断构建：把 ESP 原始响应行脱敏打印到调试串口（过滤命令回显/含口令的 CWJAP 行）。 */
+static void net_link_on_line(void *user, const char *line)
+{
+    char buf[112];
+    size_t p = 0u;
+    size_t i = 0u;
+
+    (void)user;
+    if ((line == NULL) || (line[0] == '\0'))
+    {
+        return;
+    }
+    if ((line[0] == 'A') && (line[1] == 'T'))
+    {
+        return; /* AT/ATE0/CIPSEND/CWJAP 回显（可能含口令）一律不打印 */
+    }
+    if (strstr(line, "CWJAP") != NULL)
+    {
+        return;
+    }
+    net_link_diag_ring(line);
+    buf[p++] = 'A';
+    buf[p++] = 'T';
+    buf[p++] = 'L';
+    buf[p++] = ' ';
+    while ((line[i] != '\0') && (p + 3u < sizeof(buf)))
+    {
+        buf[p++] = line[i++];
+    }
+    buf[p++] = '\r';
+    buf[p++] = '\n';
+    {
+        uint8_t tries;
+        for (tries = 0u; tries < 60u; tries++)
+        {
+            if (bsp_uart1_send_heartbeat((const uint8_t *)buf, (uint32_t)p) != BSP_UART1_TX_SKIPPED_BUSY)
+            {
+                break;
+            }
+            vTaskDelay(1);
+        }
+    }
+}
+#endif
+#endif
+
 static size_t net_link_on_rx(void *user, const uint8_t *data, size_t len)
 {
     size_t used = 0u;
@@ -214,6 +337,9 @@ int net_link_start(const net_esp_sta_cfg_t *cfg, const net_link_tls_t *tls)
         bsp_usart3_init(BSP_USART3_DEFAULT_BAUD);
         s_bsp_ready = 1u;
     }
+#if defined(NET_TLS_DIAG) && !defined(NET_LINK_HOST_TEST)
+    net_link_diag_unstick_esp();
+#endif
 
     if ((cfg == NULL) || (cfg->ssid == NULL) || (cfg->password == NULL) ||
         (cfg->gateway_host == NULL) || (cfg->gateway_port == 0u))
@@ -256,6 +382,9 @@ int net_link_start(const net_esp_sta_cfg_t *cfg, const net_link_tls_t *tls)
     s_cb.on_tcp = net_link_on_tcp;
     s_cb.on_rx = net_link_on_rx;
     s_cb.on_tx_done = net_link_on_tx_done;
+#if defined(NET_TLS_DIAG) && !defined(NET_LINK_HOST_TEST)
+    s_cb.on_line = net_link_on_line;
+#endif
 
     if (net_esp_sta_init(&s_sta, &s_cfg, &s_cb) != 0)
     {
@@ -359,6 +488,7 @@ int net_link_tcp_up(void)
 int net_link_tcp_send(const uint8_t *data, size_t len, uint32_t timeout_ms)
 {
     int rc;
+    uint32_t now;
 
     if ((net_link_tcp_up() == 0) || (data == NULL) || (len == 0u) ||
         (len > BSP_USART3_TX_BUF_SIZE))
@@ -366,7 +496,14 @@ int net_link_tcp_send(const uint8_t *data, size_t len, uint32_t timeout_ms)
         g_net_link_tcp_tx_deny++;
         return -1;
     }
-    rc = net_esp_sta_send(&s_sta, data, len, s_last_now,
+    /* 提交 AT+CIPSEND 时取新鲜时基：本函数在 mbedtls 握手/初始化之后被调用，
+     * 若沿用任务循环开头的 s_last_now，截止时刻可能已经过期（实板 FEXP 丢提示符）。 */
+#ifndef NET_LINK_HOST_TEST
+    now = (uint32_t)xTaskGetTickCount();
+#else
+    now = s_last_now;
+#endif
+    rc = net_esp_sta_send(&s_sta, data, len, now,
                           (timeout_ms != 0u) ? timeout_ms : NET_LINK_TX_TIMEOUT_MS);
     if (rc == 0)
     {

@@ -513,7 +513,66 @@
             <File><FileName>system_stm32f4xx.c</FileName><FileType>1</FileType><FilePath>RTE\Device\STM32F407ZE\system_stm32f4xx.c</FilePath></File>
             <File><FileName>startup_stm32f40_41xxx.s</FileName><FileType>2</FileType><FilePath>RTE\Device\STM32F407ZE\startup_stm32f40_41xxx.s</FilePath></File>
           </Files></Group>
-        <Group><GroupName>MbedTLS</GroupName><Files>
+        <Group><GroupName>MbedTLS</GroupName><GroupOption>
+          <CommonProperty>
+            <UseCPPCompiler>0</UseCPPCompiler>
+            <RVCTCodeConst>0</RVCTCodeConst>
+            <RVCTZI>0</RVCTZI>
+            <RVCTOtherData>0</RVCTOtherData>
+            <ModuleSelection>0</ModuleSelection>
+            <IncludeInBuild>2</IncludeInBuild>
+            <AlwaysBuild>2</AlwaysBuild>
+            <GenerateAssemblyFile>2</GenerateAssemblyFile>
+            <AssembleAssemblyFile>2</AssembleAssemblyFile>
+            <PublicsOnly>2</PublicsOnly>
+            <StopOnExitCode>11</StopOnExitCode>
+            <CustomArgument></CustomArgument>
+            <IncludeLibraryModules></IncludeLibraryModules>
+            <ComprImg>1</ComprImg>
+          </CommonProperty>
+          <GroupArmAds>
+            <Cads>
+              <interw>2</interw>
+              <Optim>3</Optim>
+              <oTime>2</oTime>
+              <SplitLS>2</SplitLS>
+              <OneElfS>2</OneElfS>
+              <Strict>2</Strict>
+              <EnumInt>2</EnumInt>
+              <PlainCh>2</PlainCh>
+              <Ropi>2</Ropi>
+              <Rwpi>2</Rwpi>
+              <wLevel>0</wLevel>
+              <uThumb>2</uThumb>
+              <uSurpInc>2</uSurpInc>
+              <uC99>2</uC99>
+              <useXO>2</useXO>
+              <VariousControls>
+                <MiscControls></MiscControls>
+                <Define></Define>
+                <Undefine></Undefine>
+                <IncludePath></IncludePath>
+              </VariousControls>
+            </Cads>
+            <Aads>
+              <interw>2</interw>
+              <Ropi>2</Ropi>
+              <Rwpi>2</Rwpi>
+              <thumb>2</thumb>
+              <SplitLS>2</SplitLS>
+              <SwStkChk>2</SwStkChk>
+              <NoWarn>2</NoWarn>
+              <uSurpInc>2</uSurpInc>
+              <useXO>2</useXO>
+              <VariousControls>
+                <MiscControls></MiscControls>
+                <Define></Define>
+                <Undefine></Undefine>
+                <IncludePath></IncludePath>
+              </VariousControls>
+            </Aads>
+          </GroupArmAds>
+        </GroupOption><Files>
             <File><FileName>aes.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\aes.c</FilePath></File>
             <File><FileName>asn1parse.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\asn1parse.c</FilePath></File>
             <File><FileName>asn1write.c</FileName><FileType>1</FileType><FilePath>..\third_party\mbedtls\library\asn1write.c</FilePath></File>

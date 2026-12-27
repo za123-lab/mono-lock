@@ -18,10 +18,124 @@
 /* Mbed TLS 专用错误（非 WANT_*，按致命错误处理）。 */
 #define TLS_ERR_BIO (-0x7F01)
 
+/* 诊断构建下各 TLS_ERR_BIO 分支的原因编号（docs/44 §3.1/§3.2）。 */
+#define TLS_BIO_REASON_ARG_SEND     1  /* send 参数非法：tls/buf 空或 len=0 */
+#define TLS_BIO_REASON_SEND_TOO_BIG 2  /* 首次发送长度超过 tx_buf(2048) */
+#define TLS_BIO_REASON_LEN_CHANGED  3  /* 在途期间请求长度变化 */
+#define TLS_BIO_REASON_TX_NULL      4  /* cfg.tx 为空 */
+#define TLS_BIO_REASON_TX_ERR       5  /* cfg.tx 返回非 0/非 BUSY */
+#define TLS_BIO_REASON_TX_FAILED    6  /* 异步发送结算为失败（tx_state==4） */
+#define TLS_BIO_REASON_ARG_RECV     7  /* recv 参数非法 */
+#define TLS_BIO_REASON_HS_FATAL     100 /* mbedtls_ssl_handshake 致命 rc */
+#define TLS_BIO_REASON_VERIFY       101 /* 证书校验标志非 0 */
+#define TLS_BIO_REASON_NO_TIME      102 /* 无可信时间 */
+#define TLS_BIO_REASON_TIMEOUT      103 /* 握手超时 */
+#define TLS_BIO_REASON_FEED_OVF     104 /* 接收环溢出 */
+#define TLS_BIO_REASON_READ_ERR     105 /* net_tls_read 致命错误 */
+#define TLS_BIO_REASON_WRITE_ERR    106 /* net_tls_write 致命错误 */
+#define TLS_BIO_REASON_ARG_FEED     107 /* net_tls_feed 参数非法 */
+
 static uint8_t s_pool[NET_TLS_POOL_BYTES];
 static uint8_t s_mem_inited;
 static uint8_t s_psa_inited;
 static net_tls_t *s_active;
+
+#ifdef NET_TLS_DIAG
+extern uint32_t net_tls_diag_tick(void);
+extern void net_link_diag_ring(const char *line);
+
+/* 诊断构建：把 tag+十进制耗时写入 RAM 环形记录（仅数字，不含载荷）。 */
+static void tls_diag_tag_u32(const char *tag, uint32_t v)
+{
+    char b[40];
+    size_t p = 0u;
+    char t[10];
+    size_t n = 0u;
+
+    while ((*tag != '\0') && ((p + 1u) < sizeof(b)))
+    {
+        b[p++] = *tag++;
+    }
+    if (v == 0u)
+    {
+        t[n++] = '0';
+    }
+    while (v > 0u)
+    {
+        t[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while ((n > 0u) && ((p + 1u) < sizeof(b)))
+    {
+        b[p++] = t[--n];
+    }
+    b[p] = '\0';
+    net_link_diag_ring(b);
+}
+
+static struct
+{
+    net_tls_diag_t cur;
+    net_tls_diag_t prev;
+    uint32_t       seq;       /* 已产生快照数（打印去重用） */
+    uint32_t       next_conn; /* 连接编号分配器 */
+    int32_t        io_rc;     /* 板端传输层最近一次原始返回 */
+    int32_t        last_tx_ok;/* 最近一次异步发送结果（0/1，-1 未定） */
+    uint8_t        cur_valid; /* 当前连接是否已记录首个异常 */
+} s_diag;
+
+void net_tls_diag_note_io(int rc)
+{
+    s_diag.io_rc = (int32_t)rc;
+}
+
+void net_tls_diag_note_tx(int ok)
+{
+    s_diag.last_tx_ok = (ok != 0) ? 1 : 0;
+}
+
+void net_tls_diag_peek(net_tls_diag_t *cur, net_tls_diag_t *prev, uint32_t *seq)
+{
+    if (cur != NULL) { *cur = s_diag.cur; }
+    if (prev != NULL) { *prev = s_diag.prev; }
+    if (seq != NULL) { *seq = s_diag.seq; }
+}
+
+/* 回调内只写数字：每连接仅记录首个异常，并把上一轮有效快照挪到 prev。 */
+static void tls_diag_record(net_tls_t *tls, int reason, int rc, int hs_rc)
+{
+    net_tls_diag_t *d;
+
+    if (s_diag.cur_valid != 0u)
+    {
+        return;
+    }
+    if ((s_diag.seq != 0u) && (s_diag.cur.conn != 0u))
+    {
+        s_diag.prev = s_diag.cur;
+    }
+    d = &s_diag.cur;
+    memset(d, 0, sizeof(*d));
+    d->conn = (tls != NULL) ? tls->diag_conn : s_diag.next_conn;
+    d->now_ms = (tls != NULL) ? tls->diag_now_ms : 0u;
+    d->rc = (int32_t)rc;
+    d->hs_rc = (int32_t)hs_rc;
+    d->io_rc = s_diag.io_rc;
+    d->reason = (int8_t)reason;
+    d->phase = (tls != NULL) ? (uint8_t)tls->ssl.private_state : 0u;
+    d->tx_state = (tls != NULL) ? tls->tx_state : 0u;
+    d->last_tx_ok = (s_diag.last_tx_ok < 0) ? 0xFFu : (uint8_t)s_diag.last_tx_ok;
+    d->req_len = (tls != NULL) ? tls->diag_req_len : 0u;
+    d->tx_len = (tls != NULL) ? tls->tx_len : 0u;
+    d->rx_count = (tls != NULL) ? tls->rx_count : 0u;
+    d->rx_fed = (tls != NULL) ? tls->diag_rx_fed : 0u;
+    d->tx_ok = (tls != NULL) ? tls->diag_tx_ok : 0u;
+    s_diag.cur_valid = 1u;
+    s_diag.seq++;
+}
+#else
+#define tls_diag_record(tls, reason, rc, hs_rc) ((void)0)
+#endif
 
 static const int s_ciphersuites[] = {
     MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
@@ -193,13 +307,18 @@ static int tls_send_cb(void *ctx, const unsigned char *buf, size_t len)
 
     if ((tls == NULL) || (buf == NULL) || (len == 0u))
     {
+        tls_diag_record(tls, TLS_BIO_REASON_ARG_SEND, TLS_ERR_BIO, 0);
         return TLS_ERR_BIO;
     }
 
+#ifdef NET_TLS_DIAG
+    tls->diag_req_len = (len > 0xFFFFu) ? 0xFFFFu : (uint16_t)len;
+#endif
     if (tls->tx_state == 0u)
     {
         if (len > sizeof(tls->tx_buf))
         {
+            tls_diag_record(tls, TLS_BIO_REASON_SEND_TOO_BIG, TLS_ERR_BIO, 0);
             return TLS_ERR_BIO;
         }
         memcpy(tls->tx_buf, buf, len);
@@ -209,6 +328,7 @@ static int tls_send_cb(void *ctx, const unsigned char *buf, size_t len)
     else if (len != (size_t)tls->tx_len)
     {
         /* 记录尚未发完时 mbedtls 不应更换缓冲内容。 */
+        tls_diag_record(tls, TLS_BIO_REASON_LEN_CHANGED, TLS_ERR_BIO, 0);
         return TLS_ERR_BIO;
     }
 
@@ -217,6 +337,7 @@ static int tls_send_cb(void *ctx, const unsigned char *buf, size_t len)
         if (tls->cfg.tx == NULL)
         {
             tls->tx_state = 0u;
+            tls_diag_record(tls, TLS_BIO_REASON_TX_NULL, TLS_ERR_BIO, 0);
             return TLS_ERR_BIO;
         }
         rc = tls->cfg.tx(tls->cfg.io, tls->tx_buf, (size_t)tls->tx_len);
@@ -227,6 +348,7 @@ static int tls_send_cb(void *ctx, const unsigned char *buf, size_t len)
         if (rc != 0)
         {
             tls->tx_state = 0u;
+            tls_diag_record(tls, TLS_BIO_REASON_TX_ERR, TLS_ERR_BIO, 0);
             return TLS_ERR_BIO;
         }
         tls->tx_state = 2u;
@@ -244,6 +366,7 @@ static int tls_send_cb(void *ctx, const unsigned char *buf, size_t len)
     }
     /* tx_state == 4：失败 */
     tls->tx_state = 0u;
+    tls_diag_record(tls, TLS_BIO_REASON_TX_FAILED, TLS_ERR_BIO, 0);
     return TLS_ERR_BIO;
 }
 
@@ -255,6 +378,7 @@ static int tls_recv_cb(void *ctx, unsigned char *buf, size_t len)
 
     if ((tls == NULL) || (buf == NULL) || (len == 0u))
     {
+        tls_diag_record(tls, TLS_BIO_REASON_ARG_RECV, TLS_ERR_BIO, 0);
         return TLS_ERR_BIO;
     }
     if (tls->rx_count == 0u)
@@ -300,6 +424,9 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
     size_t cert_len;
     size_t key_len;
     int rc;
+#ifdef NET_TLS_DIAG
+    uint32_t dg_prev;
+#endif
 
     if ((tls == NULL) || (cfg == NULL) || (cfg->ca_pem == NULL) ||
         (cfg->cert_pem == NULL) || (cfg->key_pem == NULL) ||
@@ -311,12 +438,26 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
 
     net_tls_mem_init();
     memset(tls, 0, sizeof(*tls));
+#ifdef NET_TLS_DIAG
+    dg_prev = net_tls_diag_tick();
+    s_diag.cur_valid = 0u;
+    s_diag.next_conn++;
+    tls->diag_conn = s_diag.next_conn;
+    s_diag.io_rc = 0;
+    s_diag.last_tx_ok = -1;
+#endif
     tls->cfg = *cfg;
     if (tls->cfg.handshake_timeout_ms == 0u)
     {
         tls->cfg.handshake_timeout_ms = NET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS;
     }
     tls->state = NET_TLS_IDLE;
+    if (cfg->mono_ms != NULL)
+    {
+        /* 握手计时从 init 入口（≈TCP 建链、网关开始等待的时刻）起算，与网关计时点对齐。 */
+        tls->handshake_timer_started = 1u;
+        tls->handshake_started_ms = cfg->mono_ms(cfg->mono_ctx);
+    }
 
     s_active = tls;
     (void)mbedtls_platform_set_time(tls_platform_time);
@@ -330,6 +471,13 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
         }
         s_psa_inited = 1u;
     }
+#ifdef NET_TLS_DIAG
+    {
+        uint32_t dg_n = net_tls_diag_tick();
+        tls_diag_tag_u32(">IP:", dg_n - dg_prev); /* mem/PSA 初始化耗时 */
+        dg_prev = dg_n;
+    }
+#endif
 
     mbedtls_ssl_init(&tls->ssl);
     tls->ssl_inited = 1u;
@@ -352,6 +500,13 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
         s_active = NULL;
         return NET_TLS_ERR_CERT;
     }
+#ifdef NET_TLS_DIAG
+    {
+        uint32_t dg_n = net_tls_diag_tick();
+        tls_diag_tag_u32(">IC:", dg_n - dg_prev); /* CA+证书解析耗时 */
+        dg_prev = dg_n;
+    }
+#endif
     if (mbedtls_pk_parse_key(&tls->own_key, (const unsigned char *)cfg->key_pem, key_len,
                              NULL, 0, tls_rng_cb, tls) != 0)
     {
@@ -360,6 +515,13 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
         s_active = NULL;
         return NET_TLS_ERR_CERT;
     }
+#ifdef NET_TLS_DIAG
+    {
+        uint32_t dg_n = net_tls_diag_tick();
+        tls_diag_tag_u32(">IK:", dg_n - dg_prev); /* 私钥解析耗时 */
+        dg_prev = dg_n;
+    }
+#endif
 
     rc = mbedtls_ssl_config_defaults(&tls->conf, MBEDTLS_SSL_IS_CLIENT,
                                      MBEDTLS_SSL_TRANSPORT_STREAM,
@@ -405,6 +567,13 @@ int net_tls_init(net_tls_t *tls, const net_tls_cfg_t *cfg)
         return NET_TLS_ERR_ARG;
     }
     mbedtls_ssl_set_bio(&tls->ssl, tls, tls_send_cb, tls_recv_cb, NULL);
+#ifdef NET_TLS_DIAG
+    {
+        uint32_t dg_n = net_tls_diag_tick();
+        tls_diag_tag_u32(">IS:", dg_n - dg_prev); /* config/ssl_setup 耗时 */
+        dg_prev = dg_n;
+    }
+#endif
 
     tls->state = NET_TLS_HANDSHAKING;
     tls->last_error = 0;
@@ -418,6 +587,7 @@ int net_tls_feed(net_tls_t *tls, const uint8_t *data, size_t len)
 
     if ((tls == NULL) || (data == NULL) || (len == 0u))
     {
+        tls_diag_record(tls, TLS_BIO_REASON_ARG_FEED, NET_TLS_ERR_ARG, 0);
         return NET_TLS_ERR_ARG;
     }
     if ((tls->state == NET_TLS_CLOSED) || (tls->state == NET_TLS_ERROR))
@@ -430,6 +600,7 @@ int net_tls_feed(net_tls_t *tls, const uint8_t *data, size_t len)
         {
             tls->last_error = NET_TLS_ERR_OVERFLOW;
             tls->state = NET_TLS_ERROR;
+            tls_diag_record(tls, TLS_BIO_REASON_FEED_OVF, NET_TLS_ERR_OVERFLOW, 0);
             return NET_TLS_ERR_OVERFLOW;
         }
         tls->rx_buf[tls->rx_head] = data[i];
@@ -437,6 +608,9 @@ int net_tls_feed(net_tls_t *tls, const uint8_t *data, size_t len)
         tls->rx_count = (uint16_t)(tls->rx_count + 1u);
         accepted++;
     }
+#ifdef NET_TLS_DIAG
+    tls->diag_rx_fed += (uint32_t)accepted;
+#endif
     return (int)accepted;
 }
 
@@ -446,21 +620,44 @@ void net_tls_on_tx_done(net_tls_t *tls, int ok)
     {
         return;
     }
+#ifdef NET_TLS_DIAG
+    net_tls_diag_note_tx(ok);
+#endif
     if (tls->tx_state == 2u)
     {
         tls->tx_state = (ok != 0) ? 3u : 4u;
+#ifdef NET_TLS_DIAG
+        if (ok != 0)
+        {
+            tls->diag_tx_ok++;
+        }
+#endif
     }
+}
+
+static uint32_t tls_mono_now(const net_tls_t *tls, uint32_t fallback)
+{
+    if ((tls->cfg.mono_ms != NULL))
+    {
+        return tls->cfg.mono_ms(tls->cfg.mono_ctx);
+    }
+    return fallback;
 }
 
 int net_tls_loop(net_tls_t *tls, uint32_t now_ms)
 {
     int rc;
     uint32_t timeout_ms;
+    uint32_t tnow;
+    uint32_t tnow2;
 
     if (tls == NULL)
     {
         return NET_TLS_ERROR;
     }
+#ifdef NET_TLS_DIAG
+    tls->diag_now_ms = now_ms;
+#endif
     if (tls->state != NET_TLS_HANDSHAKING)
     {
         return tls->state;
@@ -471,23 +668,49 @@ int net_tls_loop(net_tls_t *tls, uint32_t now_ms)
     {
         tls->last_error = NET_TLS_ERR_TIME;
         tls->state = NET_TLS_ERROR;
+        tls_diag_record(tls, TLS_BIO_REASON_NO_TIME, NET_TLS_ERR_TIME, 0);
         return tls->state;
     }
 
+    tnow = tls_mono_now(tls, now_ms);
     if (tls->handshake_timer_started == 0u)
     {
         tls->handshake_timer_started = 1u;
-        tls->handshake_started_ms = now_ms;
+        tls->handshake_started_ms = tnow;
     }
     timeout_ms = tls->cfg.handshake_timeout_ms;
-    if ((uint32_t)(now_ms - tls->handshake_started_ms) >= timeout_ms)
+    if ((uint32_t)(tnow - tls->handshake_started_ms) >= timeout_ms)
     {
         tls->last_error = NET_TLS_ERR_TIMEOUT;
         tls->state = NET_TLS_ERROR;
+        tls_diag_record(tls, TLS_BIO_REASON_TIMEOUT, NET_TLS_ERR_TIMEOUT, 0);
         return tls->state;
     }
 
+#ifdef NET_TLS_DIAG
+    {
+        uint32_t dg_h0 = net_tls_diag_tick();
+        rc = mbedtls_ssl_handshake(&tls->ssl);
+        {
+            uint32_t dg_d = net_tls_diag_tick() - dg_h0;
+            if (dg_d >= 5u)
+            {
+                tls_diag_tag_u32(">HS:", dg_d); /* 单次握手调用真实耗时 */
+            }
+        }
+    }
+#else
     rc = mbedtls_ssl_handshake(&tls->ssl);
+#endif
+    /* 长耗时握手调用返回后按真实时间复核期限：超时不得进入已认证状态。 */
+    tnow2 = tls_mono_now(tls, tnow);
+    if ((rc == 0) && ((uint32_t)(tnow2 - tls->handshake_started_ms) >= timeout_ms))
+    {
+        tls->last_error = NET_TLS_ERR_TIMEOUT;
+        tls->state = NET_TLS_ERROR;
+        tls_diag_record(tls, TLS_BIO_REASON_TIMEOUT, NET_TLS_ERR_TIMEOUT, rc);
+        return tls->state;
+    }
     if (rc == 0)
     {
         tls->verify_flags = mbedtls_ssl_get_verify_result(&tls->ssl);
@@ -495,6 +718,7 @@ int net_tls_loop(net_tls_t *tls, uint32_t now_ms)
         {
             tls->last_error = NET_TLS_ERR_HANDSHAKE;
             tls->state = NET_TLS_ERROR;
+            tls_diag_record(tls, TLS_BIO_REASON_VERIFY, NET_TLS_ERR_HANDSHAKE, 0);
             return tls->state;
         }
         tls->state = NET_TLS_ESTABLISHED;
@@ -506,6 +730,7 @@ int net_tls_loop(net_tls_t *tls, uint32_t now_ms)
     }
     tls->last_error = (rc < 0) ? rc : NET_TLS_ERR_HANDSHAKE;
     tls->state = NET_TLS_ERROR;
+    tls_diag_record(tls, TLS_BIO_REASON_HS_FATAL, tls->last_error, rc);
     return tls->state;
 }
 
@@ -538,6 +763,7 @@ int net_tls_read(net_tls_t *tls, uint8_t *out, size_t cap)
     }
     tls->last_error = rc;
     tls->state = NET_TLS_ERROR;
+    tls_diag_record(tls, TLS_BIO_REASON_READ_ERR, rc, 0);
     return NET_TLS_ERR_IO;
 }
 
@@ -564,6 +790,7 @@ int net_tls_write(net_tls_t *tls, const uint8_t *data, size_t len)
     }
     tls->last_error = rc;
     tls->state = NET_TLS_ERROR;
+    tls_diag_record(tls, TLS_BIO_REASON_WRITE_ERR, rc, 0);
     return NET_TLS_ERR_IO;
 }
 

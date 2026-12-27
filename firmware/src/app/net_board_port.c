@@ -30,6 +30,31 @@
 #include "lock_integ.h"
 #include "rtos_admin.h"
 #include "stm32f4xx_hal.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
+#ifdef NET_TLS_DIAG
+#include "h1_io.h"
+extern void net_link_diag_ring(const char *line);
+/* 诊断构建：给 net_tls.c 提供新鲜毫秒时基，用于记录各阶段真实耗时。 */
+uint32_t net_tls_diag_tick(void)
+{
+    return (uint32_t)xTaskGetTickCount();
+}
+extern volatile uint32_t g_net_link_rx_bytes;
+extern volatile uint32_t g_net_link_feed_bytes;
+extern volatile uint32_t g_net_link_rx_to_tls;
+extern volatile uint32_t g_net_link_rx_unbound;
+extern volatile uint32_t g_net_link_tcp_tx_accept;
+extern volatile uint32_t g_net_link_tcp_tx_deny;
+extern volatile uint32_t g_net_link_tcp_tx_ok;
+extern volatile uint32_t g_net_link_tcp_tx_fail;
+extern volatile uint32_t g_esp_rx_overflow;
+extern volatile uint32_t g_esp_rx_errors;
+extern volatile uint32_t g_esp_rx_ore;
+extern volatile uint32_t g_esp_tx_done;
+extern volatile uint32_t g_esp_tx_errors;
+#endif
 
 #if defined(NET_PROVISION_LOCAL)
 #include "net_provision.local.h"
@@ -44,6 +69,7 @@
 #define PORT_LOCKOUT_MAGIC       0x4C4B0000u
 
 static net_time_t        s_time;
+static net_time_backend_t s_time_be; /* 必须静态存储：net_time_init 只保存后端指针 */
 static net_tls_t         s_tls;
 static net_board_t       s_board;
 static net_auth_cfg_t    s_auth;
@@ -61,6 +87,162 @@ static uint8_t  s_link_restart_pending;
 static uint32_t s_reconnect_at_ms;
 static uint32_t s_last_now_ms;
 static uint32_t s_last_error;
+
+#ifdef NET_TLS_DIAG
+static char     s_dg_line[200];
+static uint32_t s_dg_printed_seq;
+
+static size_t dg_str(size_t p, const char *s)
+{
+    while ((*s != '\0') && ((p + 1u) < sizeof(s_dg_line)))
+    {
+        s_dg_line[p++] = *s++;
+    }
+    s_dg_line[p] = '\0';
+    return p;
+}
+
+static size_t dg_i32(size_t p, int32_t v)
+{
+    char t[12];
+    size_t n = 0u;
+    uint32_t u;
+
+    if (v < 0)
+    {
+        if ((p + 1u) < sizeof(s_dg_line)) { s_dg_line[p] = '-'; }
+        p++;
+        u = (uint32_t)(-(v + 1)) + 1u;
+    }
+    else
+    {
+        u = (uint32_t)v;
+    }
+    if (u == 0u)
+    {
+        t[n++] = '0';
+    }
+    else
+    {
+        while (u > 0u) { t[n++] = (char)('0' + (u % 10u)); u /= 10u; }
+    }
+    while (n > 0u)
+    {
+        n--;
+        if ((p + 1u) < sizeof(s_dg_line)) { s_dg_line[p] = t[n]; }
+        p++;
+    }
+    if (p < sizeof(s_dg_line)) { s_dg_line[p] = '\0'; }
+    return p;
+}
+
+static size_t dg_kv(size_t p, const char *k, int32_t v)
+{
+    p = dg_str(p, " ");
+    p = dg_str(p, k);
+    p = dg_str(p, "=");
+    return dg_i32(p, v);
+}
+
+static void dg_send(size_t p)
+{
+    uint8_t tries;
+
+    if (p >= sizeof(s_dg_line)) { p = sizeof(s_dg_line) - 1u; }
+    s_dg_line[p] = '\0';
+    if (p == 0u)
+    {
+        return;
+    }
+    /* 诊断行必须送达：串口 TX 被心跳占用时短暂让出重试，避免关键现场被丢弃。 */
+    for (tries = 0u; tries < 60u; tries++)
+    {
+        if (bsp_uart1_send_heartbeat((const uint8_t *)s_dg_line, (uint32_t)p) != BSP_UART1_TX_SKIPPED_BUSY)
+        {
+            break;
+        }
+        vTaskDelay(1);
+    }
+}
+
+/* 输出一条 TLS 诊断快照（只含数字，不含收发载荷）。 */
+static void dg_dump_snap(const char *tag, const net_tls_diag_t *d)
+{
+    size_t p = 0u;
+
+    p = dg_str(p, tag);
+    p = dg_kv(p, "conn", (int32_t)d->conn);
+    p = dg_kv(p, "t", (int32_t)d->now_ms);
+    p = dg_kv(p, "r", (int32_t)d->reason);
+    p = dg_kv(p, "rc", (int32_t)d->rc);
+    p = dg_kv(p, "hs", (int32_t)d->hs_rc);
+    p = dg_kv(p, "io", (int32_t)d->io_rc);
+    p = dg_kv(p, "ph", (int32_t)d->phase);
+    p = dg_kv(p, "tx", (int32_t)d->tx_state);
+    p = dg_kv(p, "req", (int32_t)d->req_len);
+    p = dg_kv(p, "tl", (int32_t)d->tx_len);
+    p = dg_kv(p, "rx", (int32_t)d->rx_count);
+    p = dg_kv(p, "fed", (int32_t)d->rx_fed);
+    p = dg_kv(p, "tok", (int32_t)d->tx_ok);
+    p = dg_kv(p, "ltok", (int32_t)d->last_tx_ok);
+    p = dg_str(p, "\r\n");
+    dg_send(p);
+}
+
+static void port_diag_tls(void)
+{
+    net_tls_diag_t cur;
+    net_tls_diag_t prev;
+    uint32_t seq = 0u;
+
+    net_tls_diag_peek(&cur, &prev, &seq);
+    if ((seq == 0u) || (seq == s_dg_printed_seq))
+    {
+        return;
+    }
+    s_dg_printed_seq = seq;
+    dg_dump_snap("TLD", &cur);
+    if (prev.conn != 0u)
+    {
+        dg_dump_snap("TLP", &prev);
+    }
+}
+
+/* 输出板端链路状态计数（脱敏，只含数字）。 */
+static void port_diag_state(const char *tag, uint32_t now_ms)
+{
+    size_t p = 0u;
+    int32_t tlsst = -1;
+    int32_t tlserr = 0;
+
+    if (s_tls_started != 0u)
+    {
+        tlsst = (int32_t)net_tls_state(&s_tls);
+        tlserr = (int32_t)net_tls_last_error(&s_tls);
+    }
+    p = dg_str(p, tag);
+    p = dg_kv(p, "t", (int32_t)now_ms);
+    p = dg_kv(p, "err", (int32_t)s_last_error);
+    p = dg_kv(p, "tlsst", tlsst);
+    p = dg_kv(p, "tlserr", tlserr);
+    p = dg_kv(p, "txst", (int32_t)s_tls.tx_state);
+    p = dg_kv(p, "rxb", (int32_t)g_net_link_rx_bytes);
+    p = dg_kv(p, "fed", (int32_t)g_net_link_feed_bytes);
+    p = dg_kv(p, "rxt", (int32_t)g_net_link_rx_to_tls);
+    p = dg_kv(p, "rxu", (int32_t)g_net_link_rx_unbound);
+    p = dg_kv(p, "txa", (int32_t)g_net_link_tcp_tx_accept);
+    p = dg_kv(p, "txd", (int32_t)g_net_link_tcp_tx_deny);
+    p = dg_kv(p, "txo", (int32_t)g_net_link_tcp_tx_ok);
+    p = dg_kv(p, "txf", (int32_t)g_net_link_tcp_tx_fail);
+    p = dg_kv(p, "ovf", (int32_t)g_esp_rx_overflow);
+    p = dg_kv(p, "era", (int32_t)g_esp_rx_errors);
+    p = dg_kv(p, "ore", (int32_t)g_esp_rx_ore);
+    p = dg_kv(p, "gtd", (int32_t)g_esp_tx_done);
+    p = dg_kv(p, "gte", (int32_t)g_esp_tx_errors);
+    p = dg_str(p, "\r\n");
+    dg_send(p);
+}
+#endif /* NET_TLS_DIAG */
 
 /* ---- 小工具 ---- */
 
@@ -139,6 +321,13 @@ static uint32_t port_time_now(void *ctx)
     return net_time_now(&s_time);
 }
 
+/* 单调毫秒时基（与 Net 任务同一 tick 源）：握手计时起止与长调用后复核都取新鲜值。 */
+static uint32_t port_mono_ms(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)xTaskGetTickCount();
+}
+
 /* ---- 硬件 RNG（STM32F407 RNG 外设） ---- */
 
 static int rng_hw(void *ctx, uint8_t *out, size_t len)
@@ -152,6 +341,11 @@ static int rng_hw(void *ctx, uint8_t *out, size_t len)
         return -1;
     }
     __HAL_RCC_RNG_CLK_ENABLE();
+    /* STM32F4 RNG 除 RCC 时钟外还需置位 RNG_CR.RNGEN 才会产生数据（此前漏置位导致 DRDY 永不就绪）。 */
+    if ((RNG->CR & RNG_CR_RNGEN) == 0u)
+    {
+        RNG->CR |= RNG_CR_RNGEN;
+    }
     while (i < len)
     {
         uint32_t guard = 200000u;
@@ -167,6 +361,7 @@ static int rng_hw(void *ctx, uint8_t *out, size_t len)
         if ((RNG->SR & (RNG_SR_SEIS | RNG_SR_CECS)) != 0u)
         {
             (void)RNG->DR;
+            RNG->SR = 0u; /* SEIS/CECS 写 0 清除 */
             return -1;
         }
         v = RNG->DR;
@@ -193,9 +388,15 @@ static int port_tls_tx(void *io, const uint8_t *data, size_t len)
 
     if (net_link_tcp_up() == 0)
     {
+#ifdef NET_TLS_DIAG
+        net_tls_diag_note_io(-1001);
+#endif
         return -1;
     }
     rc = net_link_tcp_send(data, len, 2000u);
+#ifdef NET_TLS_DIAG
+    net_tls_diag_note_io(rc);
+#endif
     if (rc == 0)
     {
         return 0;
@@ -535,6 +736,10 @@ static void port_link_on_tcp(void *user, int connected)
     }
     else
     {
+#ifdef NET_TLS_DIAG
+        port_diag_state("TLE down", s_last_now_ms);
+        port_diag_tls();
+#endif
         port_close_upper();
     }
 }
@@ -594,6 +799,10 @@ static void port_close_upper(void)
 static void port_link_fail(uint32_t now_ms, uint32_t err)
 {
     s_last_error = err;
+#ifdef NET_TLS_DIAG
+    port_diag_state("TLE fail", now_ms);
+    port_diag_tls();
+#endif
     port_close_upper();
     /* TLS 失败/超时后 TCP 可能仍在，延迟 5 s 重启 01 net_link 状态机（重新 CWJAP/CIPSTART）。 */
     s_link_restart_pending = 1u;
@@ -631,6 +840,8 @@ static void port_start_tls(uint32_t now_ms)
     cfg.rng = rng_hw;
     cfg.time_ctx = &s_time;
     cfg.time_now = port_time_now;
+    cfg.mono_ctx = NULL;
+    cfg.mono_ms = port_mono_ms;
     cfg.handshake_timeout_ms = NET_TLS_DEFAULT_HANDSHAKE_TIMEOUT_MS;
 
     if (net_tls_init(&s_tls, &cfg) != 0)
@@ -643,7 +854,6 @@ static void port_start_tls(uint32_t now_ms)
 
 int net_board_port_init(void)
 {
-    net_time_backend_t tbe;
     net_board_ops_t bops;
     uint8_t slen = 0u;
     uint8_t hlen = 0u;
@@ -682,12 +892,13 @@ int net_board_port_init(void)
         s_last_error = (uint32_t)BSP_RTC_ERR_INIT;
         return -2;
     }
-    tbe.ctx = NULL;
-    tbe.rtc_get = be_rtc_get;
-    tbe.rtc_set = be_rtc_set;
-    tbe.marker_get = be_marker_get;
-    tbe.marker_set = be_marker_set;
-    net_time_init(&s_time, &tbe, (uint32_t)NET_CFG_TRUSTED_UNIX);
+    memset(&s_time_be, 0, sizeof(s_time_be));
+    s_time_be.ctx = NULL;
+    s_time_be.rtc_get = be_rtc_get;
+    s_time_be.rtc_set = be_rtc_set;
+    s_time_be.marker_get = be_marker_get;
+    s_time_be.marker_set = be_marker_set;
+    net_time_init(&s_time, &s_time_be, (uint32_t)NET_CFG_TRUSTED_UNIX);
     if (net_time_is_trusted(&s_time) != 0u)
     {
         sec = net_time_now(&s_time);
@@ -786,15 +997,22 @@ void net_board_port_loop(uint32_t now_ms)
     }
 
     /* 4) TCP 已通 → 业务就绪后启动 TLS 1.3 双向认证。 */
+    now_ms = (uint32_t)xTaskGetTickCount();
     if ((s_need_tls != 0u) && (net_link_tcp_up() != 0))
     {
         port_start_tls(now_ms);
     }
+    /* net_tls_init（证书/私钥解析等）耗时可达秒级：握手计时前重新取时基，
+     * 避免 8s 握手超时从陈旧起点计时而提前到期。 */
+    now_ms = (uint32_t)xTaskGetTickCount();
 
     /* 5) 推进 TLS 握手/收发；成功后把解密字节交 v6 会话引擎。 */
     if (s_tls_started != 0u)
     {
         int ts = net_tls_loop(&s_tls, now_ms);
+#ifdef NET_TLS_DIAG
+        port_diag_tls();
+#endif
         if (ts == NET_TLS_ESTABLISHED)
         {
             uint8_t plain[256];

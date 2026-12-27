@@ -210,12 +210,19 @@ export function createPki(certDir, opts) {
 }
 
 function cEscape(s) {
-  return String(s)
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\r/g, "\\r")
-    .replace(/\n/g, "\\n")
-    .replace(/\t/g, "\\t");
+  // 生成 C 字符串字面量：非 ASCII 字节（如中文 SSID）按 UTF-8 字节转成三位八进制转义，
+  // 使 ARMCC 5 在任意本地代码页下都能正确编译，且运行时字节与原 UTF-8 完全一致。
+  let out = "";
+  for (const b of Buffer.from(String(s), "utf8")) {
+    if (b === 0x5c) out += "\\\\";
+    else if (b === 0x22) out += '\\"';
+    else if (b === 0x0d) out += "\\r";
+    else if (b === 0x0a) out += "\\n";
+    else if (b === 0x09) out += "\\t";
+    else if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b);
+    else out += "\\" + b.toString(8).padStart(3, "0");
+  }
+  return out;
 }
 
 function readPem(p) {

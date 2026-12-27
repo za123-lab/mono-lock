@@ -43,6 +43,15 @@ static void sta_on_urc(void *ctx, esp_urc_t urc)
     }
 }
 
+static void sta_on_line(void *ctx, const char *line)
+{
+    net_esp_sta_t *sta = (net_esp_sta_t *)ctx;
+    if ((sta != NULL) && (sta->cb.on_line != NULL))
+    {
+        sta->cb.on_line(sta->cb.user, line);
+    }
+}
+
 static size_t sta_on_rx(void *ctx, const uint8_t *data, size_t len)
 {
     net_esp_sta_t *sta = (net_esp_sta_t *)ctx;
@@ -201,9 +210,20 @@ static void start_step(net_esp_sta_t *sta, uint32_t now_ms)
         }
         else if (sta->step == 1u)
         {
-            err = esp_at_cmd_cipmux_single(&sta->esp, now_ms, NET_ESP_AT_TIMEOUT_MS);
+            /* 先清掉 MCU 单独复位后 ESP 残留的旧 TCP 连接：实板 AT 1.5.4.1 在已有连接时
+             * 对 AT+CIPMUX=0 回 "link is builded" + ERROR，所以 CIPCLOSE 必须在 CIPMUX 之前。 */
+            err = esp_at_cmd_cipclose(&sta->esp, now_ms, NET_ESP_AT_TIMEOUT_MS);
         }
         else if (sta->step == 2u)
+        {
+            /* 用 CIPSTATUS 确认“确实没有连接”后才放行（空连接时 CIPCLOSE 只回通用 ERROR）。 */
+            err = esp_at_cmd_cipstatus(&sta->esp, now_ms, NET_ESP_AT_TIMEOUT_MS);
+        }
+        else if (sta->step == 3u)
+        {
+            err = esp_at_cmd_cipmux_single(&sta->esp, now_ms, NET_ESP_AT_TIMEOUT_MS);
+        }
+        else if (sta->step == 4u)
         {
             err = esp_at_cmd_cipmode(&sta->esp, 0, now_ms, NET_ESP_AT_TIMEOUT_MS);
         }
@@ -261,7 +281,17 @@ static void on_step_ok(net_esp_sta_t *sta, uint32_t now_ms)
         break;
 
     case NET_ESP_STA_CONFIGURING:
-        if (sta->step < 3u)
+        if (sta->step == 2u)
+        {
+            /* 只认明确的无连接状态：2=已获 IP 无连接、4=断开、5=未连 AP；3=仍有连接/未知一律判失败退避。 */
+            int st = esp_at_get_cip_status(&sta->esp);
+            if ((st != 2) && (st != 4) && (st != 5))
+            {
+                fail(sta, now_ms);
+                return;
+            }
+        }
+        if (sta->step < 5u)
         {
             sta->step++;
             start_step(sta, now_ms);
@@ -311,6 +341,7 @@ static void on_step_ok(net_esp_sta_t *sta, uint32_t now_ms)
 
     case NET_ESP_STA_TCP:
         sta->retry_ms = sta->cfg.retry_min_ms;
+        sta->link_lost = 0u; /* 新连接已建立：清掉 CIPCLOSE 阶段旧连接 CLOSED 的残留标记 */
         if (sta->cb.on_tcp != NULL)
         {
             sta->cb.on_tcp(sta->cb.user, 1);
@@ -343,7 +374,7 @@ int net_esp_sta_init(net_esp_sta_t *sta, const net_esp_sta_cfg_t *cfg, const net
     io.on_rx_data = sta_on_rx;
     io.on_cmd_done = sta_on_cmd_done;
     io.on_urc = sta_on_urc;
-    io.on_line = NULL;
+    io.on_line = sta_on_line;
     if (esp_at_init(&sta->esp, &io, sta) != ESP_OK)
     {
         return -1;
@@ -404,6 +435,14 @@ void net_esp_sta_loop(net_esp_sta_t *sta, uint32_t now_ms)
         sta->waiting = 0u;
         if (sta->last_res != ESP_RES_OK)
         {
+            if ((sta->state == NET_ESP_STA_CONFIGURING) && (sta->step == 1u) &&
+                (sta->last_res == ESP_RES_ERROR))
+            {
+                /* 实板采集：空连接时 AT+CIPCLOSE 只回通用 ERROR，转 CIPSTATUS 确认无连接后再放行。 */
+                sta->step = 2u;
+                start_step(sta, now_ms);
+                return;
+            }
             fail(sta, now_ms);
         }
         else

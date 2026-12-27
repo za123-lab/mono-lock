@@ -74,7 +74,12 @@ typedef struct
     void *time_ctx;
     uint32_t (*time_now)(void *time_ctx);
 
-    uint32_t handshake_timeout_ms; /* 0=默认 8000 ms */
+    /* 单调毫秒时基（可选；板端提供 xTaskGetTickCount，主机测试留空回退 loop 入参）。
+     * 用于在长耗时握手调用返回后取真实时间判定是否超时；握手计时起点在 init 入口。 */
+    void *mono_ctx;
+    uint32_t (*mono_ms)(void *mono_ctx);
+
+    uint32_t handshake_timeout_ms; /* 0=默认 8000 ms；从 net_tls_init 入口起算 */
 } net_tls_cfg_t;
 
 typedef struct net_tls
@@ -106,7 +111,45 @@ typedef struct net_tls
     uint8_t  cert_inited;
     uint8_t  conf_inited;
     uint8_t  ssl_inited;
+#ifdef NET_TLS_DIAG
+    /* 诊断构建专用计数（最终候选镜像不编译这些字段）。 */
+    uint32_t diag_conn;      /* 连接序号 */
+    uint32_t diag_now_ms;
+    uint16_t diag_req_len;   /* 本次 send 请求长度 */
+    uint16_t diag_tx_ok;     /* 本连接成功结算次数 */
+    uint32_t diag_rx_fed;    /* 本连接喂入字节 */
+#endif
 } net_tls_t;
+
+#ifdef NET_TLS_DIAG
+/*
+ * 诊断快照（docs/44 §3.1）：独立于会被释放的 TLS 上下文，每连接只记录首个异常，
+ * 另保留上一轮快照。只记录数字，不记录收发载荷明文/密文。
+ */
+typedef struct
+{
+    uint32_t conn;        /* 连接序号（每次 net_tls_init 递增） */
+    uint32_t now_ms;      /* 最近一次 net_tls_loop 的单调毫秒 */
+    int32_t  rc;          /* 完整有符号返回码 */
+    int32_t  hs_rc;       /* mbedtls_ssl_handshake 返回的完整 rc */
+    int32_t  io_rc;       /* 板端传输层原始返回（diag_note_io 回填） */
+    int8_t   reason;      /* 命中分支编号（见 net_tls.c tls_diag_record 注释） */
+    uint8_t  phase;       /* mbedtls 握手状态机阶段（ssl.private_state） */
+    uint8_t  tx_state;    /* 0..4 */
+    uint8_t  last_tx_ok;  /* 0xFF 未结算；1 成功；0 失败 */
+    uint16_t req_len;     /* 本次 send 请求长度 */
+    uint16_t tx_len;      /* 暂存长度 */
+    uint16_t rx_count;    /* 接收环剩余字节 */
+    uint32_t rx_fed;      /* 本连接累计喂入字节 */
+    uint16_t tx_ok;       /* 本连接累计 SEND OK 次数 */
+} net_tls_diag_t;
+
+/* 读取当前连接首个异常与上一轮快照；*seq 每次产生新快照递增（供打印去重）。 */
+void net_tls_diag_peek(net_tls_diag_t *cur, net_tls_diag_t *prev, uint32_t *seq);
+/* 板端传输层回填最近一次原始返回码 / 异步发送结果。 */
+void net_tls_diag_note_io(int rc);
+void net_tls_diag_note_tx(int ok);
+#endif
 
 /* 初始化内存池（幂等；首次调用前不得使用任何 mbedtls 接口）。 */
 void net_tls_mem_init(void);
