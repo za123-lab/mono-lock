@@ -59,14 +59,20 @@ static int br_fill(void *ctx, uint8_t *out, uint32_t len)
 
 /* ---------------- 02 普通码校验值 → 03 verifier ---------------- */
 
-/* 当 02 已配置普通码时，用其 selsalt+digest 构造 verifier；否则返回 0（全 0，不匹配任何码）。 */
-static int br_normal_verifier(const lock_access_t *acc, lock_pin_verifier_t *out)
+/* 当 02 已配置普通码时，用其 selsalt+digest 构造 verifier 并输出实际长度；
+ * 否则返回 0（全 0，不匹配任何码，*out_len=0）。 */
+static int br_normal_verifier(const lock_access_t *acc, lock_pin_verifier_t *out,
+                              uint8_t *out_len)
 {
+    if (out_len != NULL) { *out_len = 0u; }
     if (out == NULL) { return 0; }
     memset(out, 0, sizeof(*out));
     if ((acc == NULL) || (acc->pin_set == 0u)) { return 0; }
+    if ((acc->pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (acc->pin_len > (uint8_t)LOCK_PIN_MAX_LEN)) { return 0; }
     memcpy(out->bytes, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
     memcpy(&out->bytes[LOCK_ACCESS_PIN_SALT_LEN], acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN);
+    if (out_len != NULL) { *out_len = acc->pin_len; }
     return 1;
 }
 
@@ -85,6 +91,7 @@ static void br_to_access(const lock_pin_policy_snapshot_t *in, lock_access_polic
         out->items[i].expire_sec = in->items[i].expire_sec;
         out->items[i].max_uses = in->items[i].max_uses;
         out->items[i].left = in->items[i].left;
+        out->items[i].pin_len = in->items[i].pin_len;
         memcpy(out->items[i].verifier, in->items[i].verifier.bytes, LOCK_ACCESS_VERIFIER_BYTES);
     }
 }
@@ -102,6 +109,7 @@ static void br_from_access(const lock_access_policy_snapshot_t *in, lock_pin_pol
         out->items[i].expire_sec = in->items[i].expire_sec;
         out->items[i].max_uses = in->items[i].max_uses;
         out->items[i].left = in->items[i].left;
+        out->items[i].pin_len = in->items[i].pin_len;
         memcpy(out->items[i].verifier.bytes, in->items[i].verifier, LOCK_PIN_POLICY_VERIFIER_BYTES);
     }
 }
@@ -202,6 +210,7 @@ lock_pin_auth_decision_t lock_pin_bridge_authenticate(
 {
     lock_pin_verifier_t nv;
     const lock_pin_verifier_t *nvp = NULL;
+    uint8_t nlen = 0u;
     lock_pin_auth_result_t r;
     lock_access_rc_t crc;
 
@@ -212,9 +221,10 @@ lock_pin_auth_decision_t lock_pin_bridge_authenticate(
         return LOCK_PIN_AUTH_DENIED;
     }
 
-    if (br_normal_verifier(b->access, &nv) != 0) { nvp = &nv; }
+    if (br_normal_verifier(b->access, &nv, &nlen) != 0) { nvp = &nv; }
 
-    out->decision = lock_pin_policy_authorize(b->pin, digits, len, nvp, clock, auth, now_ms, &r);
+    out->decision = lock_pin_policy_authorize(b->pin, digits, len, nvp, nlen,
+                                              clock, auth, now_ms, &r);
     out->deny_reason = r.deny_reason;
     memcpy(out->ref, r.ref, sizeof(out->ref));
     out->left_before = r.left_before;
@@ -281,13 +291,14 @@ lock_pin_temp_status_t lock_pin_bridge_temp_add(
     lock_pin_temp_view_t local;
     lock_pin_temp_status_t st;
     lock_access_rc_t rc;
+    uint8_t nlen = 0u;
 
     if (store_rc != NULL) { *store_rc = LOCK_ACCESS_OK; }
     if ((b == NULL) || (b->pin == NULL) || (b->access == NULL)) { return LOCK_PIN_TEMP_ERR_PARAM; }
 
-    (void)br_normal_verifier(b->access, &nv); /* 未设普通码时为全 0，不误判重复 */
+    (void)br_normal_verifier(b->access, &nv, &nlen); /* 未设普通码时为全 0/nlen=0，不误判重复 */
     st = lock_pin_policy_temp_add(b->pin, pin_digits, pin_len, expire_sec, max_uses,
-                                  clock, &nv, &local);
+                                  clock, &nv, nlen, &local);
     if (st != LOCK_PIN_TEMP_OK)
     {
         return st;
@@ -338,6 +349,43 @@ int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled)
     {
         (void)lock_pin_bridge_load(b); /* 落盘失败：从 acc 回滚防窥设置 */
         return (int)rc;
+    }
+    return 0;
+}
+
+int lock_pin_bridge_normal_conflict(const lock_pin_bridge_t *b,
+                                    const uint8_t *digits, uint8_t len)
+{
+    uint8_t i;
+
+    if ((b == NULL) || (b->pin == NULL) || (digits == NULL))
+    {
+        return 1; /* 参数不可判定：保守拒绝 */
+    }
+    if ((len < (uint8_t)LOCK_PIN_MIN_LEN) || (len > (uint8_t)LOCK_PIN_MAX_LEN))
+    {
+        return 1;
+    }
+    for (i = 0u; i < b->pin->count; i++)
+    {
+        const lock_pin_temp_record_t *rec = &b->pin->items[i];
+
+        if (rec->pin_len > len)
+        {
+            /* 仍保存更长临时码且仅凭校验值不能排除“包含完整新普通码”：保守拒绝。 */
+            return 1;
+        }
+        if (rec->pin_len == len)
+        {
+            lock_pin_verifier_t v;
+
+            if ((br_vgen(NULL, digits, len, &v) != 0) &&
+                (memcmp(v.bytes, rec->verifier.bytes, sizeof(v.bytes)) == 0))
+            {
+                return 1; /* 与同长有效临时码同值 */
+            }
+        }
+        /* rec->pin_len < len：更短临时码不可能包含完整新普通码，不构成冲突。 */
     }
     return 0;
 }

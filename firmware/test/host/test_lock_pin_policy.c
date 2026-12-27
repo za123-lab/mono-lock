@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "lock_pin_policy.h"
+#include "lock_pin_limits.h"
 #include "lock_auth.h"
 #include "lock_deadline.h"
 #include "key_input.h"
@@ -107,7 +108,7 @@ static int test_verify(void *ctx, const lock_pin_verifier_t *verifier,
         return 0;
     }
     vc->verify_calls++;
-    if (len != (uint8_t)LOCK_PIN_LEN)
+    if ((len < (uint8_t)LOCK_PIN_MIN_LEN) || (len > (uint8_t)LOCK_PIN_MAX_LEN))
     {
         return 0;
     }
@@ -194,7 +195,8 @@ static int snapshot_equal(const lock_pin_policy_snapshot_t *a,
         }
         if ((a->items[i].expire_sec != b->items[i].expire_sec) ||
             (a->items[i].max_uses != b->items[i].max_uses) ||
-            (a->items[i].left != b->items[i].left))
+            (a->items[i].left != b->items[i].left) ||
+            (a->items[i].pin_len != b->items[i].pin_len))
         {
             return 0;
         }
@@ -277,11 +279,13 @@ typedef struct
     test_verifier_t verifier;
     test_random_t random;
     lock_pin_verifier_t normal_verifier;
+    uint8_t normal_len;
 } pin_fixture_t;
 
 static void fixture_init(pin_fixture_t *f, const char *normal_pin)
 {
-    uint8_t digits[LOCK_PIN_LEN];
+    uint8_t digits[LOCK_PIN_MAX_LEN];
+    uint8_t n;
 
     memset(f, 0, sizeof(*f));
     f->verifier.salt = 0u;
@@ -293,9 +297,10 @@ static void fixture_init(pin_fixture_t *f, const char *normal_pin)
     f->random.seq = 0u;
     lock_pin_policy_init(&f->policy, 0);
     lock_pin_policy_bind_ifaces(&f->policy, &f->vif, &f->rif);
-    CHECK(digits_of(normal_pin, digits, (uint8_t)sizeof(digits)) == (uint8_t)LOCK_PIN_LEN);
-    CHECK(test_generate(&f->verifier, digits, (uint8_t)LOCK_PIN_LEN,
-                        &f->normal_verifier) == 1);
+    n = digits_of(normal_pin, digits, (uint8_t)sizeof(digits));
+    CHECK((n >= (uint8_t)LOCK_PIN_MIN_LEN) && (n <= (uint8_t)LOCK_PIN_MAX_LEN));
+    f->normal_len = n;
+    CHECK(test_generate(&f->verifier, digits, n, &f->normal_verifier) == 1);
 }
 
 static lock_pin_temp_status_t fixture_add(pin_fixture_t *f, const char *pin,
@@ -303,11 +308,12 @@ static lock_pin_temp_status_t fixture_add(pin_fixture_t *f, const char *pin,
                                           const lock_pin_clock_t *clock,
                                           lock_pin_temp_view_t *created)
 {
-    uint8_t digits[LOCK_PIN_LEN];
+    uint8_t digits[LOCK_PIN_MAX_LEN];
     uint8_t n = digits_of(pin, digits, (uint8_t)sizeof(digits));
 
     return lock_pin_policy_temp_add(&f->policy, digits, n, expire_sec, max_uses,
-                                    clock, &f->normal_verifier, created);
+                                    clock, &f->normal_verifier, f->normal_len,
+                                    created);
 }
 
 static lock_pin_auth_decision_t fixture_auth(pin_fixture_t *f, const char *pin,
@@ -319,7 +325,8 @@ static lock_pin_auth_decision_t fixture_auth(pin_fixture_t *f, const char *pin,
     uint8_t n = digits_of(pin, digits, (uint8_t)sizeof(digits));
 
     return lock_pin_policy_authorize(&f->policy, digits, n,
-                                     &f->normal_verifier, clock, auth, now_ms, res);
+                                     &f->normal_verifier, f->normal_len,
+                                     clock, auth, now_ms, res);
 }
 
 static lock_pin_auth_decision_t fixture_auth_digits(pin_fixture_t *f,
@@ -330,7 +337,8 @@ static lock_pin_auth_decision_t fixture_auth_digits(pin_fixture_t *f,
                                                     lock_pin_auth_result_t *res)
 {
     return lock_pin_policy_authorize(&f->policy, digits, len,
-                                     &f->normal_verifier, clock, auth, now_ms, res);
+                                     &f->normal_verifier, f->normal_len,
+                                     clock, auth, now_ms, res);
 }
 
 /* 01 集成最小流程：授权 pending 导出→保存→confirm→（可选）lock_auth 成功。 */
@@ -437,17 +445,19 @@ static void test_normal_pin_exact_and_input_guards(void)
     CHECK(fixture_auth_digits(&f, d, n, &c, NULL, 1000u, &r) == LOCK_PIN_AUTH_DENIED);
     CHECK(r.deny_reason == LOCK_PIN_DENY_BAD_INPUT);
 
-    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, &f.normal_verifier, &c,
-                                    NULL, 1000u, NULL) == LOCK_PIN_AUTH_DENIED);
-    CHECK(lock_pin_policy_authorize(NULL, d, 6u, &f.normal_verifier, &c,
-                                    NULL, 1000u, &r) == LOCK_PIN_AUTH_DENIED);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, &f.normal_verifier,
+                                    f.normal_len, &c, NULL, 1000u, NULL)
+          == LOCK_PIN_AUTH_DENIED);
+    CHECK(lock_pin_policy_authorize(NULL, d, 6u, &f.normal_verifier,
+                                    f.normal_len, &c, NULL, 1000u, &r)
+          == LOCK_PIN_AUTH_DENIED);
 
     /* normal_verifier 为 NULL：普通码不可用，且不保存明文。 */
-    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, NULL, &c, NULL, 1000u, &r)
+    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, NULL, 0u, &c, NULL, 1000u, &r)
           == LOCK_PIN_AUTH_DENIED);
     CHECK(r.deny_reason == LOCK_PIN_DENY_NO_MATCH);
     digits_of("000123", d, (uint8_t)sizeof(d));
-    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, NULL, &c, NULL, 1000u, &r)
+    CHECK(lock_pin_policy_authorize(&f.policy, d, 6u, NULL, 0u, &c, NULL, 1000u, &r)
           == LOCK_PIN_AUTH_DENIED);
 
     /* 校验回调缺失：明确拒绝原因，不崩溃。 */
@@ -457,8 +467,9 @@ static void test_normal_pin_exact_and_input_guards(void)
 
         lock_pin_policy_init(&bare, 0);
         lock_pin_policy_bind_ifaces(&bare, NULL, NULL);
-        CHECK(lock_pin_policy_authorize(&bare, d, 6u, &f.normal_verifier, &c2,
-                                        NULL, 1000u, &r) == LOCK_PIN_AUTH_DENIED);
+        CHECK(lock_pin_policy_authorize(&bare, d, 6u, &f.normal_verifier,
+                                        f.normal_len, &c2, NULL, 1000u, &r)
+              == LOCK_PIN_AUTH_DENIED);
         CHECK(r.deny_reason == LOCK_PIN_DENY_VERIFIER);
     }
 }
@@ -740,16 +751,18 @@ static void test_b3_limited_unlimited_del_capacity(void)
     /* 必须提供普通码校验值以拒绝重号。 */
     digits_of("123321", code, (uint8_t)sizeof(code));
     CHECK(lock_pin_policy_temp_add(&f.policy, code, 6u, T0 + 3600u, 1u, &c,
-                                   NULL, NULL) == LOCK_PIN_TEMP_ERR_VERIFIER);
+                                   NULL, 0u, NULL) == LOCK_PIN_TEMP_ERR_VERIFIER);
     CHECK(lock_pin_policy_count(&f.policy) == 0u);
 
     /* 参数非法：长度、数字值。 */
     digits_of("123123", code, (uint8_t)sizeof(code));
     CHECK(lock_pin_policy_temp_add(&f.policy, code, 5u, T0 + 3600u, 1u, &c,
-                                   &f.normal_verifier, NULL) == LOCK_PIN_TEMP_ERR_PARAM);
+                                   &f.normal_verifier, f.normal_len, NULL)
+          == LOCK_PIN_TEMP_ERR_PARAM);
     code[5] = 11u;
     CHECK(lock_pin_policy_temp_add(&f.policy, code, 6u, T0 + 3600u, 1u, &c,
-                                   &f.normal_verifier, NULL) == LOCK_PIN_TEMP_ERR_PARAM);
+                                   &f.normal_verifier, f.normal_len, NULL)
+          == LOCK_PIN_TEMP_ERR_PARAM);
 
     /* 32 条有效项上限与 33 条 TEMP_FULL。 */
     lock_pin_policy_temp_clear(&f.policy);
@@ -762,17 +775,20 @@ static void test_b3_limited_unlimited_del_capacity(void)
         code[4] = (uint8_t)((i / 10u) % 10u);
         code[5] = (uint8_t)(i % 10u);
         CHECK(lock_pin_policy_temp_add(&f.policy, code, 6u, T0 + 3600u, 0u, &c,
-                                       &f.normal_verifier, &created) == LOCK_PIN_TEMP_OK);
+                                       &f.normal_verifier, f.normal_len, &created)
+              == LOCK_PIN_TEMP_OK);
     }
     CHECK(lock_pin_policy_count(&f.policy) == LOCK_PIN_POLICY_TEMP_MAX);
     digits_of("009999", code, (uint8_t)sizeof(code));
     CHECK(lock_pin_policy_temp_add(&f.policy, code, 6u, T0 + 3600u, 1u, &c,
-                                   &f.normal_verifier, NULL) == LOCK_PIN_TEMP_ERR_FULL);
+                                   &f.normal_verifier, f.normal_len, NULL)
+          == LOCK_PIN_TEMP_ERR_FULL);
     CHECK(lock_pin_policy_get(&f.policy, 0u, &view) == 1);
     strcpy(finite_ref, view.ref);
     CHECK(lock_pin_policy_temp_del(&f.policy, finite_ref) == LOCK_PIN_TEMP_OK);
     CHECK(lock_pin_policy_temp_add(&f.policy, code, 6u, T0 + 3600u, 1u, &c,
-                                   &f.normal_verifier, NULL) == LOCK_PIN_TEMP_OK);
+                                   &f.normal_verifier, f.normal_len, NULL)
+          == LOCK_PIN_TEMP_OK);
     CHECK(lock_pin_policy_count(&f.policy) == LOCK_PIN_POLICY_TEMP_MAX);
     lock_pin_policy_temp_clear(&f.policy);
 
@@ -884,7 +900,7 @@ static void test_b4_key_input_16_and_single_failure(void)
     fixture_init(&f, "012345");
     lock_pin_policy_set_peek(&f.policy, 1);
 
-    /* 逐键输入：前 16 位为 "012345" + 10 个 9；第 17 位被 KI_EV_FULL 忽略并提示已满。 */
+    /* 逐键输入：前 16 位为 "012345" + 10 个 9；第 17 位被 KI_EV_FULL 忽略并锁存溢出。 */
     key_input_init(&ki, now);
     for (i = 0u; i < 16u; i++)
     {
@@ -904,6 +920,27 @@ static void test_b4_key_input_16_and_single_failure(void)
     CHECK(key_input_len(&ki) == 16u);
     (void)key_input_tick(&ki, (uint8_t)KEYPAD_KEY_NONE, now, &kr);
     now += 20u;
+    /* 溢出后提交：整次拒绝（SUBMIT len=0，提交槽为空），不得用截断的前 16 位认证。 */
+    ev = (int)key_input_tick(&ki, (uint8_t)KEYPAD_KEY_HASH, now, &kr);
+    now += 20u;
+    CHECK(ev == (int)KI_EV_SUBMIT);
+    CHECK(kr.len == 0u);
+    CHECK(key_input_len(&ki) == 0u);
+    n = key_input_take_submit(&ki, taken, (uint8_t)sizeof(taken));
+    CHECK(n == 0);
+
+    /* 溢出拒绝后重新逐键输入合法 16 位（不再按第 17 位），正常提交并按防窥窗口认证。 */
+    for (i = 0u; i < 16u; i++)
+    {
+        uint8_t d = (i < 6u) ? (uint8_t)(i) : 9u;
+
+        ev = (int)key_input_tick(&ki, (uint8_t)((uint8_t)KEYPAD_KEY_0 + d), now, &kr);
+        now += 20u;
+        CHECK(ev == (int)KI_EV_APPEND);
+        (void)key_input_tick(&ki, (uint8_t)KEYPAD_KEY_NONE, now, &kr);
+        now += 20u;
+    }
+    CHECK(key_input_len(&ki) == 16u);
     ev = (int)key_input_tick(&ki, (uint8_t)KEYPAD_KEY_HASH, now, &kr);
     now += 20u;
     CHECK(ev == (int)KI_EV_SUBMIT);
@@ -912,7 +949,8 @@ static void test_b4_key_input_16_and_single_failure(void)
     CHECK(n == 16);
     CHECK(memcmp(taken, typed, 16u) == 0);
     CHECK(lock_pin_policy_authorize(&f.policy, taken, 16u, &f.normal_verifier,
-                                    &c, NULL, now, &r) == LOCK_PIN_AUTH_NORMAL);
+                                    f.normal_len, &c, NULL, now, &r)
+          == LOCK_PIN_AUTH_NORMAL);
     CHECK(r.peek_used == 1u);
 
     /* 一次提交只产生一次 DENIED/一次 lock_auth 失败，不因滑动窗口多次计错。 */
@@ -1057,10 +1095,11 @@ static void test_persistence_export_import_and_invalid(void)
 
 /* ---------------- 真实文件存储替身（POSIX 文件 I/O，验证 03 快照持久化） ---------------- */
 
-#define REAL_STORE_FILE       "/tmp/lock_pin_policy_03_store.dat"
-#define REAL_STORE_FILE_40    "/tmp/lock_pin_policy_03_store40.dat"
-#define REAL_STORE_FILE_REM   "/tmp/lock_pin_policy_03_remain.dat"
-#define REAL_STORE_MISSING    "/tmp/lock_pin_policy_03_no_such_dir/state.dat"
+#define REAL_STORE_DIR        "firmware/build/native/"
+#define REAL_STORE_FILE       REAL_STORE_DIR "lock_pin_policy_03_store.dat"
+#define REAL_STORE_FILE_40    REAL_STORE_DIR "lock_pin_policy_03_store40.dat"
+#define REAL_STORE_FILE_REM   REAL_STORE_DIR "lock_pin_policy_03_remain.dat"
+#define REAL_STORE_MISSING    REAL_STORE_DIR "lock_pin_policy_03_no_such_dir/state.dat"
 
 static void real_store_cleanup(const char *path)
 {
@@ -1114,6 +1153,10 @@ static int real_file_write(const char *path, const char *buf, uint32_t len,
         (void)remove(tmp);
         return 0;
     }
+#ifdef _WIN32
+    /* Windows C 运行库的 rename 不覆盖已存在目标；测试替身先移除旧目标。 */
+    (void)remove(path);
+#endif
     if (rename(tmp, path) != 0)
     {
         (void)remove(tmp);
@@ -1398,7 +1441,7 @@ static void test_snapshot_codec_edges(void)
 
     /* 版本/行数错误。 */
     memcpy(enc2, enc, (size_t)len + 1u);
-    enc2[2] = '2';
+    enc2[2] = '3'; /* LP3 未知版本 */
     CHECK(lock_pin_policy_snapshot_decode(&out, enc2, len) == 0);
     memcpy(enc2, enc, (size_t)len + 1u);
     p = strstr(enc2, "N 1\n");
@@ -1501,9 +1544,10 @@ static void test_real_file_finite_order_and_save_failure(void)
     /* 真实文件存在且包含完整字段/防窥设置，不含明文密码。 */
     CHECK(real_file_read(REAL_STORE_FILE, filebuf, (uint32_t)sizeof(filebuf), &filelen) == 1);
     CHECK(filelen > 0u);
-    CHECK(strncmp(filebuf, "LP1\n", 4u) == 0);
+    CHECK(strncmp(filebuf, "LP2\n", 4u) == 0);
     CHECK(strstr(filebuf, "K 1\n") != NULL);
     CHECK(strstr(filebuf, finite_ref) != NULL);
+    CHECK(strstr(filebuf, " 2 2 6 ") != NULL);
     CHECK(strstr(filebuf, "1700003600") != NULL);
     CHECK(strstr(filebuf, "123321") == NULL);
     CHECK(strstr(filebuf, "000123") == NULL);
@@ -1815,6 +1859,162 @@ static void test_real_file_remaining_uses_and_peek_restore(void)
     real_store_cleanup(REAL_STORE_FILE_REM);
 }
 
+/* B1：旧格式 LP1 固定向量兼容（docs/42 §3 B1）。
+ * 覆盖 K、N、R 行；自造固定 ref / 截止秒 / 次数 / 余量 / 32 字节 verifier 与固定时钟。
+ * 普通码 012345（盐 A1B2C3D4），有限临时码 004321（盐 11223344），不限临时码 009876（盐 55667788）。
+ * 文本与校验值常量在测试外按旧版替身算法一次性生成后写死；不由待测序列化器回生成。 */
+static void test_legacy_lp1_fixed_vector(void)
+{
+    static const char legacy[] =
+        "LP1\n"
+        "K 1\n"
+        "N 2\n"
+        "R t0123456789abcdef 1900000000 3 2 "
+        "44332211b915612a001d1f900000000000000000000000000000000000000000\n"
+        "R tfedcba9876543210 1900000000 0 0 "
+        "88776655af62228cf2b1b2490000000000000000000000000000000000000000\n";
+    static const char unknown[] = "LP3\nK 0\nN 0\n";
+    static const uint8_t normal_bytes[LOCK_PIN_POLICY_VERIFIER_BYTES] =
+    {
+        0xD4u, 0xC3u, 0xB2u, 0xA1u, 0xA5u, 0x31u, 0x89u, 0x74u,
+        0x20u, 0x4Fu, 0x91u, 0x24u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+    };
+    static const uint8_t temp_finite_bytes[LOCK_PIN_POLICY_VERIFIER_BYTES] =
+    {
+        0x44u, 0x33u, 0x22u, 0x11u, 0xB9u, 0x15u, 0x61u, 0x2Au,
+        0x00u, 0x1Du, 0x1Fu, 0x90u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+    };
+    static const uint8_t temp_unlim_bytes[LOCK_PIN_POLICY_VERIFIER_BYTES] =
+    {
+        0x88u, 0x77u, 0x66u, 0x55u, 0xAFu, 0x62u, 0x22u, 0x8Cu,
+        0xF2u, 0xB1u, 0xB2u, 0x49u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+    };
+    pin_fixture_t f;
+    lock_pin_policy_snapshot_t snap;
+    lock_pin_policy_snapshot_t out;
+    char enc[LOCK_PIN_POLICY_SNAPSHOT_MAX_BYTES];
+    uint32_t len = 0u;
+    uint8_t d[16];
+    uint8_t n;
+    lock_pin_clock_t c;
+    lock_pin_verifier_t normal;
+    lock_pin_auth_result_t r;
+    lock_pin_temp_view_t view;
+
+    printf("== B1 旧格式 LP1 固定向量兼容 ==\n");
+    CHECK(LOCK_PIN_MIN_LEN == 6u);
+    CHECK(LOCK_PIN_MAX_LEN == 12u);
+    CHECK(LOCK_PIN_DEFAULT_LEN == 6u);
+    CHECK(LOCK_PIN_INPUT_MAX == 16u);
+    CHECK(LOCK_PIN_TEXT_CAP == 13u);
+
+    CHECK(lock_pin_policy_snapshot_decode(&snap, legacy, (uint32_t)strlen(legacy)) == 1);
+    CHECK(snap.peek_enabled == 1u && snap.count == 2u);
+    CHECK(strcmp(snap.items[0].ref, "t0123456789abcdef") == 0);
+    CHECK(snap.items[0].expire_sec == 1900000000u);
+    CHECK(snap.items[0].max_uses == 3u && snap.items[0].left == 2u);
+    CHECK(memcmp(snap.items[0].verifier.bytes, temp_finite_bytes,
+                 LOCK_PIN_POLICY_VERIFIER_BYTES) == 0);
+    CHECK(strcmp(snap.items[1].ref, "tfedcba9876543210") == 0);
+    CHECK(snap.items[1].expire_sec == 1900000000u);
+    CHECK(snap.items[1].max_uses == 0u && snap.items[1].left == 0u);
+    CHECK(memcmp(snap.items[1].verifier.bytes, temp_unlim_bytes,
+                 LOCK_PIN_POLICY_VERIFIER_BYTES) == 0);
+
+    /* 旧格式仅按六位解释；再次写出使用 LP2 显式保存 pin_len=6，可无损往返。 */
+    CHECK(snap.items[0].pin_len == 6u && snap.items[1].pin_len == 6u);
+    CHECK(lock_pin_policy_snapshot_encode(&snap, enc, (uint32_t)sizeof(enc), &len) == 1);
+    CHECK(strncmp(enc, "LP2\n", 4u) == 0);
+    CHECK(strstr(enc, " 1900000000 3 2 6 44332211") != NULL);
+    CHECK(strstr(enc, " 1900000000 0 0 6 88776655") != NULL);
+    memset(&out, 0, sizeof(out));
+    CHECK(lock_pin_policy_snapshot_decode(&out, enc, len) == 1);
+    CHECK(snapshot_equal(&snap, &out) == 1);
+    memset(&out, 0, sizeof(out));
+    CHECK(lock_pin_policy_snapshot_decode(&out, unknown, (uint32_t)strlen(unknown)) == 0);
+
+    memset(&f, 0, sizeof(f));
+    f.verifier.salt = 0u;
+    f.vif.ctx = &f.verifier;
+    f.vif.generate = test_generate;
+    f.vif.verify = test_verify;
+    lock_pin_policy_init(&f.policy, 0);
+    lock_pin_policy_bind_ifaces(&f.policy, &f.vif, NULL);
+    memset(&normal, 0, sizeof(normal));
+    memcpy(normal.bytes, normal_bytes, sizeof(normal_bytes));
+
+    CHECK(lock_pin_policy_import(&f.policy, &snap) == 1);
+    CHECK(lock_pin_policy_peek(&f.policy) == 1);
+    CHECK(lock_pin_policy_count(&f.policy) == 2u);
+    CHECK(lock_pin_policy_get(&f.policy, 0u, &view) == 1);
+    CHECK(strcmp(view.ref, "t0123456789abcdef") == 0 && view.expire_sec == 1900000000u);
+    CHECK(view.max_uses == 3u && view.left == 2u);
+    CHECK(lock_pin_policy_get(&f.policy, 1u, &view) == 1);
+    CHECK(strcmp(view.ref, "tfedcba9876543210") == 0 && view.max_uses == 0u && view.left == 0u);
+
+    /* 普通码 012345 精确匹配（前导零）、错码与长度差异拒绝。 */
+    n = digits_of("012345", d, (uint8_t)sizeof(d));
+    c = clk(1899999990u, 1);
+    CHECK(n == (uint8_t)LOCK_PIN_DEFAULT_LEN);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_NORMAL);
+    CHECK(r.peek_used == 0u);
+    n = digits_of("012346", d, (uint8_t)sizeof(d));
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_DENIED);
+    CHECK(r.deny_reason == LOCK_PIN_DENY_NO_MATCH);
+
+    /* 有限临时码 004321：有效返回待扣 2->1；扣次确认后余量 1。 */
+    n = digits_of("004321", d, (uint8_t)sizeof(d));
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_TEMP_FINITE);
+    CHECK(strcmp(r.ref, "t0123456789abcdef") == 0 && r.left_before == 2u && r.left_after == 1u);
+    CHECK(lock_pin_policy_export(&f.policy, &r, &out) == 1);
+    CHECK(out.count == 2u && out.items[0].left == 1u);
+    CHECK(lock_pin_policy_confirm_use(&f.policy, &r) == 1);
+    CHECK(lock_pin_policy_get(&f.policy, 0u, &view) == 1 && view.left == 1u);
+
+    /* 不限次临时码 009876：可重复授权，余量恒为 0。 */
+    n = digits_of("009876", d, (uint8_t)sizeof(d));
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_TEMP_UNLIMITED);
+    CHECK(strcmp(r.ref, "tfedcba9876543210") == 0 && r.left_before == 0u && r.left_after == 0u);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_TEMP_UNLIMITED);
+
+    /* 临时码失效：到达截止秒与时钟失信均直接拒绝（不回退防窥）；普通码不受时钟影响。 */
+    n = digits_of("004321", d, (uint8_t)sizeof(d));
+    c = clk(1900000000u, 1);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_DENIED);
+    CHECK(r.deny_reason == LOCK_PIN_DENY_TEMP_EXPIRED);
+    c = clk(1899999990u, 0);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_DENIED);
+    CHECK(r.deny_reason == LOCK_PIN_DENY_TEMP_TIME_UNTRUSTED);
+    n = digits_of("012345", d, (uint8_t)sizeof(d));
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_NORMAL);
+
+    /* 防窥（K 1）：仅普通码按连续窗口匹配；临时码混入更长输入不命中。 */
+    c = clk(1899999990u, 1);
+    n = digits_of("9901234566", d, (uint8_t)sizeof(d));
+    CHECK(n == 10u);
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_NORMAL);
+    CHECK(r.peek_used == 1u);
+    n = digits_of("9900432166", d, (uint8_t)sizeof(d));
+    CHECK(lock_pin_policy_authorize(&f.policy, d, n, &normal, 6u, &c, NULL, 0u, &r) ==
+          LOCK_PIN_AUTH_DENIED);
+    CHECK(r.deny_reason == LOCK_PIN_DENY_NO_MATCH);
+}
+
 int main(void)
 {
     test_init_peek_default_and_persist();
@@ -1832,6 +2032,7 @@ int main(void)
     test_real_file_finite_order_and_save_failure();
     test_real_file_40_one_time_and_restart();
     test_real_file_remaining_uses_and_peek_restore();
+    test_legacy_lp1_fixed_vector();
 
     printf("test_lock_pin_policy: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

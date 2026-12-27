@@ -375,3 +375,52 @@ test("网页实际 Link 模块通过 v6 管理接口创建、查询和删除用�
     }
   });
 });
+
+test("长码 6～12 位经网关下发 Mock（声明 -p12），冲突拒绝与反向检查为 10", async () => {
+  await withServer({}, async ({ wsUrl }) => {
+    const c = await openWs(wsUrl);
+    await c.waitFor((m) => m.type === "hello");
+    c.send({ type: "login", password: "test-admin-passphrase" });
+    assert.equal((await c.waitFor((m) => m.type === "auth")).ok, true);
+    const expire = String(Math.floor(Date.now() / 1000) + 600);
+
+    // 12 位含前导零普通码完整下发
+    c.send({ type: "cmd", id: 1, cmd: "SETPW", args: ["001234567890"] });
+    assert.equal((await c.waitFor((m) => m.type === "reply" && m.id === 1)).ok, true);
+
+    // 非法长度仍为 7，不截断
+    c.send({ type: "cmd", id: 2, cmd: "SETPW", args: ["12345"] });
+    let r = await c.waitFor((m) => m.type === "reply" && m.id === 2);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 7);
+
+    // 临时码与普通码同值/包含 → 10
+    c.send({ type: "cmd", id: 3, cmd: "TEMPPW", args: ["ADD", "001234567890", expire, "1"] });
+    r = await c.waitFor((m) => m.type === "reply" && m.id === 3);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 10);
+
+    // 更短临时码（不包含普通码）可签发
+    c.send({ type: "cmd", id: 4, cmd: "TEMPPW", args: ["ADD", "0123456789", expire, "1"] });
+    assert.equal((await c.waitFor((m) => m.type === "reply" && m.id === 4)).ok, true);
+
+    // 改普通码：仍保存更长有效临时码 → 保守拒绝 10
+    c.send({ type: "cmd", id: 5, cmd: "SETPW", args: ["123456"] });
+    r = await c.waitFor((m) => m.type === "reply" && m.id === 5);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 10);
+
+    // 删除该临时码后可改六位普通码；再签发包含普通码的临时码 → 10
+    c.send({ type: "cmd", id: 6, cmd: "TEMPPW", args: ["0"] });
+    const item = await c.waitFor((m) => m.type === "reply" && m.id === 6);
+    c.send({ type: "cmd", id: 7, cmd: "TEMPPW", args: ["DEL", item.payload.ref] });
+    assert.equal((await c.waitFor((m) => m.type === "reply" && m.id === 7)).ok, true);
+    c.send({ type: "cmd", id: 8, cmd: "SETPW", args: ["123456"] });
+    assert.equal((await c.waitFor((m) => m.type === "reply" && m.id === 8)).ok, true);
+    c.send({ type: "cmd", id: 9, cmd: "TEMPPW", args: ["ADD", "9912345699", expire, "1"] });
+    r = await c.waitFor((m) => m.type === "reply" && m.id === 9);
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 10);
+    c.ws.close();
+  });
+});

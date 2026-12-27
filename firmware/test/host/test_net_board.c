@@ -267,11 +267,13 @@ int main(void)
     /* 1. 初始化参数校验。 */
     CHECK(net_board_init(&nb, "bad id", "0.4.0", &ops) != 0);
     CHECK(net_board_init(&nb, "lock-net-01", "0.4.0-mcu", &ops) == 0);
+    /* 固件标识过长（加 -p12 后缀后 >48）拒绝初始化。 */
+    CHECK(net_board_init(&nb, "lock-net-01", "0123456789012345678901234567890123456789012345", &ops) != 0);
 
-    /* 2. 连接建立：HELLO 首帧精确格式。 */
+    /* 2. 连接建立：HELLO 首帧精确格式（firmware 末尾声明 -p12 长码能力）。 */
     CHECK(net_board_connection_up(&nb, now) == 0);
     net_board_loop(&nb, now);
-    EXPECT(&f, "\x1e{\"v\":6,\"id\":1,\"kind\":\"request\",\"op\":\"HELLO\",\"payload\":{\"deviceId\":\"lock-net-01\",\"firmware\":\"0.4.0-mcu\"}}\n");
+    EXPECT(&f, "\x1e{\"v\":6,\"id\":1,\"kind\":\"request\",\"op\":\"HELLO\",\"payload\":{\"deviceId\":\"lock-net-01\",\"firmware\":\"0.4.0-mcu-p12\"}}\n");
 
     /* 3. HELLO 前收到 SYNC → 未就绪 6。 */
     seq = 1u;
@@ -391,6 +393,56 @@ int main(void)
     HAS(&f, "\"code\":13");
     CHECK(nb.stat_admin_fail == 1u);
 
+    /* 11b. 可变长度 PIN：12 位含前导零完整透传（不截断），5/13 位与非数字→code 7。 */
+    {
+        int submits_before = f.submit_count;
+        uint32_t inv_before = nb.stat_invalid;
+        char exp[160];
+
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"001234567890\",\"userId\":9}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(f.submit_count == submits_before + 1);
+        CHECK(strcmp(f.last_req.pin, "001234567890") == 0);
+        CHECK(f.last_req.user_id == 9u);
+        memset(&f.poll_res, 0, sizeof(f.poll_res));
+        f.poll_res.req_id = f.last_req.req_id;
+        f.poll_res.op = NET_BOARD_OP_PIN_SET;
+        f.poll_res.rc = 0;
+        f.poll_has = 1;
+        net_board_loop(&nb, now);
+        snprintf(exp, sizeof(exp),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"reply\",\"op\":\"SETPW\",\"payload\":{}}\n",
+                 (unsigned)seq);
+        EXPECT(&f, exp);
+
+        submits_before = f.submit_count;
+        inv_before = nb.stat_invalid;
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"12345\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, ""); /* 非法参数帧不得执行、续活或回显 */
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"1234567890123\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        seq++;
+        snprintf(line, sizeof(line),
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"12345a\"}}\n",
+                 (unsigned)seq);
+        feed(&nb, &f, line, now);
+        EXPECT(&f, "");
+        CHECK(nb.stat_invalid >= inv_before + 3u);
+        CHECK(f.submit_count == submits_before);
+    }
+
     /* 12. CARDADD：提交后等 ACCEPTED 才回 WAIT；录入期间其他指令 BUSY；FINAL 带真实 UID 发终态事件。 */
     {
         uint32_t cardadd_seq;
@@ -423,7 +475,7 @@ int main(void)
                  (unsigned)seq);
         feed(&nb, &f, line, now);
         HAS(&f, "\"v\":6");
-        CHECK(f.submit_count == 3); /* 仅前两次 SETPW + 本次 CARDADD，不因 BUSY 再提交 */
+        CHECK(f.submit_count == 4); /* 前三次 SETPW + 本次 CARDADD，不因 BUSY 再提交 */
         /* FINAL：真实 UID → 终态事件 OK（不再回 WAIT） */
         memset(&f.poll_res, 0, sizeof(f.poll_res));
         f.poll_res.req_id = f.last_req.req_id;
@@ -489,7 +541,7 @@ int main(void)
     f.poll_has = 1;
     net_board_loop(&nb, now);
     HAS(&f, "\"v\":6");
-    CHECK(nb.stat_admin_ok == 4u);
+    CHECK(nb.stat_admin_ok == 5u);
     seq++;
     snprintf(line, sizeof(line),
              "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPDEL\",\"payload\":{\"page\":999}}\n",
@@ -520,7 +572,7 @@ int main(void)
     f.poll_has = 1;
     net_board_loop(&nb, now);
     HAS(&f, "\"v\":6");
-    CHECK(nb.stat_admin_ok == 5u);
+    CHECK(nb.stat_admin_ok == 6u);
 
     /* 16. UNLOCK：经 rtos_admin op=7；ACCEPTED 忽略，FINAL 成功回 {}，-23 → BUSY 1。 */
     seq++;
@@ -609,7 +661,7 @@ int main(void)
     now += 1000u;
     CHECK(net_board_connection_up(&nb, now) == 0);
     net_board_loop(&nb, now);
-    EXPECT(&f, "\x1e{\"v\":6,\"id\":1,\"kind\":\"request\",\"op\":\"HELLO\",\"payload\":{\"deviceId\":\"lock-net-01\",\"firmware\":\"0.4.0-mcu\"}}\n");
+    EXPECT(&f, "\x1e{\"v\":6,\"id\":1,\"kind\":\"request\",\"op\":\"HELLO\",\"payload\":{\"deviceId\":\"lock-net-01\",\"firmware\":\"0.4.0-mcu-p12\"}}\n");
 
     /* 20. 首帧 8 s 超时 → fatal。 */
     net_board_loop(&nb, now + NET_BOARD_HELLO_TIMEOUT_MS);

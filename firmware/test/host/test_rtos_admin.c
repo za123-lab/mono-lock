@@ -27,7 +27,7 @@ static int g_sync_rc;
 static int g_begin_rc;
 static uint32_t g_exec_count;
 static uint8_t g_exec_ops[16];
-static char g_last_pin[8];
+static char g_last_pin[LOCK_PIN_TEXT_CAP];
 static uint32_t g_last_user;
 static uint16_t g_last_page;
 static uint8_t g_last_uid[10];
@@ -117,7 +117,7 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out)
     }
 }
 
-int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t user_id)
 {
     int ready;
 
@@ -132,9 +132,9 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t use
     }
     record_exec(LOCK_INTEG_ADMIN_OP_PIN_SET);
     memset(g_last_pin, 0, sizeof(g_last_pin));
-    if (pin6 != NULL)
+    if (pin_text != NULL)
     {
-        strncpy(g_last_pin, pin6, sizeof(g_last_pin) - 1u);
+        strncpy(g_last_pin, pin_text, sizeof(g_last_pin) - 1u);
     }
     g_last_user = user_id;
     return g_pin_rc;
@@ -302,10 +302,10 @@ static void test_unauthorized_and_guard(void)
     CHECK(g_guard_fn(g_guard_ctx, 0x1111u, 3u) == 0);
     CHECK(g_guard_fn(g_guard_ctx, 0x2222u, 1u) == 0);
 
-    /* 允许的 PIN_SET：强制 NUL 结尾并回填 req_id。 */
+    /* 允许的 PIN_SET：按实际长度（6～12 位）完整传递并回填 req_id。 */
     make_req(&req, 12u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
-    memset(req.pin, 'A', sizeof(req.pin)); /* 故意不带 NUL */
     memcpy(req.pin, "012345", 6u);
+    req.pin[6] = '\0';
     req.user_id = 7u;
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(0u);
@@ -314,6 +314,35 @@ static void test_unauthorized_and_guard(void)
     CHECK(strcmp(g_last_pin, "012345") == 0);
     CHECK(g_last_user == 7u);
     CHECK(g_exec_count == 1u && g_exec_ops[0] == LOCK_INTEG_ADMIN_OP_PIN_SET);
+
+    /* 12 位（含前导零）不截断，完整进入管理 API。 */
+    make_req(&req, 16u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "001234567890", 12u);
+    req.pin[12] = '\0';
+    req.user_id = 8u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.req_id == 16u && res.rc == 0);
+    CHECK(strcmp(g_last_pin, "001234567890") == 0);
+    CHECK(g_last_user == 8u);
+
+    /* 非法 PIN 文本在入队前拒绝，不截断、不为缺 NUL 的缓冲补零后放行。 */
+    make_req(&req, 17u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memset(req.pin, 'A', sizeof(req.pin)); /* 无 NUL：拒绝 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 18u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "12345", 5u);
+    req.pin[5] = '\0'; /* 5 位：拒绝 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 19u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "12345A", 6u);
+    req.pin[6] = '\0'; /* 非数字：拒绝 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 20u, 0x1111u, LOCK_INTEG_ADMIN_OP_PIN_SET);
+    memcpy(req.pin, "1234567890123", 13u); /* 13 位填满 13 字节无 NUL：拒绝，不截断为 12 位 */
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    CHECK(g_exec_count == 2u);
 
     /* 会话不匹配 / op 未授权 → -8，不执行。 */
     make_req(&req, 13u, 0x2222u, LOCK_INTEG_ADMIN_OP_PIN_SET);
@@ -325,7 +354,7 @@ static void test_unauthorized_and_guard(void)
     CHECK(rtos_admin_submit(&req) == 0);
     rtos_admin_input_poll(0u);
     CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_AUTH);
-    CHECK(g_exec_count == 1u);
+    CHECK(g_exec_count == 2u);
 
     /* 关闭不匹配会话不解绑；关闭匹配会话后解绑，后续拒绝。 */
     rtos_admin_session_close(0x2222u);

@@ -5,6 +5,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "lock_integ.h"
+#include "lock_pin_limits.h"
 
 /*
  * 01 总集成 · RTOS 共享接线（仅 LOCK_INTEG 构建）：
@@ -19,7 +20,7 @@
 
 #define RTOS_ADMIN_REQ_DEPTH      4u
 #define RTOS_ADMIN_UID_MAX        10u
-#define RTOS_ADMIN_PIN_CHARS      6u
+#define RTOS_ADMIN_PIN_CHARS      LOCK_PIN_MAX_LEN
 /* bit n = 允许操作号 n；bit1..bit7 = PIN_SET/USER_UNBIND/CARD_ENROLL/CARD_REVOKE/FP_ENROLL/FP_DELETE/REMOTE_UNLOCK */
 #define RTOS_ADMIN_OP_MASK_ALL    0x000000FEu
 
@@ -41,7 +42,7 @@ typedef struct
     uint16_t page;         /* FP_DELETE 使用 */
     uint8_t  uid[RTOS_ADMIN_UID_MAX]; /* CARD_REVOKE 使用 */
     uint8_t  uid_len;      /* CARD_REVOKE：4/7/10 */
-    char     pin[RTOS_ADMIN_PIN_CHARS + 1u]; /* PIN_SET：6 位数字 + NUL */
+    char     pin[RTOS_ADMIN_PIN_CHARS + 1u]; /* PIN_SET：6～12 位数字 + NUL */
 } rtos_admin_req_t;
 
 typedef struct

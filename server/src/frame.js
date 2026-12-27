@@ -1,4 +1,4 @@
-import { VERSION, adminPassword, pack, unpack } from "../../web/contract.mjs";
+import { VERSION, adminPassword, lockPinValid, pack, unpack } from "../../web/contract.mjs";
 export const ERR_NAMES = Object.freeze({
   1: "BUSY",
   2: "CARD_FAIL",
@@ -45,7 +45,7 @@ export const LOCK_STATE_TEXT = Object.freeze({
 // RFC 7464 子集。内部参数按位置校验，外部对象由 contract.mjs 编解码。
 export const MAX_BYTES = 2048;
 export const NO_AUTH_CMDS = new Set(["PING", "STAT"]);
-const pin = /^\d{6}$/;
+const pin = s => lockPinValid(s);
 export const uid = /^(?:[A-F0-9]{8}|[A-F0-9]{14}|[A-F0-9]{20})$/;
 export const MAX_USER_ID = 0xffffffff;
 export const user = s => /^[1-9]\d{0,9}$/.test(s) && Number(s) <= MAX_USER_ID;

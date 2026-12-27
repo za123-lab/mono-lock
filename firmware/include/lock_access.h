@@ -2,6 +2,7 @@
 #define LOCK_ACCESS_H
 
 #include <stdint.h>
+#include "lock_pin_limits.h"
 
 /*
  * lock_access — 人员权限、动态凭据、临时码策略与模拟持久化（纯 C，无 HAL / RTOS / 动态分配）。
@@ -43,7 +44,7 @@
 #define LOCK_ACCESS_MAX_USED_IDS 512u    /* 已分配 userId 历史（防复用），演示规模 */
 #define LOCK_ACCESS_NAME_BYTES   96u     /* 姓名 UTF-8 字节上限（≤24 码点，最宽 96 字节） */
 #define LOCK_ACCESS_NAME_POINTS  24u     /* 姓名码点上限（docs/04 §31） */
-#define LOCK_ACCESS_PIN_LEN      6u      /* 普通 PIN 六位 ASCII 数字 */
+#define LOCK_ACCESS_PIN_LEN      LOCK_PIN_DEFAULT_LEN /* 兼容旧名：默认/旧快照六位；实际长度见 pin_len */
 #define LOCK_ACCESS_UID_MAX      10u     /* UID 4/7/10 字节（docs/04 §2） */
 #define LOCK_ACCESS_PIN_SALT_LEN 4u
 #define LOCK_ACCESS_PIN_DIGEST_LEN 8u
@@ -126,6 +127,7 @@ typedef struct
     uint32_t expire_sec;             /* 截止 Unix 秒（0=不限） */
     uint8_t  max_uses;               /* 0=不限，1..255=有限 */
     uint8_t  left;                   /* 不限固定 0；有限为剩余次数 */
+    uint8_t  pin_len;                /* 临时码实际长度 6～12（LA1 旧记录按 6 解释） */
     uint8_t  verifier[LOCK_ACCESS_VERIFIER_BYTES]; /* 不可逆校验值（禁明文） */
 } lock_access_temp_record_t;
 
@@ -146,6 +148,7 @@ struct lock_access
     uint32_t pin_bound_user;         /* 普通 PIN 归属，0=未绑定（PWINFO） */
     uint8_t  pin_salt[LOCK_ACCESS_PIN_SALT_LEN];
     uint8_t  pin_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
+    uint8_t  pin_len;                /* 普通 PIN 实际长度 6～12（LA1 旧快照按 6，未设置也保持 6） */
     uint8_t  pin_set;
     uint8_t  admin_online;           /* 内存态，不序列化 */
     uint8_t  persistent;             /* 1=持久模式（init 时 store!=NULL）；0=显式内存演示 */

@@ -8,6 +8,9 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "sim_store.h"
 
@@ -91,8 +94,13 @@ static int sim_store_write(void *ctx, const char *buf, uint32_t len)
         return -1; /* 保留旧快照 */
     }
 
-    /* POSIX rename 覆盖目标为原子替换；失败时清理临时文件、保留旧快照，绝不先删旧文件。 */
+    /* POSIX rename 覆盖目标为原子替换；Windows C 运行库 rename 不覆盖已存在目标，
+     * 主机测试用 MoveFileEx 做等价替换。失败时清理临时文件、保留旧快照，绝不先删旧文件。 */
+#ifdef _WIN32
+    if (MoveFileExA(tmp, c->path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0)
+#else
     if (rename(tmp, c->path) != 0)
+#endif
     {
         (void)remove(tmp);
         return -1;

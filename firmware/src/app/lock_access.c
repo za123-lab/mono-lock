@@ -9,19 +9,21 @@
  *   - 人员删除回收槽位，编号进入 used_ids 历史不可复用；
  *   - 姓名按 UTF-8 码点（≤24）与合法字符集校验；ref 必须 't'+小写十六进制。
  *
- * 快照文本格式（LA1 版本，逐行 LF）：
- *   LA1                         版本行（必须为第一个非空行）
+ * 快照文本格式（LA2 版本，逐行 LF；另兼容读取旧 LA1）：
+ *   LA2                         版本行（必须为第一个非空行）
  *   NU <next_user_id>           本地分配高水位
  *   EC <event_cursor>           事件游标（接收端已提交游标）
  *   EL <last_id> <evicted_through> 设备事件号高水位（05 export/restore；旧快照缺省 0）
- *   PS <8hex salt> / PD <16hex> 普通 PIN 盐与摘要
+ *   PS <8hex salt> / PD <16hex> 普通 PIN 盐与摘要（按实际长度计算，兼容旧六位向量）
  *   PSET <0|1> / PB <user>      是否设置 PIN / PIN 归属
  *   PK <0|1>                    防窥开关
+ *   PL <pin_len>                普通 PIN 实际长度 6～12（LA1 旧快照按 6 解释）
  *   USED <userId>               已分配编号历史（每行一个，防复用）
  *   P <userId> <status> <name>  人员（name 在行尾，可含空格）
  *   C <UIDhex> <userId>         卡片（userId 0=未绑定）
  *   F <page> <userId>           指纹页号
- *   TR <ref> <expire> <max> <left> <verifier64hex>   临时码策略记录（含不可逆校验值）
+ *   TR <ref> <expire> <max> <left> <pin_len> <verifier64hex> 临时码策略记录
+ *                                （LA2 显式保存 pin_len；LA1 旧记录按 6 解释）
  */
 #include <stddef.h>
 #include <string.h>
@@ -163,6 +165,8 @@ static int temp_record_valid(const lock_access_temp_record_t *r)
     if (r == NULL) { return 0; }
     if (!ref_valid(r->ref)) { return 0; }
     if (r->expire_sec == 0u) { return 0; }
+    if ((r->pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (r->pin_len > (uint8_t)LOCK_PIN_MAX_LEN)) { return 0; }
     if (r->max_uses == 0u)
     {
         if (r->left != 0u) { return 0; } /* 不限次：left 恒为 0 */
@@ -341,6 +345,7 @@ static void demo_load(lock_access_t *acc)
     acc->event_cursor = 0u;
     memcpy(acc->pin_salt, s_demo_salt, LOCK_ACCESS_PIN_SALT_LEN);
     lock_access_pin_digest(s_demo_salt, s_demo_pin, (uint8_t)LOCK_ACCESS_PIN_LEN, acc->pin_digest);
+    acc->pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
     acc->pin_set = 1u;
     acc->pin_bound_user = 0u;
     acc->admin_online = 0u;
@@ -428,10 +433,16 @@ lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
     char tmp[256];
     char hex[LOCK_ACCESS_VERIFIER_BYTES * 2u + 1u];
     int n;
+    uint8_t plen;
 
     if ((acc == NULL) || (buf == NULL) || (cap == 0u)) { return LOCK_ACCESS_ERR_ARG; }
+    plen = (acc->pin_len == 0u) ? (uint8_t)LOCK_PIN_DEFAULT_LEN : acc->pin_len;
+    if ((plen < (uint8_t)LOCK_PIN_MIN_LEN) || (plen > (uint8_t)LOCK_PIN_MAX_LEN))
+    {
+        return LOCK_ACCESS_ERR_FORMAT;
+    }
 
-    p = ap_str(buf, cap, p, "LA1\n");
+    p = ap_str(buf, cap, p, "LA2\n");
     n = snprintf(tmp, sizeof(tmp), "NU %lu\n", (unsigned long)acc->next_user_id);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
     n = snprintf(tmp, sizeof(tmp), "EC %llu\n", (unsigned long long)acc->event_cursor);
@@ -446,9 +457,9 @@ lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
     hex_to_str(acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN, hex);
     n = snprintf(tmp, sizeof(tmp), "PD %s\n", hex);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
-    n = snprintf(tmp, sizeof(tmp), "PSET %u\nPB %lu\nPK %u\n",
+    n = snprintf(tmp, sizeof(tmp), "PSET %u\nPB %lu\nPK %u\nPL %u\n",
                  (unsigned)acc->pin_set, (unsigned long)acc->pin_bound_user,
-                 (unsigned)acc->peek_enabled);
+                 (unsigned)acc->peek_enabled, (unsigned)plen);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
 
     for (i = 0u; i < acc->used_count; i++)
@@ -479,10 +490,16 @@ lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
     for (i = 0u; i < acc->policy_count; i++)
     {
         const lock_access_temp_record_t *t = &acc->policy[i];
+        uint8_t tlen = (t->pin_len == 0u) ? (uint8_t)LOCK_PIN_DEFAULT_LEN : t->pin_len;
+
+        if ((tlen < (uint8_t)LOCK_PIN_MIN_LEN) || (tlen > (uint8_t)LOCK_PIN_MAX_LEN))
+        {
+            return LOCK_ACCESS_ERR_FORMAT;
+        }
         hex_to_str(t->verifier, LOCK_ACCESS_VERIFIER_BYTES, hex);
-        n = snprintf(tmp, sizeof(tmp), "TR %s %lu %u %u %s\n", t->ref,
+        n = snprintf(tmp, sizeof(tmp), "TR %s %lu %u %u %u %s\n", t->ref,
                      (unsigned long)t->expire_sec, (unsigned)t->max_uses,
-                     (unsigned)t->left, hex);
+                     (unsigned)t->left, (unsigned)tlen, hex);
         if (n > 0) { p = ap_str(buf, cap, p, tmp); }
     }
 
@@ -540,8 +557,8 @@ static void copy_name(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
-/* 返回 0=成功，-1=记录非法（格式错误）。 */
-static int parse_line(lock_access_t *acc, const char *line)
+/* 返回 0=成功，-1=记录非法（格式错误）。legacy=1 表示读取旧 LA1（PIN 与临时码仅六位）。 */
+static int parse_line(lock_access_t *acc, const char *line, int legacy)
 {
     const char *q;
 
@@ -580,6 +597,19 @@ static int parse_line(lock_access_t *acc, const char *line)
     {
         q = line + 3;
         acc->peek_enabled = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u);
+        return 0;
+    }
+    if (strncmp(line, "PL ", 3u) == 0)
+    {
+        uint32_t plen;
+        if (legacy != 0) { return -1; } /* 旧 LA1 不应出现 PL 行 */
+        q = line + 3;
+        plen = parse_u32_field(&q);
+        if ((plen < (uint32_t)LOCK_PIN_MIN_LEN) || (plen > (uint32_t)LOCK_PIN_MAX_LEN))
+        {
+            return -1;
+        }
+        acc->pin_len = (uint8_t)plen;
         return 0;
     }
 
@@ -650,6 +680,7 @@ static int parse_line(lock_access_t *acc, const char *line)
         uint32_t expire;
         uint32_t maxu;
         uint32_t left;
+        uint32_t plen;
         lock_access_temp_record_t rec;
         q = line + 3;
         while ((*q != '\0') && (*q != ' ') && (k < (uint32_t)LOCK_ACCESS_TEMP_REF_LEN)) { ref[k++] = *q++; }
@@ -657,12 +688,25 @@ static int parse_line(lock_access_t *acc, const char *line)
         expire = parse_u32_field(&q);
         maxu = parse_u32_field(&q);
         left = parse_u32_field(&q);
+        if (legacy != 0)
+        {
+            plen = (uint32_t)LOCK_PIN_DEFAULT_LEN;
+        }
+        else
+        {
+            plen = parse_u32_field(&q);
+            if ((plen < (uint32_t)LOCK_PIN_MIN_LEN) || (plen > (uint32_t)LOCK_PIN_MAX_LEN))
+            {
+                return -1;
+            }
+        }
         if ((k == 0u) || (maxu > 255u) || (left > 255u)) { return -1; }
         memset(&rec, 0, sizeof(rec));
         memcpy(rec.ref, ref, k + 1u);
         rec.expire_sec = expire;
         rec.max_uses = (uint8_t)maxu;
         rec.left = (uint8_t)left;
+        rec.pin_len = (uint8_t)plen;
         while (*q == ' ') { q++; }
         parse_hex_bytes(q, rec.verifier, LOCK_ACCESS_VERIFIER_BYTES);
         if (!temp_record_valid(&rec)) { return -1; } /* 与 03 校验一致 */
@@ -683,6 +727,8 @@ lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, ui
     int first = 1;
     int ok = 1;
     int seen_nu = 0;
+    int seen_pl = 0;
+    int legacy = 0;
 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     store = acc->store;
@@ -711,19 +757,39 @@ lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, ui
 
             if (first != 0)
             {
-                if (strcmp(line, "LA1") != 0) { return LOCK_ACCESS_ERR_FORMAT; } /* 版本不符 */
+                if (strcmp(line, "LA1") == 0)
+                {
+                    legacy = 1;
+                    s_parse_tmp.pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
+                }
+                else if (strcmp(line, "LA2") == 0)
+                {
+                    legacy = 0;
+                }
+                else
+                {
+                    return LOCK_ACCESS_ERR_FORMAT; /* 版本不符 */
+                }
                 first = 0;
                 continue;
             }
             if (strncmp(line, "NU ", 3u) == 0) { seen_nu = 1; }
-            if (parse_line(&s_parse_tmp, line) != 0) { ok = 0; break; }
+            if (strncmp(line, "PL ", 3u) == 0) { seen_pl = 1; }
+            if (parse_line(&s_parse_tmp, line, legacy) != 0) { ok = 0; break; }
         }
     }
 
     if (first != 0) { return LOCK_ACCESS_ERR_FORMAT; } /* 空/无版本行 */
 
-    /* 仅版本行（无 NU 结构行）= 截断快照须拒绝；合法空凭据清单含 NU 行才算有效。 */
+    /* 仅版本行（无 NU 结构行）= 截断快照须拒绝；合法空凭据清单含 NU 行才算有效。
+     * LA2 必须显式含 PL 行；LA1 旧快照一律按六位解释。 */
     if ((ok == 0) || (seen_nu == 0)) { return LOCK_ACCESS_ERR_FORMAT; }
+    if ((legacy == 0) && (seen_pl == 0)) { return LOCK_ACCESS_ERR_FORMAT; }
+    if ((s_parse_tmp.pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (s_parse_tmp.pin_len > (uint8_t)LOCK_PIN_MAX_LEN))
+    {
+        return LOCK_ACCESS_ERR_FORMAT;
+    }
 
     /* 解析成功：替换 acc，保留 store 与调用方的 admin 状态（重置为 0）。 */
     s_parse_tmp.store = store;
@@ -1151,7 +1217,10 @@ lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, 
 
     if ((acc == NULL) || (digits == NULL)) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
-    if (len != (uint8_t)LOCK_ACCESS_PIN_LEN) { return LOCK_ACCESS_ERR_ARG; }
+    if ((len < (uint8_t)LOCK_PIN_MIN_LEN) || (len > (uint8_t)LOCK_PIN_MAX_LEN))
+    {
+        return LOCK_ACCESS_ERR_ARG;
+    }
     for (i = 0u; i < len; i++) { if (digits[i] > 9u) { return LOCK_ACCESS_ERR_ARG; } }
     if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
 
@@ -1160,6 +1229,7 @@ lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, 
         memcpy(acc->pin_salt, s_demo_salt, LOCK_ACCESS_PIN_SALT_LEN);
     }
     lock_access_pin_digest(acc->pin_salt, digits, len, acc->pin_digest);
+    acc->pin_len = len;
     acc->pin_set = 1u;
     acc->pin_bound_user = user_id;
     return LOCK_ACCESS_OK;
@@ -1190,7 +1260,10 @@ int lock_access_pin_verify(const lock_access_t *acc, const uint8_t *digits, uint
     uint8_t d[LOCK_ACCESS_PIN_DIGEST_LEN];
 
     if ((acc == NULL) || (digits == NULL)) { return 0; }
-    if ((acc->pin_set == 0u) || (len != (uint8_t)LOCK_ACCESS_PIN_LEN)) { return 0; }
+    if ((acc->pin_set == 0u) ||
+        (acc->pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (acc->pin_len > (uint8_t)LOCK_PIN_MAX_LEN)) { return 0; }
+    if (len != acc->pin_len) { return 0; }
     lock_access_pin_digest(acc->pin_salt, digits, len, d);
     if (memcmp(d, acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN) != 0) { return 0; }
     if (out_user_id != NULL) { *out_user_id = acc->pin_bound_user; }

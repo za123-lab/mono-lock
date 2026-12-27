@@ -80,7 +80,7 @@ int main(void)
         lock_pin_policy_bind_ifaces(&pol, &vif, &rif);
         (void)vgen(NULL, plain, 6u, &nv); /* 普通码校验值（与 02 同摘要算法） */
         clk.unix_sec = 1000u; clk.trusted = 1u;
-        CK(lock_pin_policy_temp_add(&pol, one, 6u, 2000u, 1u, &clk, &nv, &created) == LOCK_PIN_TEMP_OK);
+        CK(lock_pin_policy_temp_add(&pol, one, 6u, 2000u, 1u, &clk, &nv, 6u, &created) == LOCK_PIN_TEMP_OK);
         CK(lock_pin_policy_count(&pol) >= 1u);
     }
 

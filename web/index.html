@@ -360,8 +360,8 @@
             </div>
             <form class="form-row" id="form-setpw">
               <label class="field">
-                <span class="field__label">新用户密码（6 位数字）</span>
-                <input class="input input--mono" id="inp-setpw" inputmode="numeric" maxlength="6" autocomplete="off" />
+                <span class="field__label">新用户密码（6～12 位数字）</span>
+                <input class="input input--mono" id="inp-setpw" inputmode="numeric" autocomplete="off" />
               </label>
               <label class="field">
                 <span class="field__label">关联用户（可选）</span>
@@ -397,7 +397,7 @@
               <h3>防窥密码</h3>
             </div>
             <p class="empty" style="padding: 0">
-              开启后，本地输入最长 16 位数字，只要其中连续 6 位命中用户密码即可开锁。仅对用户密码生效，临时密码仍要求精确 6 位，管理员口令单独校验。
+              开启后，本地输入最长 16 位数字，只要其中按用户密码的真实长度连续命中用户密码即可开锁。仅对用户密码生效，临时密码仍要求精确匹配（6～12 位），管理员口令单独校验。
             </p>
 
             <div class="switch-row">
@@ -649,8 +649,8 @@
             </div>
             <form class="form-row" id="form-temp">
               <label class="field">
-                <span class="field__label">6 位密码</span>
-                <input class="input input--mono" id="inp-temp-pw" inputmode="numeric" maxlength="6" placeholder="留空随机生成" />
+                <span class="field__label">临时密码（6～12 位数字，留空随机生成六位）</span>
+                <input class="input input--mono" id="inp-temp-pw" inputmode="numeric" placeholder="留空随机生成" />
               </label>
               <label class="field">
                 <span class="field__label">有效期至</span>

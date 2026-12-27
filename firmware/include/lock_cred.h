@@ -2,6 +2,7 @@
 #define LOCK_CRED_H
 
 #include <stdint.h>
+#include "lock_pin_limits.h"
 
 /*
  * 本地凭据比对与运行时凭据表（纯 C，无 HAL / RTOS / 动态分配，主机可直接单测）。
@@ -15,17 +16,18 @@
  * 演示凭据的修改与批量维护见 lock_demo_config.c 顶部注释；本模块不含任何明文日志或回显。
  */
 
-#define LOCK_PIN_LEN 6u          /* PIN 六位数字 0..9，保留前导零（docs/04 §2） */
+#define LOCK_PIN_LEN LOCK_PIN_DEFAULT_LEN /* 兼容旧名：默认/演示六位；匹配以 entry.len 为准 */
 #define LOCK_CARD_UID_LEN 4u     /* 本项目现用 4 字节 UID 卡（7/10 字节级联卡本版拒绝） */
 
 /* 运行时凭据表容量（仅上限，非法/超量由上层拒绝）。 */
 #define LOCK_CRED_MAX_PINS  4u
 #define LOCK_CRED_MAX_CARDS 16u
 
-/* 一条 PIN 凭据：digits 为 0..9 的一位（不是 ASCII），valid=1 表示启用。 */
+/* 一条 PIN 凭据：digits 为 0..9 的一位（不是 ASCII），len 为实际长度 6～12，valid=1 表示启用。 */
 typedef struct
 {
-    uint8_t digits[LOCK_PIN_LEN];
+    uint8_t digits[LOCK_PIN_MAX_LEN];
+    uint8_t len;
     uint8_t valid;
 } lock_cred_pin_entry_t;
 
@@ -63,7 +65,7 @@ void lock_cred_set_table(const lock_cred_table_t *t);
 /* 只读取得当前生效的凭据表（若从未设置过，会先加载演示初始配置）。返回内部只读指针。 */
 const lock_cred_table_t *lock_cred_get_table(void);
 
-/* digits[i] 为 0..9 的一位；长度恰为 LOCK_PIN_LEN 且命中任一有效 PIN 才返回 1。 */
+/* digits[i] 为 0..9 的一位；len 为 6～12 且与某项有效 PIN 的实际长度、逐位均一致才返回 1。 */
 int lock_cred_pin_match(const uint8_t *digits, uint8_t len);
 
 /* uid_len 恰为 LOCK_CARD_UID_LEN 且命中任一有效卡才返回 1；其他长度（7/10 字节等）一律 0。 */

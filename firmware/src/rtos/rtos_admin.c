@@ -213,6 +213,30 @@ int rtos_admin_submit(const rtos_admin_req_t *req)
         g_rtos_admin_req_reject++;
         return RTOS_ADMIN_LINK_ERR_ARG;
     }
+    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET)
+    {
+        /* 入队前校验 PIN 文本完整性与 6～12 位数字，禁止截断或接受未结束字符串。 */
+        uint8_t n = 0u;
+        uint8_t i;
+
+        while ((n <= (uint8_t)RTOS_ADMIN_PIN_CHARS) && (req->pin[n] != '\0'))
+        {
+            n++;
+        }
+        if ((n < (uint8_t)LOCK_PIN_MIN_LEN) || (n > (uint8_t)RTOS_ADMIN_PIN_CHARS))
+        {
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
+        }
+        for (i = 0u; i < n; i++)
+        {
+            if ((req->pin[i] < '0') || (req->pin[i] > '9'))
+            {
+                g_rtos_admin_req_reject++;
+                return RTOS_ADMIN_LINK_ERR_ARG;
+            }
+        }
+    }
 
     taskENTER_CRITICAL();
     if (s_inflight < RTOS_ADMIN_REQ_DEPTH)
@@ -370,7 +394,7 @@ void rtos_admin_input_poll(uint32_t now_ms)
     {
         char pin[RTOS_ADMIN_PIN_CHARS + 1u];
 
-        memcpy(pin, req.pin, RTOS_ADMIN_PIN_CHARS);
+        memcpy(pin, req.pin, sizeof(pin));
         pin[RTOS_ADMIN_PIN_CHARS] = '\0';
         rc = lock_integ_admin_pin_set(req.session_id, pin, req.user_id);
         memset(pin, 0, sizeof(pin));

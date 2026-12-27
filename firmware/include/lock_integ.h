@@ -81,7 +81,7 @@ void lock_integ_set_dnd(uint8_t mode);
  * 返回 0=成功；>0=03 lock_pin_temp_status_t 业务错误；<0=lock_access_rc_t 存储/状态错误。
  * 默认 NULL store 演示路径禁止签发（返回 -5 LOCK_ACCESS_ERR_STORE）。
  */
-int lock_integ_temp_add(const char *pin6, uint32_t expire_sec, uint16_t max_uses,
+int lock_integ_temp_add(const char *pin_text, uint32_t expire_sec, uint16_t max_uses,
                         char *ref_out, uint32_t ref_cap);
 int lock_integ_temp_del(const char *ref);
 int lock_integ_set_peek(int enabled);
@@ -118,7 +118,7 @@ int lock_integ_random_bound(void);   /* 1=已显式绑定随机源 */
  */
 typedef enum
 {
-    LOCK_INTEG_ADMIN_OP_PIN_SET = 1,      /* 改普通密码（6 位数字，保留前导零） */
+    LOCK_INTEG_ADMIN_OP_PIN_SET = 1,      /* 改普通密码（6～12 位数字，保留前导零） */
     LOCK_INTEG_ADMIN_OP_USER_UNBIND = 2,  /* 用户解绑：仅清归属，卡/指纹/PIN 本体保留 */
     LOCK_INTEG_ADMIN_OP_CARD_ENROLL = 3,  /* 从读卡器登记一张卡 */
     LOCK_INTEG_ADMIN_OP_CARD_REVOKE = 4,  /* 撤销一张卡的权限（删除卡本体） */
@@ -171,7 +171,7 @@ int lock_integ_event_reserve(uint64_t *id_out);
 void lock_integ_admin_status(lock_integ_admin_status_t *out);
 
 /* 同步管理操作：返回 0 成功；负值为 lock_access_rc_t 或 LOCK_INTEG_ADMIN_ERR_*。 */
-int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id);
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t user_id);
 int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id);
 int lock_integ_admin_card_revoke(uint32_t session_id, const uint8_t *uid, uint8_t uid_len);
 /* 管理员授权远程开锁：守卫校验 op=7；仅待机且无异步管理操作时受理，经 integ_attempt 走

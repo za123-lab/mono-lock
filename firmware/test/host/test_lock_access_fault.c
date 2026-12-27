@@ -135,6 +135,7 @@ static void snap_add(lock_access_policy_snapshot_t *s, const char *ref, uint32_t
     t->expire_sec = expire;
     t->max_uses = maxu;
     t->left = left;
+    t->pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
     for (i = 0u; i < LOCK_ACCESS_VERIFIER_BYTES; i++) { t->verifier[i] = (uint8_t)(seed + i); }
     s->count++;
 }

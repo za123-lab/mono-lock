@@ -64,7 +64,8 @@ int lock_cred_pin_match(const uint8_t *digits, uint8_t len)
     uint8_t j;
     uint8_t n;
 
-    if ((digits == NULL) || (len != (uint8_t)LOCK_PIN_LEN))
+    if ((digits == NULL) || (len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (len > (uint8_t)LOCK_PIN_MAX_LEN))
     {
         return 0;
     }
@@ -76,15 +77,22 @@ int lock_cred_pin_match(const uint8_t *digits, uint8_t len)
     }
     for (i = 0u; i < n; i++)
     {
+        const lock_cred_pin_entry_t *e = &s_table.pins[i];
         int match = 1;
 
-        if (s_table.pins[i].valid == 0u)
+        if (e->valid == 0u)
         {
             continue;
         }
-        for (j = 0u; j < (uint8_t)LOCK_PIN_LEN; j++)
+        if ((e->len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+            (e->len > (uint8_t)LOCK_PIN_MAX_LEN) ||
+            (e->len != len))
         {
-            if (digits[j] != s_table.pins[i].digits[j])
+            continue;
+        }
+        for (j = 0u; j < len; j++)
+        {
+            if (digits[j] != e->digits[j])
             {
                 match = 0;
                 break;
@@ -140,7 +148,7 @@ int lock_cred_card_match(const uint8_t *uid, uint8_t uid_len)
 
 const char *lock_cred_pin_hint(void)
 {
-    return "PIN=6 digits (default see docs)";
+    return "PIN=6..12 digits (default 6, see docs)";
 }
 #endif
 

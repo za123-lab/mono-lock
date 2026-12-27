@@ -3,10 +3,18 @@ import tls from "node:tls";
 import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { LineSplitter, decode, encode, ERR_NAMES, replyMatchesRequest } from "./frame.js";
+import { LOCK_PIN_DEFAULT_LEN, lockPinValid } from "../../web/contract.mjs";
 import { log } from "./log.js";
 
 /** 握手/校准阶段也允许的指令；其余管理指令必须等 STAT 校准完成（ready）。 */
 const READY_FREE_CMDS = new Set(["HELLO", "SYNC", "STAT", "TIME", "PING"]);
+
+/**
+ * 长码能力后缀（docs/04 §2、docs/42 §4）：
+ * 仅通过认证 HELLO 的 firmware 标识末尾是否带该后缀判定设备支持 6～12 位 PIN；
+ * 不凭协议版本 v6、浏览器自报或旧连接残留能力放开。断开/换机时 info 清空即清除能力。
+ */
+export const LONG_PIN_FW_SUFFIX = "-p12";
 
 export class DeviceLink extends EventEmitter {
   constructor(cfg) {
@@ -102,6 +110,7 @@ export class DeviceLink extends EventEmitter {
       if (this.socket !== socket) return;
       log.warn("NET", "设备断开");
       this.socket = null;
+      this.info = null; /* 断开即清除固件能力，重连必须重新 HELLO 确认 */
       this.online = false;
       this.handshaken = false;
       this.adminSessionAt = 0;
@@ -145,12 +154,19 @@ export class DeviceLink extends EventEmitter {
 
   get ready() { return this.handshaken && this.syncDone && this.calibrated === true; }
 
+  /** 当前连接是否声明支持 6～12 位 PIN（仅认证 HELLO 的固件标识后缀；断开/换机清除）。 */
+  get supportsLongPin() {
+    return Boolean(this.online && this.handshaken &&
+      typeof this.info?.fw === "string" && this.info.fw.endsWith(LONG_PIN_FW_SUFFIX));
+  }
+
   state() {
     return {
       online: this.online,
       ready: this.ready,
       fw: this.info?.fw ?? null,
       proto: this.info?.proto ?? null,
+      pinLong: this.supportsLongPin,
       lastSeen: this.lastSeen,
       state: this.stat.state,
       cards: this.stat.cards,
@@ -301,6 +317,13 @@ export class DeviceLink extends EventEmitter {
     if (!this.ready && !READY_FREE_CMDS.has(cmd))
       return {ok:false,code:6,msg:"设备未就绪"};
     if (cmd === "HELLO") return {ok:false,code:7,msg:"PARAM"};
+    // 长码仅下发到已声明支持的设备；旧设备收到 7～12 位 PIN 一律按参数非法拒绝，不试写、不截断、不降级。
+    let pinArg;
+    if (cmd === "SETPW" && args.length >= 1) pinArg = args[0];
+    else if (cmd === "TEMPPW" && args[0] === "ADD") pinArg = args[1];
+    if (typeof pinArg === "string" && lockPinValid(pinArg) &&
+        pinArg.length > LOCK_PIN_DEFAULT_LEN && !this.supportsLongPin)
+      return {ok:false,code:7,msg:"PARAM"};
     if (this.pending.length >= 16) return {ok:false,code:1,msg:"BUSY"};
     const seq = this.seq++;
     let raw;

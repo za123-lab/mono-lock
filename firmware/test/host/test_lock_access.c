@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "lock_access.h"
+#include "lock_pin_limits.h"
 #include "sim_store.h"
 
 static int g_checks = 0;
@@ -98,6 +99,7 @@ static void snap_add(lock_access_policy_snapshot_t *s, const char *ref, uint32_t
     t->expire_sec = expire;
     t->max_uses = maxu;
     t->left = left;
+    t->pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN; /* 默认构造六位临时码；长码用例单独改 pin_len */
     for (i = 0u; i < LOCK_ACCESS_VERIFIER_BYTES; i++) { t->verifier[i] = (uint8_t)(seed + i); }
     s->count++;
 }
@@ -735,6 +737,102 @@ static void test_event_high_water(void)
     }
 }
 
+/* B1：旧格式 LA1 固定向量兼容（docs/42 §3 B1）。
+ * 自造盐、六位含前导零普通码 012345、虚构用户 7、固定 verifier；快照与摘要常量在测试外
+ * 按旧版算法一次性生成后写死为字面量，不由待测序列化器在测试时回生成；仅用内存存储。 */
+static void test_legacy_la1_fixed_vector(void)
+{
+    static const char legacy[] =
+        "LA1\n"
+        "NU 12\n"
+        "EC 1234567890123\n"
+        "EL 987654 321\n"
+        "PS a55ac33c\n"
+        "PD aad236c68b804fe3\n"
+        "PSET 1\n"
+        "PB 7\n"
+        "PK 1\n"
+        "USED 5\n"
+        "USED 7\n"
+        "P 7 0 alice\n"
+        "TR t0123456789abcdef 1900000000 3 2 "
+        "00112233445566778899aabbccddeeff0f1e2d3c4b5a69788796a5b4c3d2e1f0\n";
+    static const uint8_t good[6] = { 0u, 1u, 2u, 3u, 4u, 5u };
+    static const uint8_t bad[6] = { 0u, 1u, 2u, 3u, 4u, 6u };
+    static const uint8_t verifier[LOCK_ACCESS_VERIFIER_BYTES] =
+    {
+        0x00u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u,
+        0x88u, 0x99u, 0xAAu, 0xBBu, 0xCCu, 0xDDu, 0xEEu, 0xFFu,
+        0x0Fu, 0x1Eu, 0x2Du, 0x3Cu, 0x4Bu, 0x5Au, 0x69u, 0x78u,
+        0x87u, 0x96u, 0xA5u, 0xB4u, 0xC3u, 0xD2u, 0xE1u, 0xF0u
+    };
+    lock_access_store_t be;
+    lock_access_t d;
+    lock_access_policy_snapshot_t ps;
+    uint32_t uid = 0u;
+    uint32_t bound = 0u;
+    uint64_t last = 0u;
+    uint64_t ev = 0u;
+    uint8_t left = 0u;
+
+    printf("== B1 旧格式 LA1 固定向量兼容 ==\n");
+    CHECK(LOCK_PIN_MIN_LEN == 6u);
+    CHECK(LOCK_PIN_MAX_LEN == 12u);
+    CHECK(LOCK_PIN_DEFAULT_LEN == 6u);
+    CHECK(LOCK_PIN_INPUT_MAX == 16u);
+    CHECK(LOCK_PIN_TEXT_CAP == 13u);
+
+    mem_set(&g_mem, legacy);
+    mem_bind(&g_mem, &be);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    CHECK(strcmp(g_mem.data, legacy) == 0); /* 正常读取不强制重写 */
+
+    CHECK(lock_access_event_cursor(&g_acc) == 1234567890123ULL);
+    lock_access_event_high_water_get(&g_acc, &last, &ev);
+    CHECK(last == 987654ULL && ev == 321ULL);
+    CHECK(lock_access_pin_is_set(&g_acc) == 1);
+    CHECK(lock_access_pin_bound_user(&g_acc) == 7u);
+    CHECK(lock_access_pin_verify(&g_acc, good, (uint8_t)LOCK_PIN_DEFAULT_LEN, &bound) == 1);
+    CHECK(bound == 7u);
+    CHECK(lock_access_pin_authorize(&g_acc, good, (uint8_t)LOCK_PIN_DEFAULT_LEN) == 1);
+    CHECK(lock_access_pin_verify(&g_acc, bad, (uint8_t)LOCK_PIN_DEFAULT_LEN, &bound) == 0);
+    CHECK(lock_access_pin_verify(&g_acc, good, 7u, &bound) == 0); /* 旧快照仅按六位解释 */
+    CHECK(lock_access_user_exists(&g_acc, 7u) == 1);
+    CHECK(lock_access_user_exists(&g_acc, 5u) == 0);
+    CHECK(lock_access_policy_peek(&g_acc) == 1);
+
+    CHECK(lock_access_policy_load(&g_acc, &ps) == LOCK_ACCESS_OK);
+    CHECK(ps.count == 1u);
+    CHECK(strcmp(ps.items[0].ref, "t0123456789abcdef") == 0);
+    CHECK(ps.items[0].expire_sec == 1900000000u);
+    CHECK(ps.items[0].max_uses == 3u && ps.items[0].left == 2u);
+    CHECK(memcmp(ps.items[0].verifier, verifier, sizeof(verifier)) == 0);
+    CHECK(lock_access_temp_left_get(&g_acc, "t0123456789abcdef", &left) == 1 && left == 2u);
+
+    /* USED 去重：历史编号不可复用，新编号从 NU 继续。 */
+    lock_access_admin_set_online(&g_acc, 1);
+    CHECK(lock_access_user_add_with_id(&g_acc, 5u, "bob") == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_access_user_add_with_id(&g_acc, 7u, "bob") == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_access_user_add(&g_acc, "bob", &uid) == LOCK_ACCESS_OK && uid == 12u);
+
+    /* 有限次临时码按旧快照余量扣减：2->1 落盘，重启后仍为 1。 */
+    CHECK(lock_access_temp_consume(&g_acc, "t0123456789abcdef", 2u, 1u) == LOCK_ACCESS_OK);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    left = 9u;
+    CHECK(lock_access_temp_left_get(&g_acc, "t0123456789abcdef", &left) == 1 && left == 1u);
+
+    /* 未知版本拒绝（LA3；另验证 LA2 缺显式 PL 行也拒绝），且不启用默认凭据。 */
+    mem_set(&g_mem, "LA3\nNU 1\n");
+    mem_bind(&g_mem, &be);
+    memset(&d, 0, sizeof(d));
+    CHECK(lock_access_init(&d, &be) == LOCK_ACCESS_ERR_FORMAT);
+    CHECK(lock_access_card_count(&d) == 0u && lock_access_pin_is_set(&d) == 0);
+    mem_set(&g_mem, "LA2\nNU 1\n");
+    memset(&d, 0, sizeof(d));
+    CHECK(lock_access_init(&d, &be) == LOCK_ACCESS_ERR_FORMAT);
+    CHECK(lock_access_card_count(&d) == 0u && lock_access_pin_is_set(&d) == 0);
+}
+
 /* ------------------------------------------------------------------ */
 static int run_all(const char *dir)
 {
@@ -755,6 +853,7 @@ static int run_all(const char *dir)
     test_snapshot_validate_align();
     test_event_cursor_wide();
     test_event_high_water();
+    test_legacy_la1_fixed_vector();
     printf("test_lock_access: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;

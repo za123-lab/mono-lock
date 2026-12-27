@@ -90,3 +90,17 @@ export function unpack(kind, op, payload, browser = false) {
 export function adminPassword(s) {
   return typeof s === "string" && /^[^\p{Cc}\p{Cs}]{15,64}$/u.test(s) && /\S/u.test(s);
 }
+
+// 可变长度 PIN 公共边界（docs/42，B1 定义；B2～B5 已接入固件、网关、网页与 Mock）。
+// 与 firmware/include/lock_pin_limits.h 同义；网关按已认证 HELLO 固件标识（-p12 后缀）
+// 决定是否向设备下发 7～12 位长码，未声明的旧设备仍只允许六位。
+export const LOCK_PIN_MIN_LEN = 6;
+export const LOCK_PIN_MAX_LEN = 12;
+export const LOCK_PIN_DEFAULT_LEN = 6;
+export const LOCK_PIN_INPUT_MAX = 16;
+export const LOCK_PIN_TEXT_CAP = LOCK_PIN_MAX_LEN + 1;
+
+// 纯字符串规则：仅 6～12 位 ASCII 数字 [0-9]，保留前导零；不裁剪、不转数值、不做全角/Unicode 归一化。
+export function lockPinValid(s) {
+  return typeof s === "string" && /^[0-9]{6,12}$/.test(s);
+}

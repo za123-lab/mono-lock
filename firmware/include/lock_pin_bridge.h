@@ -118,6 +118,13 @@ lock_pin_temp_status_t lock_pin_bridge_temp_del(lock_pin_bridge_t *b, const char
 /* 设置防窥（虚位）开关并落盘。返回 0 成功；<0 失败（落盘失败时回滚内存）。需管理员在线。 */
 int lock_pin_bridge_set_peek(lock_pin_bridge_t *b, int enabled);
 
+/* 改普通码前反向冲突检查（docs/42 §2）：返回 1=冲突或无法排除冲突（应拒绝本次改密），
+ * 0=可排除冲突。规则：与同长有效临时码同值 → 冲突；仍保存更长有效临时码（仅凭校验值
+ * 无法排除其包含完整新普通码）→ 保守拒绝；更短临时码不构成“临时码包含完整普通码”。
+ * 只依据当前仍保存的记录；已删除项无原校验材料，不能宣称可判断历史包含关系。 */
+int lock_pin_bridge_normal_conflict(const lock_pin_bridge_t *b,
+                                    const uint8_t *digits, uint8_t len);
+
 /* 创建/删除的「单一业务结果」便捷判定：仅当 03 状态与 02 持久化结果都成功才为 1。
  * 01 用它即可避免只看 status 忽略 store_rc 的误判。 */
 static inline int lock_pin_bridge_temp_succeeded(lock_pin_temp_status_t status,

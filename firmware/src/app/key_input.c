@@ -42,6 +42,7 @@ void key_input_init(key_input_t *ki, uint32_t now_ms)
     ki->press_active = 0U;
     ki->long_fired = 0U;
     ki->multi = 0U;
+    ki->overflow = 0U;
     ki->press_start_ms = now_ms;
     ki->last_activity_ms = now_ms;
 }
@@ -95,9 +96,10 @@ static key_input_event_t handle_new_key(key_input_t *ki, uint8_t key,
     {
         if (ki->mode != (uint8_t)KI_MODE_PIN)
         {
-            /* 任意模式下直接输数字进入 PIN：先清空原模式残留。 */
+            /* 任意模式下直接输数字进入 PIN：先清空原模式残留与溢出状态。 */
             ki->mode = (uint8_t)KI_MODE_PIN;
             clear_buffer(ki);
+            ki->overflow = 0U;
         }
         if (ki->len < (uint8_t)KEY_INPUT_BUF_MAX)
         {
@@ -107,6 +109,8 @@ static key_input_event_t handle_new_key(key_input_t *ki, uint8_t key,
         }
         else
         {
+            /* 第 17 位起锁存溢出：后续退格不解除，提交整次拒绝。 */
+            ki->overflow = 1U;
             ev = KI_EV_FULL;
         }
         *ev_len = ki->len;
@@ -127,6 +131,7 @@ static key_input_event_t handle_new_key(key_input_t *ki, uint8_t key,
             ki->mode = (uint8_t)KI_MODE_CARD;
         }
         clear_buffer(ki);
+        ki->overflow = 0U;
         ev = KI_EV_MODE;
         *ev_len = 0U;
     }
@@ -136,7 +141,18 @@ static key_input_event_t handle_new_key(key_input_t *ki, uint8_t key,
     }
     else if (key == (uint8_t)KEYPAD_KEY_HASH)
     {
-        if (ki->len > 0U)
+        if (ki->overflow != 0U)
+        {
+            /* 溢出锁存：整次拒绝并清空，不向提交槽写入任何截断前缀。 */
+            ki->overflow = 0U;
+            clear_bytes(&ki->digits[0], (uint8_t)KEY_INPUT_BUF_MAX);
+            clear_buffer(ki);
+            ki->submit_len = 0U;
+            *submit_len = 0U;
+            ev = KI_EV_SUBMIT;
+            *ev_len = 0U;
+        }
+        else if (ki->len > 0U)
         {
             uint8_t i;
 
@@ -175,12 +191,13 @@ key_input_event_t key_input_tick(key_input_t *ki, uint8_t held_key, uint32_t now
         return KI_EV_NONE;
     }
 
-    /* 1) 空闲 15 s：清空编辑缓冲并记一次超时。 */
-    if ((ki->len > 0U) &&
+    /* 1) 空闲 15 s：清空编辑缓冲并记一次超时；同时清除溢出锁存。 */
+    if (((ki->len > 0U) || (ki->overflow != 0U)) &&
         ((uint32_t)(now_ms - ki->last_activity_ms) >= (uint32_t)KEY_INPUT_IDLE_MS))
     {
         clear_bytes(&ki->digits[0], ki->len);
         clear_buffer(ki);
+        ki->overflow = 0U;
         timed_out = 1U;
     }
     ev_len = ki->len;
@@ -231,6 +248,7 @@ key_input_event_t key_input_tick(key_input_t *ki, uint8_t held_key, uint32_t now
             ki->mode = (uint8_t)KI_MODE_PIN;
             clear_bytes(&ki->digits[0], ki->len);
             clear_buffer(ki);
+            ki->overflow = 0U;
             ki->last_activity_ms = now_ms;
             ev = KI_EV_CANCEL;
         }
@@ -256,6 +274,7 @@ key_input_event_t key_input_tick(key_input_t *ki, uint8_t held_key, uint32_t now
             ev = KI_EV_BACKSPACE;
             ev_len = ki->len;
         }
+        /* 溢出锁存不因退格解除：截断前缀不得重新变为可提交有效输入。 */
     }
     ki->press_active = 0U;
     ki->long_fired = 0U;

@@ -1,4 +1,4 @@
-import { adminPassword } from "./contract.mjs";
+import { adminPassword, lockPinValid } from "./contract.mjs";
 // 上位机前端：状态 → 重渲染章节（02 §3.3），不逐节点手改 DOM。
 // 数据来源只有 ws.js 一个出口；渲染函数按章节拆分，入口是 render()。
 
@@ -1208,7 +1208,7 @@ function renderLogs() {
   els.logView.scrollTop = els.logView.scrollHeight;
 }
 
-/** 使用安全随机源生成 6 位临时密码（无模偏差）。 */
+/** 使用安全随机源生成 6 位临时密码（默认六位，无模偏差）。 */
 function randomPin() {
   const limit = Math.floor(0x1_0000_0000 / 900000) * 900000;
   const buf = new Uint32Array(1);
@@ -1218,6 +1218,20 @@ function randomPin() {
     n = buf[0];
   } while (n >= limit);
   return String(100000 + (n % 900000));
+}
+
+/** PIN 输入不做裁剪/转换；粘贴或拖入非 6～12 位 ASCII 数字时直接拦截并提示，避免静默截断。 */
+function guardPinPaste(input, label) {
+  if (!input) return;
+  const reject = (text, ev) => {
+    if (!text) return;
+    if (!lockPinValid(text)) {
+      ev.preventDefault();
+      toast(`${label}需为 6～12 位数字`, "err");
+    }
+  };
+  input.addEventListener("paste", (ev) => reject(ev.clipboardData?.getData("text/plain") ?? "", ev));
+  input.addEventListener("drop", (ev) => reject(ev.dataTransfer?.getData("text/plain") ?? "", ev));
 }
 
 function escapeHtml(s) {
@@ -1379,14 +1393,17 @@ function bindEvents() {
   els.statBtn.addEventListener("click", refreshStat);
   els.statBtn2.addEventListener("click", refreshStat);
 
+  guardPinPaste(els.inpSetpw, "用户密码");
+  guardPinPaste(els.inpTempPw, "临时密码");
+
   els.formSetpw.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (denyIfOffline()) return;
     const epoch = sessionEpoch;
-    const pin = els.inpSetpw.value.trim();
+    const pin = els.inpSetpw.value;
     const user = els.inpSetpwUser.value;
-    if (!/^\d{6}$/.test(pin)) {
-      toast("用户密码需为 6 位数字", "err");
+    if (!lockPinValid(pin)) {
+      toast("用户密码需为 6～12 位数字", "err");
       return;
     }
     const res = await simpleCmd(
@@ -1558,10 +1575,10 @@ function bindEvents() {
     ev.preventDefault();
     if (denyIfOffline()) return;
     const epoch = sessionEpoch;
-    let pw = els.inpTempPw.value.trim();
-    if (!pw) pw = randomPin();
-    if (!/^\d{6}$/.test(pw)) {
-      toast("临时密码需为 6 位数字", "err");
+    let pw = els.inpTempPw.value;
+    if (pw === "") pw = randomPin(); /* 仅真正空串随机生成；不裁剪空格 */
+    if (!lockPinValid(pw)) {
+      toast("临时密码需为 6～12 位数字", "err");
       return;
     }
     const expLocal = els.inpTempExp.value;

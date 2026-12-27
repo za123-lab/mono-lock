@@ -54,7 +54,7 @@ typedef struct
     uint16_t page;
     uint8_t uid[10];
     uint8_t uid_len;
-    char pin[7];
+    char pin[LOCK_PIN_TEXT_CAP];
     uint32_t ready_at_ms;
     int32_t rc;
     uint16_t res_page;

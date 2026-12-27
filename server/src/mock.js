@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { adminPassword } from "../../web/contract.mjs";
+import { adminPassword, lockPinValid } from "../../web/contract.mjs";
 // --mock 虚拟门锁（01 §7.1：不带板子也能演示网页）。
 //
 // 按协议 v6 原生接入：自己开 TCP 客户端连回 127.0.0.1:4001，
@@ -14,7 +14,7 @@ import { log } from "./log.js";
 
 /** 设备身份：必须与服务端配置的 deviceId 一致，否则握手会被断开。 */
 const DEVICE_ID = "mock-01";
-const FW = "1.0.0-mock";
+const FW = "1.0.0-mock-p12";
 
 /** 协议 §3 容量上限（项目预算，非实测）。 */
 const MAX_CARDS = 256;
@@ -45,7 +45,7 @@ class MockState {
     this.adminFails = 0;
     this.adminLockUntil = 0;
     this.localFails = 0;
-    this.peek = true;
+    this.peek = false;
     this.synced = true; // mock 视为已对时
     this.lockoutUntil = 0;
 
@@ -231,31 +231,43 @@ export class MockDevice {
     return pending.length;
   }
 
-  /** 用户输入 PIN 后的解锁判定（本地键盘流程，演示用）。 */
+  /** 用户输入 PIN 后的解锁判定（本地键盘流程，演示用；对齐固件 6～12 位与防窥顺序）。 */
   submitLocalPin(pin) {
     const st = this.st;
     if (st.state !== 0) return;
     if (st.lockoutUntil > Date.now()) return;
     const pwd = String(pin);
+    const nowMs = Date.now();
 
-    // 精确命中
-    if (st.userPin && pwd === st.userPin) return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
-    // 防窥混串：16 位以内，连续 6 位命中
-    if (st.userPin && st.peek && pwd.length <= 16 && pwd.length > 6 && pwd.includes(st.userPin)) {
-      return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
-    }
-    // 临时密码
-    if (st.synced && /^\d{6}$/.test(pwd)) {
-      for (const [ref, t] of st.temps) {
-        if (t.pin !== pwd) continue;
-        if (t.expire * 1000 <= Date.now()) continue;
-        if (t.maxUses !== 0 && t.left <= 0) continue;
-        if (t.maxUses !== 0) t.left -= 1;
-        st.temps.set(ref, t);
+    // 输入先校验：ASCII 数字 1～16 位（16 为防窥混串总长上限）。
+    if (/^[0-9]{1,16}$/.test(pwd)) {
+      // 1) 普通码精确匹配（不依赖临时码时钟）
+      if (st.userPin && pwd === st.userPin) {
+        return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
+      }
+      // 2) 临时码精确匹配（按各自实际长度）；已识别但失效/耗尽/未对时直接拒绝，不回退防窥
+      const matches = [...st.temps.entries()].filter(([, t]) => t.pin === pwd);
+      const active = matches.find(([, t]) =>
+        st.synced && t.expire * 1000 > nowMs && (t.maxUses === 0 || t.left > 0));
+      if (active) {
+        const [ref, t] = active;
+        if (t.maxUses !== 0) {
+          t.left -= 1;
+          st.temps.set(ref, t);
+        }
         return this._unlock("T");
       }
+      if (matches.length) return this._localDeny();
+      // 3) 防窥默认关；仅开启且输入长于普通码真实长度（且 ≤16）时按真实长度滑窗匹配
+      if (st.userPin && st.peek && pwd.length > st.userPin.length && pwd.includes(st.userPin)) {
+        return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
+      }
     }
+    return this._localDeny();
+  }
 
+  _localDeny() {
+    const st = this.st;
     st.localFails += 1;
     this._setState(5);
     this._later(() => this._event("DENY", ["P", "--"]), 100);
@@ -387,10 +399,14 @@ export class MockDevice {
 
       case "SETPW": {
         const [newPin, user] = args;
-        if (!/^\d{6}$/.test(newPin ?? "")) return this._error(seq, "SETPW", 7);
+        if (!lockPinValid(newPin ?? "")) return this._error(seq, "SETPW", 7);
         if (user !== undefined && !st.users.has(user)) return this._error(seq, "SETPW", 13);
-        if ([...st.temps.values()].some(t => t.pin === newPin && t.expire * 1000 > Date.now() &&
-            (!t.maxUses || t.left))) return this._error(seq, "SETPW", 10);
+        // 反向冲突（docs/42 §2）：与同长有效临时码同值，或仍保存更长有效临时码（无法排除包含）→ 10
+        const activeTemps = [...st.temps.values()].filter(t =>
+          t.expire * 1000 > Date.now() && (!t.maxUses || t.left));
+        if (activeTemps.some(t => t.pin === newPin || t.pin.length > newPin.length)) {
+          return this._error(seq, "SETPW", 10);
+        }
         st.userPin = newPin;
         st.userPinUser = user ?? null;
         return this._reply(seq, "SETPW", []);
@@ -556,13 +572,16 @@ export class MockDevice {
         const sub = args[0];
         if (sub === "ADD") {
           const [, pinVal, expire, maxUses] = args;
-          if (!/^\d{6}$/.test(pinVal ?? "")) return this._error(seq, "TEMPPW", 7);
+          if (!lockPinValid(pinVal ?? "")) return this._error(seq, "TEMPPW", 7);
           if (!st.synced) return this._error(seq, "TEMPPW", 7);
           if (Number(expire) * 1000 <= Date.now()) return this._error(seq, "TEMPPW", 7);
           if (st.temps.size >= MAX_TEMPS) return this._error(seq, "TEMPPW", 12);
-          const duplicate = [...st.temps.values()].some((t) =>
-            t.pin === pinVal && t.expire * 1000 > Date.now() && (t.maxUses === 0 || t.left > 0));
-          if (duplicate || pinVal === st.userPin) return this._error(seq, "TEMPPW", 7);
+          const activeTemps = [...st.temps.values()].filter(t =>
+            t.expire * 1000 > Date.now() && (!t.maxUses || t.left));
+          const duplicate = activeTemps.some(t => t.pin === pinVal);
+          // 含完整普通码（含同值）一律冲突，即使防窥关闭；重复有效临时码同样 10
+          const containsNormal = Boolean(st.userPin) && pinVal.includes(st.userPin);
+          if (duplicate || containsNormal) return this._error(seq, "TEMPPW", 10);
           let ref;
           do { ref = "t" + randomBytes(8).toString("hex"); } while (st.temps.has(ref));
           st.temps.set(ref, {

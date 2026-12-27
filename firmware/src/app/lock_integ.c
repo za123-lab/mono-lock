@@ -485,15 +485,20 @@ static void integ_ignored(char mch, uint8_t ev_method, uint32_t now, int locked)
     integ_report_attempt(mch, 0);
 }
 
-/* 从 02 普通 PIN 摘要构造 03 verifier（与 lock_pin_bridge 的 br_normal_verifier 字段一致）。 */
-static int integ_normal_verifier(lock_pin_verifier_t *out)
+/* 从 02 普通 PIN 摘要构造 03 verifier（与 lock_pin_bridge 的 br_normal_verifier 字段一致）。
+ * 输出普通码真实长度（6..12）；未设置或长度非法返回 0（不匹配任何码）。 */
+static int integ_normal_verifier(lock_pin_verifier_t *out, uint8_t *out_len)
 {
+    if (out_len != NULL) { *out_len = 0u; }
     if (out == NULL) { return 0; }
     memset(out, 0, sizeof(*out));
     if ((s_access_ok == 0u) || (s_access.pin_set == 0u)) { return 0; }
+    if ((s_access.pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (s_access.pin_len > (uint8_t)LOCK_PIN_MAX_LEN)) { return 0; }
     memcpy(out->bytes, s_access.pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
     memcpy(&out->bytes[LOCK_ACCESS_PIN_SALT_LEN], s_access.pin_digest,
            LOCK_ACCESS_PIN_DIGEST_LEN);
+    if (out_len != NULL) { *out_len = s_access.pin_len; }
     return 1;
 }
 
@@ -575,9 +580,10 @@ void lock_integ_admin_status(lock_integ_admin_status_t *out)
     }
 }
 
-int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t user_id)
+int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t user_id)
 {
-    uint8_t digits[LOCK_ACCESS_PIN_LEN];
+    uint8_t digits[LOCK_PIN_MAX_LEN];
+    size_t len;
     uint16_t i;
     lock_access_rc_t rc;
     int ready;
@@ -586,27 +592,47 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin6, uint32_t use
     {
         return (int)LOCK_ACCESS_ERR_AUTH;
     }
-    if ((pin6 == NULL) || (strlen(pin6) != (size_t)LOCK_ACCESS_PIN_LEN))
+    if (pin_text == NULL)
     {
         return (int)LOCK_ACCESS_ERR_ARG;
     }
-    for (i = 0u; i < (uint16_t)LOCK_ACCESS_PIN_LEN; i++)
+    len = strlen(pin_text);
+    if ((len < (size_t)LOCK_PIN_MIN_LEN) || (len > (size_t)LOCK_PIN_MAX_LEN))
     {
-        if ((pin6[i] < '0') || (pin6[i] > '9'))
+        return (int)LOCK_ACCESS_ERR_ARG;
+    }
+    memset(digits, 0, sizeof(digits));
+    for (i = 0u; i < (uint16_t)len; i++)
+    {
+        if ((pin_text[i] < '0') || (pin_text[i] > '9'))
         {
+            memset(digits, 0, sizeof(digits));
             return (int)LOCK_ACCESS_ERR_ARG;
         }
-        digits[i] = (uint8_t)(pin6[i] - '0');
+        digits[i] = (uint8_t)(pin_text[i] - '0');
     }
     ready = integ_admin_ready();
+    if ((ready == 0) && (s_pin_load_err != 0u))
+    {
+        ready = (int)LOCK_ACCESS_ERR_STATE; /* 03 策略装载失败：无法判定冲突，保守拒绝 */
+    }
     if (ready != 0)
     {
         memset(digits, 0, sizeof(digits));
         return ready;
     }
 
+    /* 改普通码前反向冲突检查（docs/42 §2）：与同长有效临时码同值、或仍保存更长有效临时码
+     * （仅凭校验值不能排除包含完整新普通码）→ 保守拒绝；不自动删除临时码、不泄露凭据。 */
+    if (lock_pin_bridge_normal_conflict(&s_bridge, digits, (uint8_t)len) != 0)
+    {
+        memset(digits, 0, sizeof(digits));
+        integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET, (int)LOCK_ACCESS_ERR_CONFLICT);
+        return (int)LOCK_ACCESS_ERR_CONFLICT;
+    }
+
     lock_access_admin_set_online(&s_access, 1);
-    rc = lock_access_pin_set(&s_access, digits, (uint8_t)LOCK_ACCESS_PIN_LEN, user_id);
+    rc = lock_access_pin_set(&s_access, digits, (uint8_t)len, user_id);
     if (rc == LOCK_ACCESS_OK)
     {
         rc = lock_access_flush(&s_access);
@@ -978,10 +1004,12 @@ static void integ_keypad(uint32_t now)
             lock_pin_auth_result_t r;
             lock_pin_auth_decision_t dec;
             int has_nv;
+            uint8_t nv_len = 0u;
 
             memset(&r, 0, sizeof(r));
-            has_nv = integ_normal_verifier(&nv);
+            has_nv = integ_normal_verifier(&nv, &nv_len);
             dec = lock_pin_policy_authorize(&s_pin, pin, len, (has_nv != 0) ? &nv : NULL,
+                                            (has_nv != 0) ? nv_len : 0u,
                                             &s_clock, &s_auth, now, &r);
             for (i = 0u; i < (uint16_t)sizeof(pin); i++) { pin[i] = 0u; }
 
@@ -1546,32 +1574,35 @@ void lock_integ_set_dnd(uint8_t mode)
     }
 }
 
-int lock_integ_temp_add(const char *pin6, uint32_t expire_sec, uint16_t max_uses,
+int lock_integ_temp_add(const char *pin_text, uint32_t expire_sec, uint16_t max_uses,
                         char *ref_out, uint32_t ref_cap)
 {
-    uint8_t digits[LOCK_ACCESS_PIN_LEN];
+    uint8_t digits[LOCK_PIN_MAX_LEN];
+    size_t len;
     uint16_t i;
     lock_pin_temp_status_t st;
     lock_access_rc_t store_rc = LOCK_ACCESS_ERR_STORE;
     lock_pin_temp_view_t created;
 
-    if ((pin6 == NULL) || (ref_out == NULL) ||
+    if ((pin_text == NULL) || (ref_out == NULL) ||
         (ref_cap < (uint32_t)(LOCK_ACCESS_TEMP_REF_LEN + 1u)))
     {
         return (int)LOCK_PIN_TEMP_ERR_PARAM;
     }
-    if (strlen(pin6) != (size_t)LOCK_ACCESS_PIN_LEN)
+    len = strlen(pin_text);
+    if ((len < (size_t)LOCK_PIN_MIN_LEN) || (len > (size_t)LOCK_PIN_MAX_LEN))
     {
         return (int)LOCK_PIN_TEMP_ERR_PARAM;
     }
-    for (i = 0u; i < (uint16_t)LOCK_ACCESS_PIN_LEN; i++)
+    memset(digits, 0, sizeof(digits));
+    for (i = 0u; i < (uint16_t)len; i++)
     {
-        if ((pin6[i] < '0') || (pin6[i] > '9'))
+        if ((pin_text[i] < '0') || (pin_text[i] > '9'))
         {
             memset(digits, 0, sizeof(digits));
             return (int)LOCK_PIN_TEMP_ERR_PARAM;
         }
-        digits[i] = (uint8_t)(pin6[i] - '0');
+        digits[i] = (uint8_t)(pin_text[i] - '0');
     }
     if (s_access_ok == 0u)
     {
@@ -1591,7 +1622,7 @@ int lock_integ_temp_add(const char *pin6, uint32_t expire_sec, uint16_t max_uses
 
     memset(&created, 0, sizeof(created));
     lock_access_admin_set_online(&s_access, 1);
-    st = lock_pin_bridge_temp_add(&s_bridge, digits, (uint8_t)LOCK_ACCESS_PIN_LEN,
+    st = lock_pin_bridge_temp_add(&s_bridge, digits, (uint8_t)len,
                                   expire_sec, max_uses, &s_clock, &created, &store_rc);
     lock_access_admin_set_online(&s_access, 0);
     memset(digits, 0, sizeof(digits));

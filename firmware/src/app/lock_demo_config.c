@@ -60,6 +60,7 @@ void lock_demo_config_load(lock_cred_table_t *t)
         {
             t->pins[i].digits[j] = s_demo_pins[i][j];
         }
+        t->pins[i].len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
         t->pins[i].valid = 1u;
     }
     t->pin_count = n;

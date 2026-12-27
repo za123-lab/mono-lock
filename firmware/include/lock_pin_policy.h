@@ -4,12 +4,14 @@
 #include <stdint.h>
 #include "lock_auth.h"
 #include "lock_cred.h"
+#include "lock_pin_limits.h"
 
 /*
  * Agent 03：临时密码与虚位密码策略（纯 C，无 HAL / RTOS / 动态分配 / 日志）。
  *
  * 边界与约定（docs/04 §3、§6，docs/27 §4，docs/12）：
- *   - 普通密码与临时码均为 6 位数字（每位 0..9），保留前导零；本模块不保存明文。
+ *   - 普通密码与临时码均为 6～12 位 ASCII 数字（每位 0..9），保留前导零；本模块不保存明文。
+ *     旧六位凭据继续有效；长度由调用方随凭据传入/快照显式保存。
  *   - 普通码与临时码的校验值生成/比对由调用方注入 lock_pin_verifier_if_t；
  *     正式接入复用 02 的校验库，主机测试只用测试替身与虚构凭据。
  *     校验值只包含不可逆摘要/盐，不含原始数字，也不写入日志。
@@ -22,8 +24,9 @@
  *     检测时间回退。01 在 HELLO/TIME 对时、RTC 失效或检测到 unixSec 异常回退时
  *     必须传 trusted=0。trusted=0 的单测只证明“失信输入拒绝临时码”，不代表本模块
  *     已完成自动回退检测；真实回退检测与整机联调由 01 负责。
- *   - 虚位密码默认关闭（init 传 0）；开启且输入 7..16 位纯数字时，仅对普通码做
- *     连续 6 位窗口比较，绝不对临时码做子串匹配。一次提交最多产生一个结果/一次失败。
+ *   - 虚位密码默认关闭（init 传 0）；开启且输入长度大于已存普通码实际长度且不超过
+ *     16 位时，仅对普通码按真实长度做连续窗口比较，绝不对临时码做子串匹配。
+ *     临时码须完整精确匹配（6～12 位）。一次提交最多产生一个结果/一次失败。
  *   - 认证前先检查 lock_auth 的本地锁定与开锁窗口：锁定中或窗口内不匹配密码。
  *     本模块不修改 lock_auth，也不发开锁通知；由 01 根据返回结果调用 lock_auth。
  *
@@ -75,7 +78,7 @@
  */
 
 #define LOCK_PIN_POLICY_TEMP_MAX    32u
-#define LOCK_PIN_POLICY_INPUT_MAX   16u
+#define LOCK_PIN_POLICY_INPUT_MAX   LOCK_PIN_INPUT_MAX
 #define LOCK_PIN_POLICY_REF_CHARS   17u  /* 't' + 16 个十六进制字符 */
 #define LOCK_PIN_POLICY_VERIFIER_BYTES 32u
 #define LOCK_PIN_POLICY_SNAPSHOT_MAX_BYTES 8192u /* encode 文本上限（含结尾 NUL） */
@@ -85,8 +88,8 @@ typedef struct
     uint8_t bytes[LOCK_PIN_POLICY_VERIFIER_BYTES];
 } lock_pin_verifier_t;
 
-/* generate: 由 6 位数字生成本模块保存的校验值，成功返回 1，失败返回 0。
- * verify:   比对 6 位数字与校验值，匹配返回 1，否则返回 0。 */
+/* generate: 由实际长度 digits 生成本模块保存的校验值，成功返回 1，失败返回 0。
+ * verify:   按实际长度比对数字与校验值，匹配返回 1，否则返回 0。 */
 typedef struct
 {
     void *ctx;
@@ -116,6 +119,7 @@ typedef struct
     uint32_t expire_sec;
     uint8_t  max_uses; /* 0=不限，1..255=有限 */
     uint8_t  left;     /* 不限固定为 0；有限为剩余次数（1..max_uses） */
+    uint8_t  pin_len;  /* 临时码实际长度 6..12（LP1 旧记录按 6 解释） */
     lock_pin_verifier_t verifier;
 } lock_pin_temp_record_t;
 
@@ -246,15 +250,16 @@ int lock_pin_policy_get(const lock_pin_policy_t *p, uint8_t index,
                         lock_pin_temp_view_t *out);
 
 /* 创建临时码（对应 TEMPPW ADD）。
- * 要求 clock 可信、expire_sec > clock->unix_sec、pin 为 6 位数字、max_uses<=255。
- * normal_verifier 必须提供（用于拒绝与普通码重复），并与当前有效临时码逐项比对。
- * created 可为 NULL。成功后由 01/02 同步落盘完整快照。 */
+ * 要求 clock 可信、expire_sec > clock->unix_sec、pin 为 6～12 位数字、max_uses<=255。
+ * normal_verifier 必须提供（用于拒绝与普通码重复或包含完整普通码的临时码）；
+ * normal_len 为普通码实际长度（6～12；未配置普通码时可由调用方传 0 且 normal_verifier 全零）。
+ * 包含关系无论防窥是否开启都必须检查。created 可为 NULL。成功后由 01/02 同步落盘完整快照。 */
 lock_pin_temp_status_t lock_pin_policy_temp_add(
     lock_pin_policy_t *p,
     const uint8_t *pin_digits, uint8_t pin_len,
     uint32_t expire_sec, uint16_t max_uses,
     const lock_pin_clock_t *clock,
-    const lock_pin_verifier_t *normal_verifier,
+    const lock_pin_verifier_t *normal_verifier, uint8_t normal_len,
     lock_pin_temp_view_t *created);
 
 /* 按 ref 删除/清空（对应 TEMPPW DEL / CLR），绝不按 PIN 查询/删除。
@@ -265,16 +270,18 @@ void lock_pin_policy_temp_clear(lock_pin_policy_t *p);
 
 /* 认证一次提交（01 在 key_input SUBMIT 后调用，先检查本地锁定/开锁窗口）。
  * digits 为 0..9 的数组，len 为 1..16。normal_verifier 为普通码校验值，NULL 表示
- * 未配置普通码。clock 为 01 的日历时间与可信标志（回退/未对时/RTC 失效时 trusted=0）。
+ * 未配置普通码；normal_len 为普通码实际长度（6～12，未配置可传 0）。
+ * clock 为 01 的日历时间与可信标志（回退/未对时/RTC 失效时 trusted=0）。
  * auth 可为 NULL（不检查本地状态）；通常传 01 的 lock_auth_t*。
  * 返回 decision；out 写入完整结果（out 不可为 NULL）。本函数不修改 lock_auth、
- * 不扣减临时码余量。6 位输入：普通码优先，否则按创建顺序匹配临时码；
- * 7..16 位仅虚位开启时对普通码连续窗口匹配，不匹配临时码。
- * 对 7..16 位输入只返回一次结果，失败只计一次。 */
+ * 不扣减临时码余量。顺序：先普通码精确匹配（不依赖临时码时钟），再临时码精确匹配
+ * （按各自实际长度），最后仅在防窥开启且输入长度大于普通码长度且不超过 16 位时，对
+ * 普通码按真实长度做连续窗口匹配；临时码永不做窗口匹配。已识别但失效/耗尽/时钟失信
+ * 的临时码直接拒绝，不回退到防窥。一次提交只返回一次结果。 */
 lock_pin_auth_decision_t lock_pin_policy_authorize(
     lock_pin_policy_t *p,
     const uint8_t *digits, uint8_t len,
-    const lock_pin_verifier_t *normal_verifier,
+    const lock_pin_verifier_t *normal_verifier, uint8_t normal_len,
     const lock_pin_clock_t *clock,
     const lock_auth_t *auth,
     uint32_t now_ms,

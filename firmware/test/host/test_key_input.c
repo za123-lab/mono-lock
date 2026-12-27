@@ -1,7 +1,8 @@
 /*
  * test_key_input.c — 按键输入状态机主机单测（纯 C，无 HAL/RTOS）。
- * 覆盖：前导零、最长 16 位、满忽略、短按退格、长按取消且不再触发退格、
- *       模式切换清缓冲、D 重播、15 s 空闲超时、# 提交、多键锁出、换键滚动、
+ * 覆盖：前导零、最长 16 位、第 17 位溢出锁存与提交整次拒绝、短按退格、
+ *       长按取消且不再触发退格（并清除溢出）、模式切换清缓冲与溢出、D 重播、
+ *       15 s 空闲超时（并清除溢出）、# 提交、多键锁出、换键滚动、
  *       一次提交槽、uint32 毫秒回绕、NULL 防御。
  */
 #include <stdio.h>
@@ -121,6 +122,7 @@ static void test_max_len_and_full(void)
 {
     key_input_t ki;
     uint32_t t = 0U;
+    uint32_t s;
     uint8_t i;
     uint8_t out[KEY_INPUT_BUF_MAX];
     key_input_result_t r;
@@ -135,17 +137,100 @@ static void test_max_len_and_full(void)
     }
     CHECK(key_input_len(&ki) == KEY_INPUT_BUF_MAX);
 
-    /* 第 17 位：忽略并报 FULL，长度不变。 */
+    /* 第 17 位：忽略并报 FULL，长度不变，同时锁存溢出。 */
     r = tap(&ki, digit_key(9U), &t);
     CHECK(r.event == KI_EV_FULL);
     CHECK(r.len == KEY_INPUT_BUF_MAX);
 
+    /* 溢出后提交：整次拒绝（SUBMIT len=0），不向提交槽写入截断前缀。 */
     r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t);
     CHECK(r.event == KI_EV_SUBMIT);
-    CHECK(r.len == KEY_INPUT_BUF_MAX);
+    CHECK(r.len == 0U);
+    CHECK(key_input_len(&ki) == 0U);
     n = key_input_take_submit(&ki, out, (uint8_t)sizeof(out));
-    CHECK(n == (int)KEY_INPUT_BUF_MAX);
-    CHECK(out[0] == 0U && out[1] == 1U && out[15] == 5U);
+    CHECK(n == 0);
+
+    /* 溢出后的截断前缀不得重新有效：短按退格不解除溢出，提交仍整次拒绝。 */
+    for (i = 0U; i < KEY_INPUT_BUF_MAX; i++)
+    {
+        r = tap(&ki, digit_key((uint8_t)(i % 10U)), &t);
+        CHECK(r.event == KI_EV_APPEND);
+    }
+    r = tap(&ki, digit_key(9U), &t);
+    CHECK(r.event == KI_EV_FULL);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_STAR, &t);
+    CHECK(r.event == KI_EV_BACKSPACE);
+    CHECK(r.len == (uint8_t)(KEY_INPUT_BUF_MAX - 1U));
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t);
+    CHECK(r.event == KI_EV_SUBMIT);
+    CHECK(r.len == 0U);
+    CHECK(key_input_len(&ki) == 0U);
+    CHECK(key_input_take_submit(&ki, out, (uint8_t)sizeof(out)) == 0);
+
+    /* 长按取消清除溢出状态；之后正常输入可提交。 */
+    for (i = 0U; i < KEY_INPUT_BUF_MAX; i++)
+    {
+        r = tap(&ki, digit_key(1U), &t);
+        CHECK(r.event == KI_EV_APPEND);
+    }
+    r = tap(&ki, digit_key(2U), &t);
+    CHECK(r.event == KI_EV_FULL);
+    s = t;
+    r = tick(&ki, (uint8_t)KEYPAD_KEY_STAR, s);
+    CHECK(r.event == KI_EV_NONE);
+    r = tick(&ki, (uint8_t)KEYPAD_KEY_STAR, s + 800U);
+    CHECK(r.event == KI_EV_CANCEL);
+    CHECK(r.len == 0U);
+    r = tick(&ki, (uint8_t)KEYPAD_KEY_NONE, s + 820U);
+    CHECK(r.event == KI_EV_NONE);
+    t = s + 840U;
+    r = tap(&ki, digit_key(5U), &t);
+    CHECK(r.event == KI_EV_APPEND);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t);
+    CHECK(r.event == KI_EV_SUBMIT);
+    CHECK(r.len == 1U);
+    CHECK(key_input_take_submit(&ki, out, (uint8_t)sizeof(out)) == 1);
+    CHECK(out[0] == 5U);
+
+    /* 切模式（A/B/C）清除溢出状态；之后正常输入可提交。 */
+    for (i = 0U; i < KEY_INPUT_BUF_MAX; i++)
+    {
+        r = tap(&ki, digit_key(3U), &t);
+        CHECK(r.event == KI_EV_APPEND);
+    }
+    r = tap(&ki, digit_key(4U), &t);
+    CHECK(r.event == KI_EV_FULL);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_A, &t);
+    CHECK(r.event == KI_EV_MODE);
+    CHECK(key_input_len(&ki) == 0U);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t); /* 空提交仍忽略 */
+    CHECK(r.event == KI_EV_NONE);
+    r = tap(&ki, digit_key(6U), &t);
+    CHECK(r.event == KI_EV_APPEND);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t);
+    CHECK(r.event == KI_EV_SUBMIT);
+    CHECK(r.len == 1U);
+    CHECK(key_input_take_submit(&ki, out, (uint8_t)sizeof(out)) == 1);
+    CHECK(out[0] == 6U);
+
+    /* 空闲 15 s 超时清除溢出状态；之后正常输入可提交。 */
+    for (i = 0U; i < KEY_INPUT_BUF_MAX; i++)
+    {
+        r = tap(&ki, digit_key(7U), &t);
+        CHECK(r.event == KI_EV_APPEND);
+    }
+    r = tap(&ki, digit_key(8U), &t);
+    CHECK(r.event == KI_EV_FULL);
+    r = tick(&ki, (uint8_t)KEYPAD_KEY_NONE, t + 14980U);
+    CHECK(r.event == KI_EV_TIMEOUT);
+    t += 15000U;
+    r = tap(&ki, digit_key(9U), &t);
+    CHECK(r.event == KI_EV_APPEND);
+    r = tap(&ki, (uint8_t)KEYPAD_KEY_HASH, &t);
+    CHECK(r.event == KI_EV_SUBMIT);
+    CHECK(r.len == 1U);
+    CHECK(key_input_take_submit(&ki, out, (uint8_t)sizeof(out)) == 1);
+    CHECK(out[0] == 9U);
 }
 
 static void test_backspace_short_star(void)

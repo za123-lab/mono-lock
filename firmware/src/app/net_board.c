@@ -511,8 +511,11 @@ static int is_digit(char c)
 static int pin_valid(const char *s, size_t len)
 {
     size_t i;
-    if (len != 6u) { return 0; }
-    for (i = 0u; i < 6u; i++)
+    if ((s == NULL) || (len < (size_t)LOCK_PIN_MIN_LEN) || (len > (size_t)LOCK_PIN_MAX_LEN))
+    {
+        return 0;
+    }
+    for (i = 0u; i < len; i++)
     {
         if (!is_digit(s[i])) { return 0; }
     }
@@ -1310,8 +1313,16 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
     if (strcmp(fr->op, "SETPW") == 0)
     {
         req.op = NET_BOARD_OP_PIN_SET;
-        memcpy(req.pin, fr->str, 6u);
-        req.pin[6] = '\0';
+        if ((fr->str_len < (uint16_t)LOCK_PIN_MIN_LEN) ||
+            (fr->str_len > (uint16_t)LOCK_PIN_MAX_LEN) ||
+            ((size_t)fr->str_len >= sizeof(req.pin)) ||
+            (pin_valid(fr->str, (size_t)fr->str_len) == 0))
+        {
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
+            return;
+        }
+        memcpy(req.pin, fr->str, (size_t)fr->str_len);
+        req.pin[fr->str_len] = '\0';
         if (fr->nfields >= 2u)
         {
             req.user_id = (uint32_t)fr->f[1].num;
@@ -1865,14 +1876,37 @@ static int valid_id_chars(const char *s, size_t max_len, int allow_dot)
 int net_board_init(net_board_t *nb, const char *device_id, const char *firmware,
                    const net_board_ops_t *ops)
 {
+    char fw_id[49];
+    size_t flen;
+    size_t slen = strlen(NET_BOARD_FW_PIN_SUFFIX);
+    int add_suffix;
+
     if ((nb == NULL) || (ops == NULL) || (ops->write == NULL) ||
         !valid_id_chars(device_id, 48u, 0) || !valid_id_chars(firmware, 48u, 1))
     {
         return -1;
     }
+    /* 在 HELLO firmware 值末尾声明长码能力后缀；已带后缀不重复追加，总长仍须 ≤48。 */
+    flen = strlen(firmware);
+    add_suffix = ((flen >= slen) &&
+                  (strcmp(firmware + flen - slen, NET_BOARD_FW_PIN_SUFFIX) == 0)) ? 0 : 1;
+    if (flen + (add_suffix ? slen : 0u) > 48u)
+    {
+        return -1;
+    }
+    memcpy(fw_id, firmware, flen);
+    if (add_suffix != 0)
+    {
+        memcpy(&fw_id[flen], NET_BOARD_FW_PIN_SUFFIX, slen);
+    }
+    fw_id[flen + (add_suffix ? slen : 0u)] = '\0';
+    if (!valid_id_chars(fw_id, 48u, 1))
+    {
+        return -1;
+    }
     memset(nb, 0, sizeof(*nb));
     strncpy(nb->device_id, device_id, sizeof(nb->device_id) - 1u);
-    strncpy(nb->firmware, firmware, sizeof(nb->firmware) - 1u);
+    strncpy(nb->firmware, fw_id, sizeof(nb->firmware) - 1u);
     nb->ops = *ops;
     if (nb->ops.lockout_load != NULL)
     {

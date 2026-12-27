@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "lock_pin_limits.h"
 
 #define NET_BOARD_MAX_RECORD      2048u /* 单条 v6 记录上限（含 0x1E 与 0x0A） */
 #define NET_BOARD_ARGS_MAX        288u  /* 入站 payload 原文/字符串缓冲上限 */
@@ -34,6 +35,10 @@
 #define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
 #define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
 #define NET_BOARD_ADMIN_OP_MASK   0xFEu  /* bit1..bit7：改密/解绑/录卡/删卡/录指纹/删指纹/远程开锁 */
+
+/* HELLO firmware 值末尾附加该能力后缀，声明本固件支持 6～12 位 PIN（docs/04 §2）。
+ * 网关仅对带该后缀的已认证固件放开长码；旧固件不带后缀仍只允许六位。 */
+#define NET_BOARD_FW_PIN_SUFFIX "-p12"
 
 /* 管理操作号（与 lock_integ_admin_op_t 一致；本头不引入 lock_integ.h）。 */
 #define NET_BOARD_OP_PIN_SET      1u
@@ -73,7 +78,7 @@ typedef struct
     uint16_t page;
     uint8_t  uid[10];
     uint8_t  uid_len;
-    char     pin[7];     /* 6 位数字 + NUL（仅 PIN_SET） */
+    char     pin[LOCK_PIN_TEXT_CAP]; /* 6～12 位数字 + NUL（仅 PIN_SET） */
 } net_board_admin_req_t;
 
 typedef struct
