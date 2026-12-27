@@ -978,11 +978,16 @@ void net_board_port_loop(uint32_t now_ms)
     /* 1) 01 独占的 USART3/ESP 状态机泵（唯一所有者）。 */
     net_link_loop(now_ms);
 
-    /* 2) 可信时间同步到 lock_integ（集成 init 会清时钟，因此每拍按可信 RTC 续上）。 */
+    /* 2) 可信时间同步到 lock_integ（集成 init 会清时钟，因此每拍按可信 RTC 续上；
+     *    不可信/回退时撤销，已记录事件不回改，新事件保持时间未知待核）。 */
     sec = net_time_now(&s_time);
     if (sec != 0u)
     {
         lock_integ_set_clock(sec, 1u);
+    }
+    else
+    {
+        lock_integ_set_clock(0u, 0u);
     }
 
     /* 3) TLS 失败后的延迟重启（重新走 01 net_link_start，不绕过其状态机）。 */
