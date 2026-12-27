@@ -193,6 +193,12 @@ int rtos_store_board_boot(void)
             s_board_store_injected = 1u;
         }
     }
+    /* A configured device must never fall back to demo credentials on probe failure. */
+    if ((RTOS_STORE_PARTITION_CONFIRMED != 0u) && (s_board_store_injected == 0u))
+    {
+        static const lock_access_store_t unavailable = {0};
+        lock_integ_set_access_store(&unavailable);
+    }
     store_report_line(s_board_store_rc, s_board_store_injected);
     return (s_board_store_rc == LOCK_STORE_W25Q_OK) ? 0 : s_board_store_rc;
 }

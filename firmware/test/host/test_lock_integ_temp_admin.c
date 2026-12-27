@@ -85,6 +85,30 @@ int main(void)
     CHECK(v.expire_sec == 1800003600u && v.max_uses == 2u && v.left == 2u);
     CHECK(lock_integ_admin_temp_get(0x7001u, 1u, &v) == LOCK_ACCESS_ERR_NOTFOUND);
 
+    sim_reboot();
+    sim_admin_bind_stub_mask(0x7001u, 0x7FFEu);
+    lock_integ_bind_random(&g_rand);
+    lock_integ_set_clock(1800000000u, 1u);
+    CHECK(lock_integ_admin_temp_get(0x7001u, 0u, &v) == 0);
+    CHECK(strcmp(v.ref, ref) == 0 && v.left == 2u);
+    {
+        lock_credential_page_t rows;
+        int j;
+        CHECK(lock_integ_net_list(0, 255, &rows) == 0 && rows.count == 0u);
+        CHECK(lock_integ_net_list(0, -1, &rows) == 0 && rows.count == s_access.card_count);
+        CHECK(rows.count > 0u && !memcmp(rows.items[0].uid, s_access.cards[0].uid, 4u));
+        for (j = 24; j >= 0; j--) { s_access.fps[j].page = (uint16_t)(24 - j); }
+        s_access.fp_count = 25u;
+        CHECK(lock_integ_net_list(1, -1, &rows) == 0 && rows.count == 20u);
+        for (j = 0; j < 20; j++) { CHECK(rows.items[j].page == j); }
+        CHECK(lock_integ_net_list(1, 19, &rows) == 0 && rows.count == 5u && rows.items[4].page == 24u);
+        CHECK(lock_integ_net_list(1, 999, &rows) == 0 && rows.count == 0u);
+        sim_reboot();
+        sim_admin_bind_stub_mask(0x7001u, 0x7FFEu);
+        lock_integ_bind_random(&g_rand);
+        lock_integ_set_clock(1800000000u, 1u);
+    }
+
     /* 5) DEL：删除后计数归零。 */
     CHECK(lock_integ_admin_temp_del(0x7001u, ref) == 0);
     CHECK(lock_integ_admin_temp_list(0x7001u, &cnt) == 0 && cnt == 0u);
@@ -120,6 +144,41 @@ int main(void)
         rc = lock_integ_admin_temp_add(0x7001u, "444000", 1800003600u, 1u, ref, sizeof(ref));
         CHECK(rc < 0); /* 存储失败不报成功 */
         sim_store_fail_writes(0);
+    }
+
+    /* Cold boot after the gateway has already persisted event 6. */
+    {
+        lock_event_sync_plan_t plan;
+        lock_event_t ev;
+        uint32_t j;
+        CHECK(lock_integ_event_sync_base(6u) != 0); /* persistent history cannot be advanced */
+        sim_store_set_enabled(0);
+        sim_reset();
+        CHECK(lock_integ_store_ready() == 0);
+        CHECK(lock_integ_event_sync_base(6u) == 0);
+        sim_admin_bind_stub_mask(0x7001u, 0x7FFEu);
+        CHECK(lock_integ_admin_card_enroll_begin(0x7001u, 0u, 0u) == LOCK_ACCESS_ERR_STORE);
+        CHECK(lock_integ_admin_fp_enroll_begin(0x7001u, 0u, 0u) == LOCK_ACCESS_ERR_STORE);
+        CHECK(lock_integ_admin_mode_peek_set(0x7001u, 1) == LOCK_ACCESS_ERR_STORE);
+        CHECK(lock_integ_admin_temp_add(0x7001u, "444000", 1800003600u, 1u, ref, sizeof(ref)) == LOCK_ACCESS_ERR_STORE);
+        CHECK(s_evwin.count == 0u && s_mgmt_active == 0u);
+        CHECK(lock_event_window_record(&s_evwin, 100u, LOCK_EVENT_METHOD_REMOTE, 0u, 0u, LOCK_EVENT_RESULT_OK, 0u) == 7u);
+        CHECK(lock_integ_event_sync_base(6u) == 0 && s_evwin.last_id == 7u);
+        CHECK(lock_integ_event_sync_base(8u) != 0 && s_evwin.last_id == 7u);
+        sim_reboot();
+        CHECK(lock_event_window_record(&s_evwin, 123u, LOCK_EVENT_METHOD_PIN, 0u, 0u, LOCK_EVENT_RESULT_DENY, 0u) == 1u);
+        CHECK(lock_integ_event_sync_base(LOCK_EVENT_ID_MAX - 1u) != 0);
+        CHECK(lock_integ_event_sync_base(6u) == 0);
+        CHECK(lock_event_window_sync_plan(&s_evwin, 6u, &plan) == 0 && plan.count == 1u);
+        CHECK(lock_event_window_peek_at(&s_evwin, 0u, &ev) == 0 && ev.id == 7u && ev.occurred_ms == 123u);
+        sim_reboot();
+        for (j = 0u; j < 65u; j++)
+        {
+            (void)lock_event_window_record(&s_evwin, j, LOCK_EVENT_METHOD_PIN, 0u, 0u, LOCK_EVENT_RESULT_DENY, 0u);
+        }
+        CHECK(lock_integ_event_sync_base(6u) == 0 && s_evwin.last_id == 71u);
+        CHECK(lock_event_window_sync_plan(&s_evwin, 6u, &plan) == LOCK_EVENT_CONFLICT);
+        CHECK(lock_integ_event_sync_base(0u) == 0 && s_evwin.last_id == 71u);
     }
 
     printf("test_lock_integ_temp_admin: %d checks, %d passed, %d failed\n",

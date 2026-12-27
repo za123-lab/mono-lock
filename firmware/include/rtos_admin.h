@@ -98,7 +98,7 @@ void rtos_admin_session_close(uint32_t session_id);
 /* 设备真实返回码 rc → docs/04 协议码（docs/38 §4.2）；op 用于 -2/-3 的卡/指纹/用户区分，
  * 以及区分 MODE/TEMPPW 的 TEMP_FULL(12)/CONFLICT(10)/NOT_FOUND(4) 语义。
  * rc 可为负值（lock_access_rc_t / LOCK_INTEG_ADMIN_ERR_*）或正值（lock_pin_temp_status_t 1..9）。
- * 返回 0=成功；失败返回 1/2/3/4/5/7/8/10/12/13。未列出的错误按 1(BUSY) 处理，绝不返回成功。 */
+ * 返回 0=成功；失败返回 1/2/3/4/5/7/8/9/10/12/13/14。未列出的错误按 1(BUSY) 处理，绝不返回成功。 */
 int rtos_admin_rc_to_code(uint8_t op, int32_t rc);
 
 /* 网络任务投递一条管理请求到 Input 任务（非阻塞）。

@@ -264,6 +264,10 @@ test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向
     const badUser = await link.cmd("SETPW", ["111111", "999"]);
     assert.equal(badUser.ok, false);
     assert.equal(badUser.code, 13);
+    const failedSave = await link.cmd("SETPW", ["111111", "998"]);
+    assert.equal(failedSave.code, 14);
+    assert.deepEqual((await link.cmd("PWINFO")).args, ["7"]);
+    assert.equal((await link.cmd("CARDCLR")).code, 15);
 
     // 7. CARDADD：先 WAIT，终态事件到达；期间其他管理指令 BUSY。
     events.length = 0;

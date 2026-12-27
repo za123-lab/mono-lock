@@ -608,6 +608,7 @@ static void test_write_failure(void)
     CHECK(lock_access_card_add(&g_acc, C2, 4u, u1) == LOCK_ACCESS_OK);
     CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_ERR_STORE);
     g_fake.fail_program_after = -1;
+    CHECK(g_flash[g_w.data_addr] == 0xFFu); /* interrupted body has no committed header */
     CHECK(lock_access_load(&g_acc) == LOCK_ACCESS_ERR_STORE); /* 旧快照已损坏：失败关闭 */
     CHECK(lock_access_card_count(&g_acc) == 0u);
     CHECK(lock_access_pin_is_set(&g_acc) == 0);
@@ -762,6 +763,7 @@ static void test_temp_policy_persist(void)
     snap.peek_enabled = 1u;
     snap.count = 1u;
     strcpy(snap.items[0].ref, "t00000000000000a1");
+    snap.items[0].pin_len = 6u;
     snap.items[0].expire_sec = 2000000000u;
     snap.items[0].max_uses = 3u;
     snap.items[0].left = 3u;
@@ -860,6 +862,7 @@ static void test_event_temp_write_failure(void)
     memset(&snap, 0, sizeof(snap));
     snap.count = 1u;
     strcpy(snap.items[0].ref, "t00000000000000b2");
+    snap.items[0].pin_len = 6u;
     snap.items[0].expire_sec = 2000000000u;
     snap.items[0].max_uses = 5u;
     snap.items[0].left = 5u;

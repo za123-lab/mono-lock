@@ -209,10 +209,13 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
     case (int32_t)LOCK_ACCESS_ERR_CONFLICT:
         return 10;
     case (int32_t)LOCK_ACCESS_ERR_STORE:
+    case (int32_t)LOCK_ACCESS_ERR_FORMAT:
+        return 14;
     case (int32_t)LOCK_ACCESS_ERR_STATE:
         return 1;
-    case (int32_t)LOCK_INTEG_ADMIN_ERR_CANCELLED:
     case (int32_t)LOCK_INTEG_ADMIN_ERR_TIMEOUT:
+        return 9;
+    case (int32_t)LOCK_INTEG_ADMIN_ERR_CANCELLED:
     case (int32_t)LOCK_INTEG_ADMIN_ERR_MODULE:
         if ((op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) ||
             (op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_REVOKE))

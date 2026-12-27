@@ -76,6 +76,7 @@ static lock_event_window_t s_evwin;
 
 static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
 static const lock_access_store_t *s_access_store; /* 可选注入（SIM/未来板端）；NULL=纯内存演示 */
+static uint8_t s_event_base_set;
 static uint8_t             s_access_ok;           /* 02 init==OK（失败=空且 fail-closed） */
 static uint8_t             s_pin_load_err;        /* 03 策略恢复失败（含 02 装载失败）→ PIN 拒绝 */
 static uint8_t             s_random_bound;        /* 1=已显式绑定随机源（否则拒绝签发临时码） */
@@ -1119,7 +1120,7 @@ static void integ_finger(uint32_t now)
         int found;
 
         s_last_fp_page = page;
-        found = lock_access_fp_lookup(&s_access, page, &person);
+        found = (s_access_ok != 0u) && lock_access_fp_lookup(&s_access, page, &person);
         if (found != 0)
         {
             s_last_person = person;
@@ -1208,7 +1209,7 @@ static void integ_rfid(uint32_t now)
             integ_mgmt_finish((int)rc);
             return;
         }
-        int ok = lock_access_card_authorize(&s_access, uid, uid_len);
+        int ok = (s_access_ok != 0u) && lock_access_card_authorize(&s_access, uid, uid_len);
 
         if (ok != 0)
         {
@@ -1376,6 +1377,7 @@ static void integ_init(uint32_t now)
     rfid_card_set_debounce(&s_card, 1u, 3u); /* 有卡 1 帧确认，离卡 3 帧防误离 */
 
     lock_auth_init(&s_auth, now);
+    s_event_base_set = 0u;
     lock_event_window_init(&s_evwin); /* 05 事件窗口 */
     g_integ_ev_err = 0u;
 
@@ -1706,6 +1708,7 @@ int lock_integ_card_add_uid(const uint8_t *uid, uint8_t uid_len, uint32_t user_i
     lock_access_rc_t rc;
 
     if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
     if (uid == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
 
     lock_access_admin_set_online(&s_access, 1);
@@ -1729,6 +1732,7 @@ int lock_integ_card_remove_uid(const uint8_t *uid, uint8_t uid_len)
     lock_access_rc_t rc;
 
     if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
     if (uid == NULL) { return (int)LOCK_ACCESS_ERR_ARG; }
     (void)lock_access_card_lookup(&s_access, uid, uid_len, &old_user);
 
@@ -1754,6 +1758,7 @@ int lock_integ_fp_remove_page(uint16_t page)
     lock_access_rc_t rc;
 
     if (s_access_ok == 0u) { return (int)LOCK_ACCESS_ERR_STATE; }
+    if (lock_integ_store_ready() == 0) { return (int)LOCK_ACCESS_ERR_STORE; }
     found = lock_access_fp_lookup(&s_access, page, &old_user);
 
     lock_access_admin_set_online(&s_access, 1);
@@ -1816,6 +1821,47 @@ void lock_integ_loop(uint32_t loopn, uint32_t now_ms)
 }
 /* ---- 联网层只读快照 / 事件窗口 / 事件号预留（板端 v6 链路接线） ---- */
 
+int lock_integ_net_list(int fp, int cursor, lock_credential_page_t *out)
+{
+    uint16_t j;
+    if ((out == NULL) || (g_integ_inited == 0u) || (s_access_ok == 0u) ||
+        (cursor < -1) || (cursor > (fp ? 999 : 255))) { return -1; }
+    out->count = 0u;
+    if (!fp)
+    {
+        for (j = (uint16_t)((cursor < 0) ? 0 : cursor);
+             (j < s_access.card_count) && (out->count < LOCK_CARD_BATCH); j++)
+        {
+            const lock_access_card_t *c = &s_access.cards[j];
+            lock_credential_item_t *row = &out->items[out->count++];
+            if (c->uid_len > sizeof(row->uid)) { return -1; }
+            memcpy(row->uid, c->uid, c->uid_len);
+            row->uid_len = c->uid_len;
+            row->user_id = c->user_id;
+        }
+        return 0;
+    }
+    /* Enrollment order is arbitrary. Keep the smallest 20 pages above cursor. */
+    for (j = 0u; j < s_access.fp_count; j++)
+    {
+        const lock_access_fp_t *f = &s_access.fps[j];
+        unsigned k = out->count;
+        if ((int)f->page <= cursor) { continue; }
+        while ((k > 0u) && (out->items[k - 1u].page > f->page))
+        {
+            if (k < LOCK_FP_BATCH) { out->items[k] = out->items[k - 1u]; }
+            k--;
+        }
+        if (k < LOCK_FP_BATCH)
+        {
+            out->items[k].page = f->page;
+            out->items[k].user_id = f->user_id;
+            if (out->count < LOCK_FP_BATCH) { out->count++; }
+        }
+    }
+    return 0;
+}
+
 int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out)
 {
     if (out == NULL)
@@ -1831,6 +1877,29 @@ int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out)
     out->cards = lock_access_card_count(&s_access);
     out->fps = lock_access_fp_count(&s_access);
     out->pin_bound_user = lock_access_pin_bound_user(&s_access);
+    return 0;
+}
+
+int lock_integ_event_sync_base(uint64_t after_id)
+{
+    uint32_t j;
+    if ((g_integ_inited == 0u) || (s_access_ok == 0u) ||
+        (after_id >= LOCK_EVENT_ID_MAX)) { return -1; }
+    if ((s_access_store != NULL) || (s_event_base_set != 0u))
+    {
+        /* Neither a reconnect nor a gateway may rewrite committed sequence numbers. */
+        return (after_id > s_evwin.last_id) ? -1 : 0;
+    }
+    if (s_evwin.last_id >= LOCK_EVENT_ID_MAX - after_id) { return -1; }
+    /* No event has been published before the first SYNC. Preserve gaps and order. */
+    for (j = 0u; j < s_evwin.count; j++)
+    {
+        uint32_t slot = (s_evwin.first + j) % LOCK_EVENT_WINDOW_CAPACITY;
+        s_evwin.entries[slot].id += after_id;
+    }
+    if (s_evwin.evicted_through != 0u) { s_evwin.evicted_through += after_id; }
+    s_evwin.last_id += after_id;
+    s_event_base_set = 1u;
     return 0;
 }
 

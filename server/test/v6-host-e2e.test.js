@@ -398,6 +398,13 @@ test("v0.4.0 L2/N3 主机互通：临时码/防窥/长码改密/重启持久化�
     const login1 = await link.login(adminPass);
     assert.equal(login1.ok, true);
 
+    // Simulate an actual persistence rejection in the C management path.
+    await fixture.storeFail(1);
+    assert.equal((await link.cmd("MODE", ["PEEK", "1"])).code, 14);
+    assert.deepEqual((await link.cmd("MODE", ["PEEK"])).args, ["0"]);
+    assert.equal((await link.cmd("SETPW", ["001243"])).code, 14);
+    await fixture.storeFail(0);
+
     // 2) 普通码先设为 6 位（旧版兼容长度），本地键盘验证。
     let r = await link.cmd("SETPW", ["246810"]);
     assert.equal(r.ok, true);

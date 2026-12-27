@@ -564,6 +564,17 @@ static int port_cards_count(void *user, uint16_t *count)
     return 0;
 }
 
+static int port_list(void *user, int fp, int cursor, lock_credential_page_t *out)
+{
+    int rc;
+    (void)user;
+    /* Snapshot only. No I/O or JSON encoding with scheduling suspended. */
+    vTaskSuspendAll();
+    rc = lock_integ_net_list(fp, cursor, out);
+    (void)xTaskResumeAll();
+    return rc;
+}
+
 static int port_fpcnt(void *user, uint16_t *count)
 {
     lock_integ_net_snapshot_t snap;
@@ -590,7 +601,11 @@ static int port_sync_plan(void *user, uint64_t after_id, uint32_t *count, int *c
     {
         return 0;
     }
-    rc = lock_event_window_sync_plan(w, (lock_sequence_t)after_id, &plan);
+    vTaskSuspendAll();
+    rc = lock_integ_event_sync_base(after_id);
+    if (rc == 0) { rc = lock_event_window_sync_plan(w, (lock_sequence_t)after_id, &plan); }
+    else { rc = LOCK_EVENT_CONFLICT; }
+    (void)xTaskResumeAll();
     if (rc == LOCK_EVENT_CONFLICT)
     {
         *conflict = 1;
@@ -929,6 +944,7 @@ int net_board_port_init(void)
     bops.admin_cancel = port_admin_cancel;
     bops.pw_info = port_pw_info;
     bops.cards_count = port_cards_count;
+    bops.list = port_list;
     bops.fpcnt = port_fpcnt;
     bops.sync_plan = port_sync_plan;
     bops.sync_next = port_sync_next;

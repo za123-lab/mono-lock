@@ -183,23 +183,31 @@ function mapFpDelete(rc) {
   return 1;
 }
 function cardFailCode(rc) {
+  if (rc === -5 || rc === -9) return 14;
+  if (rc === -21) return 9;
   if (rc === -4) return 10;
   if (rc === -2) return 3;
-  if (rc === -3) return 4;
+  if (rc === -3) return 13;
   return 2;
 }
 function fpFailCode(rc) {
+  if (rc === -5 || rc === -9) return 14;
+  if (rc === -21) return 9;
   if (rc === -4) return 10;
   return 5;
 }
 /* 与板端 net_board.c map_mode_rc / map_temp_rc 同语义（仅主机适配用）。 */
 function mapModeRc(rc) {
+  if (rc === -5 || rc === -9) return 14;
+  if (rc === -21) return 9;
   if (rc === 0) return 0;
   if (rc === -8) return 8;
   if (rc === -1 || rc === -7) return 7;
   return 1;
 }
 function mapTempRc(rc) {
+  if (rc === -5 || rc === -9) return 14;
+  if (rc === -21) return 9;
   if (rc === 0) return 0;
   if (rc > 0) {
     if (rc === 1 || rc === 2 || rc === 3) return 7;
@@ -215,6 +223,8 @@ function mapTempRc(rc) {
   return 1;
 }
 function failCodeFor(cmd, rc) {
+  if (rc === -5 || rc === -9) return 14;
+  if (rc === -21) return 9;
   switch (cmd) {
     case "SETPW": return mapSetpw(rc);
     case "CARDADD": return mapCardBegin(rc);

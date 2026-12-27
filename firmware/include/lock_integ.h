@@ -2,6 +2,7 @@
 #define LOCK_INTEG_H
 
 #include <stdint.h>
+#include "lock_credential_page.h"
 #include "lock_auth.h"
 #include "hall_sensor.h"
 #include "lock_pin_policy.h"
@@ -169,10 +170,13 @@ typedef struct
     uint16_t fps;            /* 已登记指纹数 */
     uint32_t pin_bound_user; /* 普通 PIN 归属用户，0=未绑定 */
 } lock_integ_net_snapshot_t;
+int lock_integ_net_list(int fp, int cursor, lock_credential_page_t *out);
 int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out);
 
 /* 05 认证事件窗口实例（板端 SYNC 回放/实时推送共用同一窗口；不复制、不另存）。 */
 lock_event_window_t *lock_integ_event_window(void);
+/* Called by the authenticated gateway SYNC adapter, serialized with Input. */
+int lock_integ_event_sync_base(uint64_t after_id);
 /* 为非认证事件（CARDADD/FPADD 终态事件）预留递增事件号；返回 0 成功，-1 未初始化/耗尽/落盘失败。
  * 与认证事件共用 s_evwin.last_id 高水位，避免事件号冲突/重启复用；不写入认证事件窗口。 */
 int lock_integ_event_reserve(uint64_t *id_out);

@@ -807,7 +807,7 @@ lock_access_rc_t lock_access_flush(lock_access_t *acc)
     if (acc->persistent == 0u) { return LOCK_ACCESS_OK; } /* 显式内存演示：无后端即视为成功 */
     if ((acc->store == NULL) || (acc->store->write == NULL)) { return LOCK_ACCESS_ERR_STORE; } /* 持久模式后端缺失：不假成功 */
     rc = lock_access_serialize(acc, s_iobuf, (uint32_t)sizeof(s_iobuf), &len);
-    if (rc != LOCK_ACCESS_OK) { return rc; }
+    if (rc != LOCK_ACCESS_OK) { return LOCK_ACCESS_ERR_STORE; }
     if (acc->store->write(acc->store->ctx, s_iobuf, len) != 0) { return LOCK_ACCESS_ERR_STORE; }
     return LOCK_ACCESS_OK;
 }

@@ -204,6 +204,27 @@ static void feed(net_board_t *nb, fake_t *f, const char *line, uint32_t now)
     net_board_loop(nb, now);
 }
 
+static int op_list(void *u, int fp, int cursor, lock_credential_page_t *rows)
+{
+    unsigned j;
+    (void)u;
+    memset(rows, 0, sizeof(*rows));
+    if (fp)
+    {
+        if (cursor < 999) { rows->count = 1u; rows->items[0].page = 999u; }
+        return 0;
+    }
+    if (cursor > 0) { return 0; }
+    rows->count = 32u;
+    for (j = 0u; j < 32u; j++)
+    {
+        rows->items[j].uid_len = 10u;
+        rows->items[j].uid[0] = (uint8_t)j;
+        rows->items[j].user_id = 0xffffffffu;
+    }
+    return 0;
+}
+
 static void setup(fake_t *f, net_board_ops_t *ops)
 {
     memset(f, 0, sizeof(*f));
@@ -218,6 +239,7 @@ static void setup(fake_t *f, net_board_ops_t *ops)
     memset(ops, 0, sizeof(*ops));
     ops->user = f;
     ops->stat = op_stat;
+    ops->list = op_list;
     ops->password_verify = op_pw_verify;
     ops->lockout_load = op_lock_load;
     ops->lockout_save = op_lock_save;
@@ -920,6 +942,59 @@ int main(void)
         }
     }
 
+    {
+        unsigned j;
+        static const char *const commands[] = {"CARDADD","FPADD","SETPW","MODE","TEMPPW"};
+        static const char *const args[] = {"{}","{}","{\"pin\":\"001234\"}",
+            "{\"mode\":\"PEEK\",\"enabled\":true}",
+            "{\"action\":\"ADD\",\"pin\":\"001234\",\"expireSec\":1798300000,\"maxUses\":5}"};
+        snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"CARDLIST\",\"payload\":{\"offset\":0}}\n", (unsigned)++seq);
+        for (j = 0; j < 2; j++)
+        {
+            feed(&nb, &f, line, now);
+            CHECK(f.out_len > 1536u && f.out_len <= 2048u);
+            HAS(&f, "\"uid\":\"1F000000000000000000\",\"userId\":4294967295");
+        }
+        snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPLIST\",\"payload\":{}}\n", (unsigned)++seq);
+        feed(&nb, &f, line, now);
+        HAS(&f, "\"items\":[{\"page\":999,\"userId\":null}]");
+        snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPLIST\",\"payload\":{\"afterPage\":999}}\n", (unsigned)++seq);
+        feed(&nb, &f, line, now);
+        HAS(&f, "\"items\":[]");
+        for (j = 0; j < 5; j++)
+        {
+            snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"%s\",\"payload\":%s}\n", (unsigned)++seq, commands[j], args[j]);
+            feed(&nb, &f, line, now);
+            CHECK(nb.pending_valid);
+            memset(&f.poll_res, 0, sizeof(f.poll_res));
+            f.poll_res.req_id = f.last_req.req_id;
+            f.poll_res.op = f.last_req.op;
+            f.poll_res.rc = -5;
+            f.poll_has = 1;
+            net_board_loop(&nb, now);
+            HAS(&f, "\"code\":14");
+        }
+    }
+
+    /* Once WAIT was acknowledged, a persistence failure is an event, never a second reply. */
+    snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"FPADD\",\"payload\":{}}\n", (unsigned)++seq);
+    feed(&nb, &f, line, now);
+    memset(&f.poll_res, 0, sizeof(f.poll_res));
+    f.poll_res.req_id = f.last_req.req_id;
+    f.poll_res.op = NET_BOARD_OP_FP_ENROLL;
+    f.poll_res.kind = NET_BOARD_RES_ACCEPTED;
+    f.poll_has = 1;
+    net_board_loop(&nb, now);
+    HAS(&f, "\"status\":\"WAIT\"");
+    f.poll_res.kind = NET_BOARD_RES_FINAL;
+    f.poll_res.rc = -5;
+    f.poll_has = 1;
+    net_board_loop(&nb, now);
+    HAS(&f, "\"status\":\"FAIL\",\"code\":14");
+    snprintf(line, sizeof(line), "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"CARDLIST\",\"payload\":{\"offset\":256}}\n", (unsigned)++seq);
+    feed(&nb, &f, line, now);
+    HAS(&f, "\"code\":7}");
+
     /* 19. 断线：清会话/取消待决；重连重新 HELLO，不重放旧事件。 */
     seq++;
     snprintf(line, sizeof(line),
@@ -952,7 +1027,7 @@ int main(void)
 
     if (fails == 0)
     {
-        printf("test_net_board: PASS (21 cases)\n");
+        printf("test_net_board: PASS (session, management, list and storage cases)\n");
         return 0;
     }
     printf("test_net_board: FAIL (%d)\n", fails);
