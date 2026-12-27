@@ -146,6 +146,29 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
     {
         return 0;
     }
+    /* TEMPPW 业务状态：lock_pin_temp_status_t 为正值（1..9），映射到 docs/04 §5 错误码。 */
+    if (rc > 0)
+    {
+        switch (rc)
+        {
+        case LOCK_PIN_TEMP_ERR_PARAM:
+        case LOCK_PIN_TEMP_ERR_TIME:
+        case LOCK_PIN_TEMP_ERR_EXPIRED:
+            return 7;
+        case LOCK_PIN_TEMP_ERR_FULL:
+            return 12;
+        case LOCK_PIN_TEMP_ERR_DUPLICATE_NORMAL:
+        case LOCK_PIN_TEMP_ERR_DUPLICATE_TEMP:
+            return 10;
+        case LOCK_PIN_TEMP_ERR_NOT_FOUND:
+            return 4;
+        case LOCK_PIN_TEMP_ERR_VERIFIER:
+        case LOCK_PIN_TEMP_ERR_RANDOM:
+            return 1; /* 校验/随机源不可用：按 BUSY，绝不回成功 */
+        default:
+            return 1;
+        }
+    }
     switch (rc)
     {
     case (int32_t)LOCK_ACCESS_ERR_AUTH:
@@ -177,6 +200,11 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
         {
             return 5;
         }
+        if ((op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_GET) ||
+            (op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_DEL))
+        {
+            return 4; /* 临时项不存在（CARD_NF 复用码 4，docs/04 §5） */
+        }
         return 13;
     case (int32_t)LOCK_ACCESS_ERR_CONFLICT:
         return 10;
@@ -197,6 +225,50 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
     }
 }
 
+/* 入队前 PIN 文本校验：6～12 位 ASCII 数字且 NUL 结尾（不截断、不接受未结束字符串）。 */
+static int rtos_admin_pin_text_ok(const char *pin)
+{
+    uint8_t n = 0u;
+    uint8_t i;
+
+    while ((n <= (uint8_t)RTOS_ADMIN_PIN_CHARS) && (pin[n] != '\0'))
+    {
+        n++;
+    }
+    if ((n < (uint8_t)LOCK_PIN_MIN_LEN) || (n > (uint8_t)RTOS_ADMIN_PIN_CHARS))
+    {
+        return 0;
+    }
+    for (i = 0u; i < n; i++)
+    {
+        if ((pin[i] < '0') || (pin[i] > '9'))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* 入队前临时码 ref 校验：'t' + 16 位小写十六进制 + NUL（docs/04 §3）。 */
+static int rtos_admin_temp_ref_ok(const char *ref)
+{
+    uint8_t i;
+
+    if (ref[0] != 't')
+    {
+        return 0;
+    }
+    for (i = 1u; i < (uint8_t)LOCK_ACCESS_TEMP_REF_LEN; i++)
+    {
+        char c = ref[i];
+        if (!(((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f'))))
+        {
+            return 0;
+        }
+    }
+    return (ref[LOCK_ACCESS_TEMP_REF_LEN] == '\0') ? 1 : 0;
+}
+
 int rtos_admin_submit(const rtos_admin_req_t *req)
 {
     int reserved = 0;
@@ -207,34 +279,45 @@ int rtos_admin_submit(const rtos_admin_req_t *req)
         return RTOS_ADMIN_LINK_ERR_ARG;
     }
     if ((req->op < (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) ||
-        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_REMOTE_UNLOCK) ||
+        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_CLR) ||
         (req->session_id == 0u))
     {
         g_rtos_admin_req_reject++;
         return RTOS_ADMIN_LINK_ERR_ARG;
     }
-    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET)
+    if ((req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) ||
+        (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_ADD))
     {
         /* 入队前校验 PIN 文本完整性与 6～12 位数字，禁止截断或接受未结束字符串。 */
-        uint8_t n = 0u;
-        uint8_t i;
-
-        while ((n <= (uint8_t)RTOS_ADMIN_PIN_CHARS) && (req->pin[n] != '\0'))
-        {
-            n++;
-        }
-        if ((n < (uint8_t)LOCK_PIN_MIN_LEN) || (n > (uint8_t)RTOS_ADMIN_PIN_CHARS))
+        if (rtos_admin_pin_text_ok(req->pin) == 0)
         {
             g_rtos_admin_req_reject++;
             return RTOS_ADMIN_LINK_ERR_ARG;
         }
-        for (i = 0u; i < n; i++)
+    }
+    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_DEL)
+    {
+        /* 入队前校验 ref 形态（'t'+16 位小写十六进制），避免脏引用进入管理队列。 */
+        if (rtos_admin_temp_ref_ok(req->ref) == 0)
         {
-            if ((req->pin[i] < '0') || (req->pin[i] > '9'))
-            {
-                g_rtos_admin_req_reject++;
-                return RTOS_ADMIN_LINK_ERR_ARG;
-            }
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
+        }
+    }
+    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_GET)
+    {
+        if (req->index >= (uint8_t)LOCK_PIN_POLICY_TEMP_MAX)
+        {
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
+        }
+    }
+    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET)
+    {
+        if (req->flag > 1u)
+        {
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
         }
     }
 
@@ -269,25 +352,11 @@ void rtos_admin_set_notify_task(TaskHandle_t task)
     taskEXIT_CRITICAL();
 }
 
-static void rtos_admin_post_result(const rtos_admin_req_t *req, int rc, uint16_t page,
-                                   uint8_t kind, const uint8_t *uid, uint8_t uid_len)
+static void rtos_admin_enqueue_result(const rtos_admin_result_t *res)
 {
-    rtos_admin_result_t res;
     TaskHandle_t notify;
 
-    memset(&res, 0, sizeof(res));
-    res.req_id = req->req_id;
-    res.op = req->op;
-    res.rc = (int32_t)rc;
-    res.page = page;
-    res.kind = kind;
-    if ((kind == RTOS_ADMIN_RES_FINAL) && (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) &&
-        (rc == 0) && (uid != NULL) && ((uid_len == 4u) || (uid_len == 7u) || (uid_len == 10u)))
-    {
-        memcpy(res.uid, uid, uid_len);
-        res.uid_len = uid_len;
-    }
-    if ((s_res_q != NULL) && (xQueueSend(s_res_q, &res, 0) == pdPASS))
+    if ((s_res_q != NULL) && (xQueueSend(s_res_q, res, 0) == pdPASS))
     {
         g_rtos_admin_res_posted++;
         taskENTER_CRITICAL();
@@ -306,6 +375,50 @@ static void rtos_admin_post_result(const rtos_admin_req_t *req, int rc, uint16_t
         if (s_inflight > 0u) { s_inflight--; }
         taskEXIT_CRITICAL();
     }
+}
+
+static void rtos_admin_post_result(const rtos_admin_req_t *req, int rc, uint16_t page,
+                                   uint8_t kind, const uint8_t *uid, uint8_t uid_len)
+{
+    rtos_admin_result_t res;
+
+    memset(&res, 0, sizeof(res));
+    res.req_id = req->req_id;
+    res.op = req->op;
+    res.rc = (int32_t)rc;
+    res.page = page;
+    res.kind = kind;
+    if ((kind == RTOS_ADMIN_RES_FINAL) && (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) &&
+        (rc == 0) && (uid != NULL) && ((uid_len == 4u) || (uid_len == 7u) || (uid_len == 10u)))
+    {
+        memcpy(res.uid, uid, uid_len);
+        res.uid_len = uid_len;
+    }
+    rtos_admin_enqueue_result(&res);
+}
+
+/* 带查询数据（count/flag/expireSec/maxUses/left/ref）的 FINAL 结果；q 为 NULL 时等同普通 FINAL。 */
+static void rtos_admin_post_query_result(const rtos_admin_req_t *req, int rc, uint8_t kind,
+                                         const rtos_admin_result_t *q)
+{
+    rtos_admin_result_t res;
+
+    memset(&res, 0, sizeof(res));
+    res.req_id = req->req_id;
+    res.op = req->op;
+    res.rc = (int32_t)rc;
+    res.page = (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE;
+    res.kind = kind;
+    if (q != NULL)
+    {
+        res.count = q->count;
+        res.flag = q->flag;
+        res.expire_sec = q->expire_sec;
+        res.max_uses = q->max_uses;
+        res.left = q->left;
+        memcpy(res.ref, q->ref, sizeof(res.ref));
+    }
+    rtos_admin_enqueue_result(&res);
 }
 
 int rtos_admin_take_result(rtos_admin_result_t *out)
@@ -467,6 +580,76 @@ void rtos_admin_input_poll(uint32_t now_ms)
             rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
                                    RTOS_ADMIN_RES_FINAL, NULL, 0u);
         }
+        break;
+    case LOCK_INTEG_ADMIN_OP_MODE_PEEK_GET:
+    {
+        int en = 0;
+        rtos_admin_result_t q;
+
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_mode_peek_get(req.session_id, &en);
+        if (rc == 0) { q.flag = (en != 0) ? 1u : 0u; }
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET:
+        rc = lock_integ_admin_mode_peek_set(req.session_id, (int)req.flag);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_TEMP_ADD:
+    {
+        char ref[RTOS_ADMIN_TEMP_REF_CAP];
+        rtos_admin_result_t q;
+
+        memset(ref, 0, sizeof(ref));
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_temp_add(req.session_id, req.pin, req.expire_sec, req.max_uses,
+                                       ref, (uint32_t)sizeof(ref));
+        memset(req.pin, 0, sizeof(req.pin));
+        if (rc == 0) { memcpy(q.ref, ref, sizeof(q.ref)); }
+        memset(ref, 0, sizeof(ref));
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_TEMP_LIST:
+    {
+        uint16_t cnt = 0u;
+        rtos_admin_result_t q;
+
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_temp_list(req.session_id, &cnt);
+        if (rc == 0) { q.count = cnt; }
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_TEMP_GET:
+    {
+        lock_pin_temp_view_t v;
+        rtos_admin_result_t q;
+
+        memset(&v, 0, sizeof(v));
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_temp_get(req.session_id, req.index, &v);
+        if (rc == 0)
+        {
+            memcpy(q.ref, v.ref, sizeof(q.ref));
+            q.expire_sec = v.expire_sec;
+            q.max_uses = v.max_uses;
+            q.left = v.left;
+        }
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_TEMP_DEL:
+        rc = lock_integ_admin_temp_del(req.session_id, req.ref);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_TEMP_CLR:
+        rc = lock_integ_admin_temp_clear(req.session_id);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;
     default:
         rtos_admin_post_result(&req, (int)LOCK_ACCESS_ERR_ARG,
