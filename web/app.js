@@ -1,4 +1,4 @@
-import { adminPassword, lockPinValid } from "./contract.mjs";
+import { adminPassword, lockPinValid, LOCK_PIN_DEFAULT_LEN } from "./contract.mjs";
 // 上位机前端：状态 → 重渲染章节（02 §3.3），不逐节点手改 DOM。
 // 数据来源只有 ws.js 一个出口；渲染函数按章节拆分，入口是 render()。
 
@@ -626,6 +626,7 @@ function render() {
   renderUnlockChapter();
   renderPassword();
   renderPeek();
+  renderPinCapability();
   renderCards();
   renderFps();
   renderRecords();
@@ -1009,6 +1010,56 @@ function renderPassword() {
       : "当前未关联用户（密码开锁不计入个人考勤）";
 }
 
+/* ── PIN 长度能力（docs/04 §3、docs/42）────────────────────────────────── */
+// 设备在已认证 HELLO 固件标识带 -p12 时支持 6～12 位；旧固件仅 6 位；未就绪时未知。
+// 能力只来自设备（state.device.pinLong），不由浏览器自报或页面猜测。
+function pinCapability() {
+  const v = state.device?.pinLong;
+  if (v === true) return "long";
+  if (v === false) return "short";
+  return "unknown";
+}
+
+/** 在密码与临时密码章节显示当前设备的长码能力，旧固件提示仅 6 位。 */
+function renderPinCapability() {
+  const cap = pinCapability();
+  if (els.pinCapNote) {
+    els.pinCapNote.textContent = cap === "short"
+      ? "当前设备为旧固件（未声明 -p12），仅支持 6 位数字密码；7～12 位会被拒绝，请改用 6 位。"
+      : cap === "long"
+        ? "当前设备支持 6～12 位数字密码，保留前导零。"
+        : "设备就绪后可读取长码能力；确认前仅提交 6 位最稳妥。";
+    els.pinCapNote.dataset.kind = cap;
+  }
+  if (els.tempCapNote) {
+    els.tempCapNote.textContent = cap === "short"
+      ? "当前设备为旧固件，临时密码仅支持 6 位数字。"
+      : cap === "long"
+        ? "当前设备支持 6～12 位临时密码，保留前导零。"
+        : "";
+    els.tempCapNote.dataset.kind = cap;
+  }
+}
+
+/** 按设备能力与错误码给出更明确的密码提示（参数错误时区分旧固件长码限制）。 */
+function pinErrText(res) {
+  if (res?.msg && res.msg !== "PARAM") return res.msg;
+  if (res?.code === 7) return "用户密码需为 6～12 位数字（旧固件仅支持 6 位）";
+  if (res?.code === 10) return "与已有临时密码重复或包含冲突，请先处理冲突的临时码";
+  if (res?.code === 13) return "关联用户不存在";
+  return errText(res);
+}
+
+/** 临时密码专用错误提示。 */
+function tempErrText(res) {
+  if (res?.msg && res.msg !== "PARAM") return res.msg;
+  if (res?.code === 7) return "临时密码需为 6～12 位数字，且有效期与次数合法（旧固件仅支持 6 位）";
+  if (res?.code === 10) return "与已有临时密码或用户密码重复 / 包含冲突";
+  if (res?.code === 12) return "临时密码已达上限（最多 32 条）";
+  if (res?.code === 4) return "临时密码不存在（可能已过期或已删除）";
+  return errText(res);
+}
+
 /* ── 防窥密码开关 ──────────────────────────────────────────────────────── */
 function renderPeek() {
   const on = state.peek;
@@ -1324,7 +1375,7 @@ function renderTemps() {
         <span class="row__idx">${t.idx}</span>
         <div class="row__main">
           <span class="row__title mono">${t.ref}</span>
-          <span class="row__meta">${expired ? "已过期" : `剩余 ${Math.ceil(left / 60000)} 分钟`} · 次数 ${t.maxUses === 0 ? "不限" : `${t.left}/${t.maxUses}`}</span>
+          <span class="row__meta">${expired ? "已过期" : `到期 ${fmtDate(t.expire)} ${fmtTime(t.expire)}（剩余 ${Math.max(1, Math.ceil(left / 60000))} 分钟）`} · 次数 ${t.maxUses === 0 ? "不限" : `${t.left}/${t.maxUses}`}</span>
         </div>
         <div class="row__actions">
           <button class="btn btn--danger" data-temp-del="${t.ref}" type="button">删除</button>
@@ -1341,7 +1392,7 @@ function renderTemps() {
       btn.disabled = true;
       const res = await link.cmd("TEMPPW", ["DEL", btn.dataset.tempDel]);
       if (epoch !== sessionEpoch) return;
-      toast(res.ok ? "已删除" : errText(res), res.ok ? "ok" : "err");
+      toast(res.ok ? "已删除" : tempErrText(res), res.ok ? "ok" : "err");
       await refreshTemps();
       if (epoch !== sessionEpoch) return;
       render();
@@ -1406,11 +1457,16 @@ function bindEvents() {
       toast("用户密码需为 6～12 位数字", "err");
       return;
     }
-    const res = await simpleCmd(
-      "SETPW",
-      user ? [pin, user] : [pin],
-      user ? `用户密码已更新并关联用户 ${user}` : "用户密码已更新（未关联用户）",
-    );
+    // 旧固件（未声明 -p12）仅支持 6 位，提前拦截并给出明确原因，避免只看到“参数错误”。
+    if (pinCapability() === "short" && pin.length > LOCK_PIN_DEFAULT_LEN) {
+      toast("当前设备为旧固件，仅支持 6 位数字密码；7～12 位会被拒绝", "err");
+      return;
+    }
+    const res = await link.cmd("SETPW", user ? [pin, user] : [pin]);
+    if (epoch !== sessionEpoch) return;
+    toast(res.ok
+      ? (user ? `用户密码已更新并关联用户 ${user}` : "用户密码已更新（未关联用户）")
+      : pinErrText(res), res.ok ? "ok" : "err");
     if (epoch !== sessionEpoch) return;
     els.inpSetpw.value = "";
     if (res.ok) {
@@ -1581,13 +1637,25 @@ function bindEvents() {
       toast("临时密码需为 6～12 位数字", "err");
       return;
     }
+    if (pinCapability() === "short" && pw.length > LOCK_PIN_DEFAULT_LEN) {
+      toast("当前设备为旧固件，临时密码仅支持 6 位数字；7～12 位会被拒绝", "err");
+      return;
+    }
     const expLocal = els.inpTempExp.value;
     const expire = expLocal ? Math.floor(new Date(expLocal).getTime() / 1000) : Math.floor(Date.now() / 1000) + 3600;
+    if (!Number.isFinite(expire) || expire * 1000 <= Date.now()) {
+      toast("有效期必须晚于当前时间", "err");
+      return;
+    }
     const uses = els.inpTempUses.value.trim() || "1";
+    if (!/^(0|[1-9]\d{0,2})$/.test(uses) || Number(uses) > 255) {
+      toast("可用次数需为 0～255 的整数（0 = 不限）", "err");
+      return;
+    }
     const res = await link.cmd("TEMPPW", ["ADD", pw, String(expire), uses]);
     if (epoch !== sessionEpoch) return;
     // 只在创建成功时回显一次 PIN，列表与后续读取只显示 ref
-    toast(res.ok ? `临时密码 ${pw} 已生成（仅本次显示）` : errText(res), res.ok ? "ok" : "err");
+    toast(res.ok ? `临时密码 ${pw} 已生成（仅本次显示）` : tempErrText(res), res.ok ? "ok" : "err");
     if (res.ok) els.inpTempPw.value = "";
     await refreshTemps();
     if (epoch !== sessionEpoch) return;
@@ -1598,7 +1666,7 @@ function bindEvents() {
     const epoch = sessionEpoch;
     const res = await link.cmd("TEMPPW", ["LIST"]);
     if (epoch !== sessionEpoch) return;
-    toast(res.ok ? `门锁回报：${res.args[0]}` : errText(res), res.ok ? "ok" : "err");
+    toast(res.ok ? `门锁回报：${res.args[0]}` : tempErrText(res), res.ok ? "ok" : "err");
     await refreshTemps();
     if (epoch !== sessionEpoch) return;
     render();
@@ -1609,7 +1677,7 @@ function bindEvents() {
     if (!confirm("清空全部临时密码？")) return;
     const res = await link.cmd("TEMPPW", ["CLR"]);
     if (epoch !== sessionEpoch) return;
-    toast(res.ok ? "已清空" : errText(res), res.ok ? "ok" : "err");
+    toast(res.ok ? "已清空" : tempErrText(res), res.ok ? "ok" : "err");
     await refreshTemps();
     if (epoch !== sessionEpoch) return;
     render();
