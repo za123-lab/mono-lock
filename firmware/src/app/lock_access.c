@@ -42,7 +42,6 @@ static const uint8_t s_demo_cards[4][4] =
 };
 
 static char s_iobuf[LOCK_ACCESS_SNAPSHOT_MAX];
-static lock_access_t s_parse_tmp; /* 反序列化暂存：解析成功后再替换 acc */
 static lock_access_temp_record_t s_policy_bak[LOCK_ACCESS_MAX_TEMPS]; /* policy_store 整表回滚备份（静态，避免 ~2KB 栈；单实例/单任务访问） */
 
 /* ------------------------------------------------------------------ */
@@ -568,13 +567,26 @@ static void copy_name(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
-/* 返回 0=成功，-1=记录非法（格式错误）。legacy=1 表示读取旧 LA1（PIN 与临时码仅六位）。 */
-static int parse_line(lock_access_t *acc, const char *line, int legacy)
+/* 解析上下文：acc==NULL 时只做校验遍（不写目标表），否则同时写入。
+ * 两遍共用同一 parse_line 解码规则；校验遍通过后装载遍不会再出现新的失败条件。 */
+typedef struct
 {
+    lock_access_t *acc;
+    uint16_t person_count;
+    uint16_t card_count;
+    uint16_t fp_count;
+    uint16_t policy_count;
+    uint8_t pin_len;
+} parse_ctx_t;
+
+/* 返回 0=成功，-1=记录非法（格式错误）。legacy=1 表示读取旧 LA1（PIN 与临时码仅六位）。 */
+static int parse_line(parse_ctx_t *ctx, const char *line, int legacy)
+{
+    lock_access_t *acc = ctx->acc;
     const char *q;
 
-    if (strncmp(line, "NU ", 3u) == 0) { q = line + 3; acc->next_user_id = parse_u32_field(&q); return 0; }
-    if (strncmp(line, "EC ", 3u) == 0) { q = line + 3; acc->event_cursor = parse_u64_field(&q); return 0; }
+    if (strncmp(line, "NU ", 3u) == 0) { q = line + 3; if (acc != NULL) { acc->next_user_id = parse_u32_field(&q); } return 0; }
+    if (strncmp(line, "EC ", 3u) == 0) { q = line + 3; if (acc != NULL) { acc->event_cursor = parse_u64_field(&q); } return 0; }
     if (strncmp(line, "EL ", 3u) == 0)
     {
         uint64_t last_id;
@@ -583,31 +595,34 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         last_id = parse_u64_field(&q);
         evicted = parse_u64_field(&q);
         if ((last_id > 9007199254740991ULL) || (evicted > last_id)) { return -1; }
-        acc->event_last_id = last_id;
-        acc->event_evicted_through = evicted;
+        if (acc != NULL)
+        {
+            acc->event_last_id = last_id;
+            acc->event_evicted_through = evicted;
+        }
         return 0;
     }
     if (strncmp(line, "PS ", 3u) == 0)
     {
-        parse_hex_bytes(line + 3, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
+        if (acc != NULL) { parse_hex_bytes(line + 3, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN); }
         return 0;
     }
     if (strncmp(line, "PD ", 3u) == 0)
     {
-        parse_hex_bytes(line + 3, acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN);
+        if (acc != NULL) { parse_hex_bytes(line + 3, acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN); }
         return 0;
     }
     if (strncmp(line, "PSET ", 5u) == 0)
     {
         q = line + 5;
-        acc->pin_set = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u);
+        if (acc != NULL) { acc->pin_set = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u); }
         return 0;
     }
-    if (strncmp(line, "PB ", 3u) == 0) { q = line + 3; acc->pin_bound_user = parse_u32_field(&q); return 0; }
+    if (strncmp(line, "PB ", 3u) == 0) { q = line + 3; if (acc != NULL) { acc->pin_bound_user = parse_u32_field(&q); } return 0; }
     if (strncmp(line, "PK ", 3u) == 0)
     {
         q = line + 3;
-        acc->peek_enabled = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u);
+        if (acc != NULL) { acc->peek_enabled = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u); }
         return 0;
     }
     if (strncmp(line, "PL ", 3u) == 0)
@@ -620,30 +635,31 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         {
             return -1;
         }
-        acc->pin_len = (uint8_t)plen;
+        ctx->pin_len = (uint8_t)plen;
+        if (acc != NULL) { acc->pin_len = (uint8_t)plen; }
         return 0;
     }
     /* 管理员摘要（LA2 起可选；旧快照无这些行 → admin_set 保持 0，回退编译期默认）。 */
     if (strncmp(line, "ASET ", 5u) == 0)
     {
         q = line + 5;
-        acc->admin_set = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u);
+        if (acc != NULL) { acc->admin_set = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u); }
         return 0;
     }
     if (strncmp(line, "AS ", 3u) == 0)
     {
-        parse_hex_bytes(line + 3, acc->admin_salt, LOCK_ACCESS_ADMIN_SALT_LEN);
+        if (acc != NULL) { parse_hex_bytes(line + 3, acc->admin_salt, LOCK_ACCESS_ADMIN_SALT_LEN); }
         return 0;
     }
     if (strncmp(line, "AH ", 3u) == 0)
     {
-        parse_hex_bytes(line + 3, acc->admin_hash, LOCK_ACCESS_ADMIN_HASH_LEN);
+        if (acc != NULL) { parse_hex_bytes(line + 3, acc->admin_hash, LOCK_ACCESS_ADMIN_HASH_LEN); }
         return 0;
     }
     if (strncmp(line, "AI ", 3u) == 0)
     {
         q = line + 3;
-        acc->admin_iter = parse_u32_field(&q);
+        if (acc != NULL) { acc->admin_iter = parse_u32_field(&q); }
         return 0;
     }
 
@@ -653,7 +669,7 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         q = line + 5;
         id = parse_u32_field(&q);
         if (id == 0u) { return -1; }
-        (void)used_add(acc, id); /* 超容量则忽略（历史仅用于去重） */
+        if (acc != NULL) { (void)used_add(acc, id); } /* 超容量则忽略（历史仅用于去重） */
         return 0;
     }
     if (strncmp(line, "P ", 2u) == 0)
@@ -666,15 +682,17 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         while (*q == ' ') { q++; }
         if ((user_id == 0u) || (status > 1u)) { return -1; }
         if (!name_valid(q)) { return -1; }
-        if (acc->person_count >= (uint16_t)LOCK_ACCESS_MAX_PERSONS) { return -1; }
+        if (ctx->person_count >= (uint16_t)LOCK_ACCESS_MAX_PERSONS) { return -1; }
+        if (acc != NULL)
         {
-            lock_access_person_t *per = &acc->persons[acc->person_count];
+            lock_access_person_t *per = &acc->persons[ctx->person_count];
             memset(per, 0, sizeof(*per));
             per->user_id = user_id;
             per->status = (uint8_t)status;
             copy_name(per->name, sizeof(per->name), q);
-            acc->person_count++;
         }
+        ctx->person_count++;
+        if (acc != NULL) { acc->person_count = ctx->person_count; }
         return 0;
     }
     if (strncmp(line, "C ", 2u) == 0)
@@ -691,8 +709,10 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         parse_hex_bytes(line + 2, uid, LOCK_ACCESS_UID_MAX);
         q = r;
         user_id = parse_u32_field(&q);
-        if (acc->card_count >= (uint16_t)LOCK_ACCESS_MAX_CARDS) { return -1; }
-        (void)card_insert(acc, uid, ul, user_id);
+        if (ctx->card_count >= (uint16_t)LOCK_ACCESS_MAX_CARDS) { return -1; }
+        if (acc != NULL) { (void)card_insert(acc, uid, ul, user_id); }
+        ctx->card_count++;
+        if (acc != NULL) { acc->card_count = ctx->card_count; }
         return 0;
     }
     if (strncmp(line, "F ", 2u) == 0)
@@ -703,8 +723,10 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         page = parse_u32_field(&q);
         user_id = parse_u32_field(&q);
         if (page > 999u) { return -1; }
-        if (acc->fp_count >= (uint16_t)LOCK_ACCESS_MAX_FPS) { return -1; }
-        (void)fp_insert(acc, (uint16_t)page, user_id);
+        if (ctx->fp_count >= (uint16_t)LOCK_ACCESS_MAX_FPS) { return -1; }
+        if (acc != NULL) { (void)fp_insert(acc, (uint16_t)page, user_id); }
+        ctx->fp_count++;
+        if (acc != NULL) { acc->fp_count = ctx->fp_count; }
         return 0;
     }
     if (strncmp(line, "TR ", 3u) == 0)
@@ -744,91 +766,123 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
         while (*q == ' ') { q++; }
         parse_hex_bytes(q, rec.verifier, LOCK_ACCESS_VERIFIER_BYTES);
         if (!temp_record_valid(&rec)) { return -1; } /* 与 03 校验一致 */
-        if (acc->policy_count >= (uint16_t)LOCK_ACCESS_MAX_TEMPS) { return -1; }
-        acc->policy[acc->policy_count] = rec;
-        acc->policy_count++;
+        if (ctx->policy_count >= (uint16_t)LOCK_ACCESS_MAX_TEMPS) { return -1; }
+        if (acc != NULL) { acc->policy[ctx->policy_count] = rec; }
+        ctx->policy_count++;
+        if (acc != NULL) { acc->policy_count = ctx->policy_count; }
         return 0;
     }
     return -1; /* 未知记录 = 格式错误（严格） */
 }
 
-lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, uint32_t len)
+/* 扫描一遍快照文本：acc==NULL 为校验遍（不写表），acc!=NULL 为装载遍。
+ * 返回 0=通过，-1=格式/字段/容量/截断错误。 */
+static int scan_snapshot(lock_access_t *acc, const char *buf, uint32_t len,
+                         int *out_legacy, uint8_t *out_pin_len)
 {
-    const lock_access_store_t *store;
+    parse_ctx_t ctx;
     const char *p;
     const char *end;
     char line[256];
     int first = 1;
-    int ok = 1;
+    int legacy = 0;
     int seen_nu = 0;
     int seen_pl = 0;
-    int legacy = 0;
 
-    if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
-    store = acc->store;
-    acc_reset(&s_parse_tmp);
-    s_parse_tmp.persistent = acc->persistent; /* 保留模式标志，不被解析覆盖 */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.acc = acc;
 
-    if (buf != NULL)
+    p = buf;
+    end = buf + len;
+    while (p < end)
     {
-        p = buf;
-        end = buf + len;
-        while (p < end)
+        uint32_t li = 0u;
+
+        while ((p < end) && (*p != '\n'))
         {
-            uint32_t li = 0u;
-
-            while ((p < end) && (*p != '\n'))
-            {
-                if ((li + 1u) < (uint32_t)sizeof(line)) { line[li] = *p; }
-                li++;
-                p++;
-            }
-            if (p < end) { p++; }
-            if (li >= (uint32_t)sizeof(line)) { li = (uint32_t)sizeof(line) - 1u; }
-            line[li] = '\0';
-            if ((li > 0u) && (line[li - 1u] == '\r')) { line[li - 1u] = '\0'; }
-            if (line[0] == '\0') { continue; }
-
-            if (first != 0)
-            {
-                if (strcmp(line, "LA1") == 0)
-                {
-                    legacy = 1;
-                    s_parse_tmp.pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
-                }
-                else if (strcmp(line, "LA2") == 0)
-                {
-                    legacy = 0;
-                }
-                else
-                {
-                    return LOCK_ACCESS_ERR_FORMAT; /* 版本不符 */
-                }
-                first = 0;
-                continue;
-            }
-            if (strncmp(line, "NU ", 3u) == 0) { seen_nu = 1; }
-            if (strncmp(line, "PL ", 3u) == 0) { seen_pl = 1; }
-            if (parse_line(&s_parse_tmp, line, legacy) != 0) { ok = 0; break; }
+            if ((li + 1u) < (uint32_t)sizeof(line)) { line[li] = *p; }
+            li++;
+            p++;
         }
+        if (p < end) { p++; }
+        if (li >= (uint32_t)sizeof(line)) { li = (uint32_t)sizeof(line) - 1u; }
+        line[li] = '\0';
+        if ((li > 0u) && (line[li - 1u] == '\r')) { line[li - 1u] = '\0'; }
+        if (line[0] == '\0') { continue; }
+
+        if (first != 0)
+        {
+            if (strcmp(line, "LA1") == 0)
+            {
+                legacy = 1;
+                ctx.pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN;
+                if (acc != NULL) { acc->pin_len = (uint8_t)LOCK_PIN_DEFAULT_LEN; }
+            }
+            else if (strcmp(line, "LA2") == 0)
+            {
+                legacy = 0;
+            }
+            else
+            {
+                return -1; /* 版本不符 */
+            }
+            first = 0;
+            continue;
+        }
+        if (strncmp(line, "NU ", 3u) == 0) { seen_nu = 1; }
+        if (strncmp(line, "PL ", 3u) == 0) { seen_pl = 1; }
+        if (parse_line(&ctx, line, legacy) != 0) { return -1; }
     }
 
-    if (first != 0) { return LOCK_ACCESS_ERR_FORMAT; } /* 空/无版本行 */
-
+    if (first != 0) { return -1; } /* 空/无版本行 */
     /* 仅版本行（无 NU 结构行）= 截断快照须拒绝；合法空凭据清单含 NU 行才算有效。
      * LA2 必须显式含 PL 行；LA1 旧快照一律按六位解释。 */
-    if ((ok == 0) || (seen_nu == 0)) { return LOCK_ACCESS_ERR_FORMAT; }
-    if ((legacy == 0) && (seen_pl == 0)) { return LOCK_ACCESS_ERR_FORMAT; }
-    if ((s_parse_tmp.pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
-        (s_parse_tmp.pin_len > (uint8_t)LOCK_PIN_MAX_LEN))
+    if (seen_nu == 0) { return -1; }
+    if ((legacy == 0) && (seen_pl == 0)) { return -1; }
+    if ((ctx.pin_len < (uint8_t)LOCK_PIN_MIN_LEN) ||
+        (ctx.pin_len > (uint8_t)LOCK_PIN_MAX_LEN))
+    {
+        return -1;
+    }
+    *out_legacy = legacy;
+    *out_pin_len = ctx.pin_len;
+    return 0;
+}
+
+lock_access_rc_t lock_access_deserialize(lock_access_t *acc, const char *buf, uint32_t len)
+{
+    const lock_access_store_t *store;
+    uint8_t persistent;
+    int legacy = 0;
+    uint8_t pin_len = 0u;
+
+    if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
+    if (buf == NULL) { return LOCK_ACCESS_ERR_FORMAT; } /* 空/无版本行 */
+    store = acc->store;
+    persistent = acc->persistent;
+
+    /* 第一遍：只校验，不触碰旧表；任何格式错误在此返回，旧表保持不变。 */
+    if (scan_snapshot(NULL, buf, len, &legacy, &pin_len) != 0)
     {
         return LOCK_ACCESS_ERR_FORMAT;
     }
 
+    /* 第二遍：同一解码规则直接装载到已清空的目标表（校验已覆盖全部失败条件）。 */
+    acc_reset(acc);
+    acc->persistent = persistent;
+    if (scan_snapshot(acc, buf, len, &legacy, &pin_len) != 0)
+    {
+        /* 防御路径：理论不可达；即使触发也不保留半张表。 */
+        acc_reset(acc);
+        acc->persistent = persistent;
+        acc->store = store;
+        return LOCK_ACCESS_ERR_FORMAT;
+    }
+
     /* 解析成功：替换 acc，保留 store 与调用方的 admin 状态（重置为 0）。 */
-    s_parse_tmp.store = store;
-    s_parse_tmp.admin_online = 0u;
-    *acc = s_parse_tmp;
+    acc->store = store;
+    acc->persistent = persistent;
+    acc->admin_online = 0u;
     return LOCK_ACCESS_OK;
 }
 

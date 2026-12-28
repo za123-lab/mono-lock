@@ -833,6 +833,75 @@ static void test_legacy_la1_fixed_vector(void)
     CHECK(lock_access_card_count(&d) == 0u && lock_access_pin_is_set(&d) == 0);
 }
 
+/* 两遍解析回归：反序列化任一点失败都必须保持旧表、store、persistent、admin_online 不变；
+ * 成功时 admin_online 清零且 store/persistent 保留。 */
+static void test_deserialize_fail_preserves(void)
+{
+    lock_access_store_t be;
+    lock_access_policy_snapshot_t snap;
+    static lock_access_t saved;
+    static char before[4096];
+    static char bad[2048];
+    uint32_t blen = 0u;
+    uint32_t uid = 0u;
+    const uint8_t card[4] = { 0xDEu, 0xADu, 0xBEu, 0xEFu };
+    const char *cases[7];
+    size_t i;
+    size_t pos;
+
+    printf("== 两遍解析回归：失败保持旧表 / 成功发布 ==\n");
+    memset(&g_mem, 0, sizeof(g_mem));
+    mem_bind(&g_mem, &be);
+    CHECK(lock_access_init(&g_acc, &be) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+    CHECK(lock_access_card_clear(&g_acc) == LOCK_ACCESS_OK);
+    CHECK(lock_access_user_add(&g_acc, "alice", &uid) == LOCK_ACCESS_OK);
+    CHECK(lock_access_card_add(&g_acc, card, 4u, uid) == LOCK_ACCESS_OK);
+    CHECK(lock_access_fp_add(&g_acc, 3u, uid) == LOCK_ACCESS_OK);
+    memset(&snap, 0, sizeof(snap));
+    snap_add(&snap, "t0000000000000001", 4102444800u, 2u, 2u, 0x77u);
+    CHECK(lock_access_policy_store(&g_acc, &snap) == LOCK_ACCESS_OK);
+    lock_access_admin_set_online(&g_acc, 1);
+    CHECK(lock_access_serialize(&g_acc, before, (uint32_t)sizeof(before), &blen) == LOCK_ACCESS_OK);
+    saved = g_acc;
+
+    cases[0] = "LA3\nNU 1\n";
+    cases[1] = "LA2\nNU 1\n";
+    cases[2] = "LA2\nNU 1\nPL 6\nP 1 0 evil\nC zzzz 1\n"; /* 前序合法行之后出错 */
+    cases[3] = "LA2\nNU 1\nPL 6\nEL 5 9\n";
+    cases[4] = "LA1\nNU 1\nPL 7\n";
+    cases[5] = "LA2\nNU 1\nPL 13\n";
+    cases[6] = "LA2\nNU 1\nPL 6\nTR t0123456789abcdef 1900000000 1 0 "
+               "00112233445566778899aabbccddeeff0f1e2d3c4b5a69788796a5b4c3d2e1f0\n";
+    for (i = 0u; i < 7u; i++)
+    {
+        CHECK(lock_access_deserialize(&g_acc, cases[i], (uint32_t)strlen(cases[i])) == LOCK_ACCESS_ERR_FORMAT);
+        CHECK(memcmp(&saved, &g_acc, sizeof(g_acc)) == 0);
+    }
+    /* 超出人员容量（第 33 条 P）必须在发布前拒绝。 */
+    pos = (size_t)snprintf(bad, sizeof(bad), "LA2\nNU 1\nPL 6\n");
+    for (i = 0u; i < 33u; i++)
+    {
+        pos += (size_t)snprintf(bad + pos, sizeof(bad) - pos, "P %u 0 p%u\n", (unsigned)(i + 1u), (unsigned)i);
+    }
+    CHECK(lock_access_deserialize(&g_acc, bad, (uint32_t)strlen(bad)) == LOCK_ACCESS_ERR_FORMAT);
+    CHECK(memcmp(&saved, &g_acc, sizeof(g_acc)) == 0);
+
+    /* 合法装载：直接发布，admin_online 清零，store/persistent 保留。 */
+    {
+        const char *good = "LA2\nNU 7\nPL 8\nP 7 0 bob\n";
+        CHECK(lock_access_deserialize(&g_acc, good, (uint32_t)strlen(good)) == LOCK_ACCESS_OK);
+        CHECK(g_acc.person_count == 1u);
+        CHECK(strcmp(g_acc.persons[0].name, "bob") == 0);
+        CHECK(g_acc.card_count == 0u && g_acc.fp_count == 0u && g_acc.policy_count == 0u);
+        CHECK(g_acc.pin_len == 8u);
+        CHECK(g_acc.admin_online == 0u);
+        CHECK(g_acc.store == &be && g_acc.persistent == 1u);
+        CHECK(lock_access_flush(&g_acc) == LOCK_ACCESS_OK);
+        CHECK(strstr(g_mem.data, "P 7 0 bob") != NULL);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 static int run_all(const char *dir)
 {
@@ -854,6 +923,7 @@ static int run_all(const char *dir)
     test_event_cursor_wide();
     test_event_high_water();
     test_legacy_la1_fixed_vector();
+    test_deserialize_fail_preserves();
     printf("test_lock_access: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;
