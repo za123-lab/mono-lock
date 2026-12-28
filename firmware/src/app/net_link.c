@@ -373,6 +373,8 @@ int net_link_start(const net_esp_sta_cfg_t *cfg, const net_link_tls_t *tls)
     s_cfg.gateway_port = cfg->gateway_port;
     s_cfg.retry_min_ms = cfg->retry_min_ms;
     s_cfg.retry_max_ms = cfg->retry_max_ms;
+    s_cfg.use_esp_cred = (cfg->use_esp_cred != 0u) ? 1u : 0u;
+    s_cfg.esp_grace_retries = cfg->esp_grace_retries;
 
     memset(&s_cb, 0, sizeof(s_cb));
     s_cb.user = &s_sta;

@@ -22,6 +22,12 @@ async function readJson(filePath, fallback) {
   }
 }
 
+/** 判断两条记录是否为同一业务事件（同号去重时用于区分「重复回放」与「同号异内容」）。 */
+function sameRecord(a, b) {
+  const keys = ["ts", "kind", "method", "id", "user", "result"];
+  return keys.every((k) => (a[k] ?? null) === (b[k] ?? null));
+}
+
 /** 原子写：先写 .tmp 并 fsync，再 rename。 */
 async function writeJsonAtomic(filePath, data) {
   const tmp = `${filePath}.tmp`;
@@ -66,6 +72,9 @@ export class Store {
     /** 告警记录（环形，新的在后）：{ deviceId, alertId, kind, status, ... }[]。 */
     this.alerts = [];
 
+    /** 已提交的同步游标：{ deviceId, eventId }，优先于从 records 推导（docs/42 §3.B.5）。 */
+    this._cursor = null;
+
     this._timers = new Map();
   }
 
@@ -103,8 +112,43 @@ export class Store {
       users: labels?.users ?? {},
     };
     this.alerts = Array.isArray(alerts) ? alerts : [];
-    log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个，告警 ${this.alerts.length} 条`);
+    // 持久同步游标：损坏时按 §3.B.5 拒绝静默归零，要求恢复备份或换全新目录。
+    this.cursorFile = path.join(this.dir, "sync-cursor.json");
+    try {
+      const raw = JSON.parse(await fs.readFile(this.cursorFile, "utf8"));
+      if (!raw || typeof raw.deviceId !== "string" || !Number.isSafeInteger(raw.eventId) || raw.eventId < 0) {
+        throw new Error("同步游标字段无效");
+      }
+      this._cursor = { deviceId: raw.deviceId, eventId: raw.eventId };
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        throw new Error("同步游标文件损坏，请恢复完整备份或指定全新数据目录", { cause: err });
+      }
+      this._cursor = null;
+    }
+    log.info("STORE", `数据已加载：记录 ${this.records.length} 条，用户 ${this.users.length} 个，告警 ${this.alerts.length} 条，游标 ${this._cursor ? this._cursor.eventId : "无"}`);
     return this;
+  }
+
+  /** 读取已提交的持久游标；deviceId 不符或未建档返回 null。 */
+  getCursor(deviceId) {
+    if (!this._cursor) return null;
+    if (deviceId && this._cursor.deviceId && this._cursor.deviceId !== deviceId) return null;
+    return this._cursor.eventId;
+  }
+
+  /** 原子提交持久游标；写失败返回 false（调用方不得据此提前就绪，docs/42 §3.B.4）。 */
+  async commitCursor(deviceId, eventId) {
+    const next = { deviceId: String(deviceId ?? "unknown"), eventId: Number(eventId) };
+    if (!Number.isSafeInteger(next.eventId) || next.eventId < 0) return false;
+    this._cursor = next;
+    try {
+      await writeJsonAtomic(this.cursorFile, next);
+      return true;
+    } catch (err) {
+      log.error("STORE", `写入 sync-cursor.json 失败：${err.message}`);
+      return false;
+    }
   }
 
   /** 每个文件串行写，写入期间收到的新事件合并到下一次快照。 */
@@ -148,8 +192,15 @@ export class Store {
    * @returns {boolean} true = 新增，false = 重复被丢弃
    */
   addRecord(rec) {
-    if (rec.eventId && this.records.some(r => r.deviceId === rec.deviceId && r.eventId === rec.eventId)) {
-      return false;
+    if (rec.eventId !== undefined && rec.eventId !== null) {
+      const existing = this.records.find(r => r.deviceId === rec.deviceId && r.eventId === rec.eventId);
+      if (existing) {
+        // 同号同内容 = 重复回放，静默去重；同号异内容 = 序号复用/异源，保留历史不覆盖并留痕待核对。
+        if (!sameRecord(existing, rec)) {
+          log.error("STORE", `同号异内容事件 device=${rec.deviceId} event=${rec.eventId}，保留历史不覆盖（需人工核对来源）`);
+        }
+        return false;
+      }
     }
     this.records.push(rec);
     if (this.records.length > this.maxRecords) {

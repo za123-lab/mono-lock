@@ -601,7 +601,7 @@ static int uid_hex_parse(const char *s, uint8_t *out, uint8_t *len)
 static int op_is_unimplemented(const char *op)
 {
     static const char *const list[] = {
-        "SETAPW", "CARDBIND", "CARDCLR", "FPBIND", "FPCLR",
+        "CARDBIND", "CARDCLR", "FPBIND", "FPCLR",
         "USER", "CARD"
     };
     size_t i;
@@ -652,7 +652,7 @@ static int validate_request(const frame_t *fr)
     {
         if ((n == 1u) && field_is(fr, 0u, "password", VAL_STR) && (fr->str_len <= 256u))
         {
-            return (strcmp(op, "SETAPW") == 0) ? 1 : 0;
+            return 0; /* AUTH 登录 / SETAPW 改密：均为合法单参数 password 帧 */
         }
         return -1;
     }
@@ -1061,7 +1061,31 @@ static int event_encode(net_board_t *nb, const net_board_event_t *ev, uint32_t n
     }
 
     sb_init(&sb, payload, sizeof(payload));
-    if (ev->kind == NET_BOARD_EV_UNLOCK)
+    if (ev->kind == NET_BOARD_EV_ALERT)
+    {
+        /* 门久开告警（docs/04 §4.2）：{"type":"door_long","status":"active|recovered"[,"refId":N]}。
+         * 与认证事件共享事件号序列；SYNC 回放 count 已含 ALERT（由事件窗口提供）。 */
+        if (ev->alert_status > 1u)
+        {
+            return -1;
+        }
+        sb_str(&sb, "{\"type\":\"door_long\",\"status\":\"");
+        sb_str(&sb, (ev->alert_status != 0u) ? "recovered" : "active");
+        sb_ch(&sb, '"');
+        if (ev->alert_status != 0u)
+        {
+            sb_str(&sb, ",\"refId\":");
+            sb_u64(&sb, ev->ref_id);
+        }
+        sb_ch(&sb, '}');
+        if ((sb.err != 0u) ||
+            (encode_frame(nb, ev->id, "event", "ALERT", payload, ts, 1,
+                          wire, sizeof(wire), &wlen) != 0))
+        {
+            return -1;
+        }
+    }
+    else if (ev->kind == NET_BOARD_EV_UNLOCK)
     {
         if ((ev->method != 'P') && (ev->method != 'R') && (ev->method != 'F') &&
             (ev->method != 'U') && (ev->method != 'T'))
@@ -1288,6 +1312,54 @@ static int lock_is_active(net_board_t *nb, uint32_t now_ms)
 }
 
 /* ---- 管理操作 ---- */
+
+/* SETAPW 新口令策略校验（docs/04 §3）：15～64 个 Unicode 码点，允许空格但拒绝纯空白、
+ * 控制符与无效 UTF-8/代理项；逐码点计数，绝不按字节截断。返回 1=合法。 */
+static int admin_password_valid(const char *s, size_t n)
+{
+    size_t i = 0u;
+    uint32_t points = 0u;
+    int has_nonspace = 0;
+
+    if ((s == NULL) || (n == 0u)) { return 0; }
+    while (i < n)
+    {
+        unsigned char c = (unsigned char)s[i];
+        uint32_t cp;
+
+        if (c < 0x80u) { cp = c; i += 1u; }
+        else if ((c & 0xE0u) == 0xC0u)
+        {
+            if ((i + 1u) >= n) { return 0; }
+            cp = ((uint32_t)(c & 0x1Fu) << 6) | (uint32_t)(s[i + 1u] & 0x3Fu);
+            if (cp < 0x80u) { return 0; }
+            i += 2u;
+        }
+        else if ((c & 0xF0u) == 0xE0u)
+        {
+            if ((i + 2u) >= n) { return 0; }
+            cp = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(s[i + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)(s[i + 2u] & 0x3Fu);
+            if ((cp < 0x800u) || ((cp >= 0xD800u) && (cp <= 0xDFFFu))) { return 0; }
+            i += 3u;
+        }
+        else if ((c & 0xF8u) == 0xF0u)
+        {
+            if ((i + 3u) >= n) { return 0; }
+            cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(s[i + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)(s[i + 2u] & 0x3Fu) << 6) | (uint32_t)(s[i + 3u] & 0x3Fu);
+            if ((cp < 0x10000u) || (cp > 0x10FFFFu)) { return 0; }
+            i += 4u;
+        }
+        else { return 0; }
+
+        if ((cp < 0x20u) || (cp == 0x7Fu)) { return 0; } /* 控制符 */
+        if (cp != 0x20u) { has_nonspace = 1; }
+        points += 1u;
+    }
+    if ((points < 15u) || (points > 64u)) { return 0; }
+    return has_nonspace;
+}
 
 static unsigned map_setpw_rc(int32_t rc)
 {
@@ -1524,6 +1596,49 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         {
             /* 等待 Input 任务终态后回包（不把受理当成功）。 */
         }
+        return;
+    }
+    if (strcmp(fr->op, "SETAPW") == 0)
+    {
+        uint8_t salt[16];
+        uint8_t hash[32];
+        uint8_t salt_len = 0u;
+        uint8_t hash_len = 0u;
+        uint32_t iter = 0u;
+        int pr;
+
+        if (nb->ops.password_prepare == NULL)
+        {
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 15u);
+            return;
+        }
+        if (admin_password_valid(fr->str, (size_t)fr->str_len) == 0)
+        {
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
+            return;
+        }
+        pr = nb->ops.password_prepare(nb->ops.user, fr->str, (size_t)fr->str_len,
+                                      salt, &salt_len, hash, &hash_len, &iter);
+        if (pr != 1)
+        {
+            memset(salt, 0, sizeof(salt));
+            memset(hash, 0, sizeof(hash));
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len,
+                          (pr < 0) ? 1u : 7u);
+            return;
+        }
+        req.op = NET_BOARD_OP_PASSWORD_SET;
+        memcpy(req.salt, salt, sizeof(req.salt));
+        req.salt_len = salt_len;
+        memcpy(req.hash, hash, sizeof(req.hash));
+        req.hash_len = hash_len;
+        req.iterations = iter;
+        memset(salt, 0, sizeof(salt));
+        memset(hash, 0, sizeof(hash));
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        memset(req.hash, 0, sizeof(req.hash));
+        (void)start_pending(nb, fr, now_ms, NET_BOARD_OP_PASSWORD_SET, 0u, rc,
+                            req_payload, req_payload_len);
         return;
     }
     if (strcmp(fr->op, "CARDDEL") == 0)
@@ -1956,6 +2071,7 @@ static const char *pending_op_name(uint8_t op)
     if ((op == NET_BOARD_OP_TEMP_ADD) || (op == NET_BOARD_OP_TEMP_LIST) ||
         (op == NET_BOARD_OP_TEMP_GET) || (op == NET_BOARD_OP_TEMP_DEL) ||
         (op == NET_BOARD_OP_TEMP_CLR)) { return "TEMPPW"; }
+    if (op == NET_BOARD_OP_PASSWORD_SET) { return "SETAPW"; }
     return "";
 }
 
@@ -2232,6 +2348,18 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
         }
         nb->pending_valid = 0u;
         finish_pending_response(nb, ok, code, now_ms);
+        return;
+    }
+    if (nb->pending_op == NET_BOARD_OP_PASSWORD_SET)
+    {
+        nb->pending_valid = 0u;
+        code = map_setpw_rc(res->rc);
+        finish_pending_response(nb, ok, code, now_ms);
+        if (ok != 0)
+        {
+            /* 改密成功：成功应答已入出站缓冲，随后撤销本板端会话（旧授权全部失效）。 */
+            close_admin_session(nb);
+        }
         return;
     }
 

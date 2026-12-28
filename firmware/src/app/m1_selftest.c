@@ -50,6 +50,9 @@ volatile uint32_t g_m1_eep_orig_sum = 0u;
 volatile int32_t g_m1_flash_wtest_state = M1_WTEST_SKIP;
 volatile uint32_t g_m1_flash_sec_sum = 0u;
 
+volatile int32_t g_m1_eepA_state = M1_EEPA_SKIP;
+volatile uint32_t g_m1_eepA_sum = 0u;
+
 void m1_selftest_fill(m1_report_t *out, uint32_t tick_ms)
 {
     if (out == NULL)
@@ -200,6 +203,44 @@ size_t m1_wtest_format(char *buf, size_t cap, const m1_wtest_t *s)
     return pos;
 }
 
+/* ---- "A ..." 路线 A 24C02 0x80..0xBF 核实行格式化（纯 C，主机可测）---- */
+void m1_eepa_fill(m1_eepa_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+    out->state = g_m1_eepA_state;
+    out->sum = g_m1_eepA_sum;
+}
+
+size_t m1_eepa_format(char *buf, size_t cap, const m1_eepa_t *s)
+{
+    size_t pos = 0U;
+
+    if (s == NULL)
+    {
+        if ((buf != NULL) && (cap > 0U))
+        {
+            buf[0] = '\0';
+        }
+        return 0U;
+    }
+    pos = m1w_append_str(buf, cap, pos, "A");
+    pos = m1w_append_char(buf, cap, pos, ' ');
+    pos = m1w_append_str(buf, cap, pos, "eepA=");
+    pos = m1w_append_i32(buf, cap, pos, s->state);
+    pos = m1w_append_char(buf, cap, pos, ' ');
+    pos = m1w_append_str(buf, cap, pos, "eepAs=");
+    pos = m1w_append_u32(buf, cap, pos, s->sum);
+    pos = m1w_append_str(buf, cap, pos, "\r\n");
+    if ((buf != NULL) && (cap > 0U))
+    {
+        buf[(pos < cap) ? pos : (cap - 1U)] = '\0';
+    }
+    return pos;
+}
+
 #ifdef M1_SELFTEST
 
 /* 16 B 测试图案：覆盖 0x00/0xFF 交替与多种位型；同时作为 W25Q128 末尾扇区“自测魔数”。 */
@@ -254,6 +295,66 @@ static void m1_eep_write_test(void)
         }
     }
     g_m1_eep_restore_rc = (int32_t)rc;
+}
+
+/* ---- 路线 A：24C02 0x80..0xBF 读写 + 断电保持核实（仅 M1_SELFTEST 构建）---- */
+#define M1_EEPA_ADDR 0x80u
+#define M1_EEPA_LEN  64u
+
+/* 0x80..0xBF 专属魔数图案（首字节 0xA5 != 网关记录魔数 0x57）。 */
+static uint8_t m1_eepa_pat(size_t i)
+{
+    return (uint8_t)(0xA5u ^ (uint8_t)(i * 7u));
+}
+
+/* 静态缓冲：避免占用 Input 任务栈。 */
+static uint8_t s_eepA_rd[M1_EEPA_LEN];
+static uint8_t s_eepA_wr[M1_EEPA_LEN];
+
+static void m1_eepa_test(void)
+{
+    uint32_t sum = 0u;
+    size_t i;
+    int blank = 1;
+    int magic = 1;
+    int rc;
+
+    if (g_m1_eep_probe_rc != 0)
+    {
+        return; /* 0x50 未应答：保持 M1_EEPA_SKIP */
+    }
+    rc = at24c02_read(bsp_i2c1_bus(), bsp_i2c1_ctx(), M1_EEPA_ADDR, s_eepA_rd, M1_EEPA_LEN);
+    if (rc != 0)
+    {
+        g_m1_eepA_state = (int32_t)rc;
+        return;
+    }
+    for (i = 0u; i < M1_EEPA_LEN; i++)
+    {
+        sum += (uint32_t)s_eepA_rd[i];
+        if (s_eepA_rd[i] != 0xFFu) { blank = 0; }
+        if (s_eepA_rd[i] != m1_eepa_pat(i)) { magic = 0; }
+    }
+    g_m1_eepA_sum = sum & 0xFFFFu;
+
+    if (magic != 0)
+    {
+        /* 上次写入的魔数保留（跨断电重启）→ 断电保持成功，清除为 0xFF 还原。 */
+        for (i = 0u; i < M1_EEPA_LEN; i++) { s_eepA_wr[i] = 0xFFu; }
+        rc = at24c02_write_verify(bsp_i2c1_bus(), bsp_i2c1_ctx(), M1_EEPA_ADDR, s_eepA_wr, M1_EEPA_LEN);
+        g_m1_eepA_state = (rc == 0) ? (int32_t)M1_EEPA_PERSIST_OK : (int32_t)rc;
+        return;
+    }
+    if (blank != 0)
+    {
+        /* 首次（空区）：写魔数 + 读回校验，保留等待整板断电。 */
+        for (i = 0u; i < M1_EEPA_LEN; i++) { s_eepA_wr[i] = m1_eepa_pat(i); }
+        rc = at24c02_write_verify(bsp_i2c1_bus(), bsp_i2c1_ctx(), M1_EEPA_ADDR, s_eepA_wr, M1_EEPA_LEN);
+        g_m1_eepA_state = (rc == 0) ? (int32_t)M1_EEPA_WRITTEN : (int32_t)rc;
+        return;
+    }
+    /* 非空且非本魔数（已有真实网关记录/其它数据）：只读跳过，绝不擦写。 */
+    g_m1_eepA_state = M1_EEPA_SKIP;
 }
 
 /* W25Q128 写路径：只操作末尾 4 KiB 扇区；非空且非自测数据时只读跳过。 */
@@ -359,6 +460,7 @@ void m1_selftest_run(void)
     if (rc == 0)
     {
         m1_eep_write_test();
+        m1_eepa_test();   /* 路线 A：0x80..0xBF 写读 + 断电保持核实 */
     }
 
     /* 2) W25Q128：SPI1 模式 0 / 2.625 MHz，片选只动 PB14（JEDEC + 末尾扇区写路径）。 */

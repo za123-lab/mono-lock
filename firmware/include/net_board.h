@@ -27,7 +27,7 @@
 #define NET_BOARD_MAX_RECORD      2048u /* 单条 v6 记录上限（含 0x1E 与 0x0A） */
 #define NET_BOARD_ARGS_MAX        288u  /* 入站 payload 原文/字符串缓冲上限 */
 #define NET_BOARD_WIRE_MAX        1856u /* 单条出站记录缓冲上限 */
-#define NET_BOARD_OUT_BUF_SIZE    4096u /* 出站环形缓冲 */
+#define NET_BOARD_OUT_BUF_SIZE    4064u /* 出站环形缓冲（原 4096 压 32B 纳入 LOCK_INTEG 实网 RAM 预算；仍 ≥2×单帧 1856） */
 #define NET_BOARD_CACHE_DEPTH     4u    /* 重复请求应答缓存深度 */
 #define NET_BOARD_REPLY_MAX       384u /* 缓存单条应答 wire 上限 */
 
@@ -35,7 +35,7 @@
 #define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
 #define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
 #define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
-#define NET_BOARD_ADMIN_OP_MASK   0x7FFEu  /* bit n = 允许操作号 n；bit1..bit14 覆盖既有 1..7 与新增 8..14（docs/43 §3） */
+#define NET_BOARD_ADMIN_OP_MASK   0xFFFEu  /* bit n = 允许操作号 n；bit1..bit15 覆盖 1..7、8..14 与 op15 改密 */
 
 /* HELLO firmware 值末尾附加该能力后缀，声明本固件支持 6～12 位 PIN（docs/04 §2）。
  * 网关仅对带该后缀的已认证固件放开长码；旧固件不带后缀仍只允许六位。 */
@@ -56,6 +56,8 @@
 #define NET_BOARD_OP_TEMP_GET      12u
 #define NET_BOARD_OP_TEMP_DEL      13u
 #define NET_BOARD_OP_TEMP_CLR      14u
+/* 管理员改密：携带新摘要（salt/hash/iter），由 rtos_admin 串行落盘；不改变单参数帧。 */
+#define NET_BOARD_OP_PASSWORD_SET  15u
 /* 临时码 ref 文本缓冲（'t' + 16 位小写十六进制 + NUL），与 lock_pin_policy 一致。 */
 #define NET_BOARD_TEMP_REF_CAP     18u
 
@@ -66,6 +68,7 @@
 /* 事件窗口事件（由 ops.sync_next/live_poll 提供，与 lock_event_t 字段对应）。 */
 #define NET_BOARD_EV_UNLOCK       0u
 #define NET_BOARD_EV_DENY         1u
+#define NET_BOARD_EV_ALERT        2u /* 门久开告警 ALERT（docs/04 §4.2，复用事件号与 SYNC 回放） */
 
 typedef struct
 {
@@ -78,6 +81,9 @@ typedef struct
     uint16_t page;         /* F: 指纹页号 0..999 */
     uint8_t  uid[10];      /* R: 原始 UID 字节 */
     uint8_t  uid_len;      /* R: 4/7/10，其他 0 */
+    /* NET_BOARD_EV_ALERT：门久开告警（docs/04 §4.2），复用事件号与 SYNC 回放。 */
+    uint8_t  alert_status; /* 0=active，1=recovered */
+    uint64_t ref_id;       /* recovered：对应 active 事件号；active=0 */
 } net_board_event_t;
 
 typedef struct
@@ -96,6 +102,12 @@ typedef struct
     uint8_t  index;      /* TEMP_GET：0..31 */
     uint8_t  flag;       /* MODE_PEEK_SET：0=关闭，1=开启 */
     char     ref[NET_BOARD_TEMP_REF_CAP]; /* TEMP_DEL：'t' + 16 位十六进制 */
+    /* PASSWORD_SET（改密）：由 ops.password_prepare 生成的新摘要（非明文），交 Input 串行落盘。 */
+    uint8_t  salt[16];    /* 管理员盐（固定 16B） */
+    uint8_t  salt_len;    /* 必须 16 */
+    uint8_t  hash[32];    /* PBKDF2-HMAC-SHA256 摘要（固定 32B） */
+    uint8_t  hash_len;    /* 必须 32 */
+    uint32_t iterations;  /* PBKDF2 迭代次数 */
 } net_board_admin_req_t;
 
 typedef struct
@@ -125,6 +137,12 @@ typedef struct
 
     /* 管理口令加盐哈希校验：1=匹配，0=不匹配，<0=错误。password 为 UTF-8 字节（NUL 结尾）。 */
     int (*password_verify)(void *user, const char *password, size_t len);
+
+    /* 改密：校验新口令策略并派生新摘要（在 Net 任务调用，不落盘；明文不外传）。
+     * 返回 1=成功并写 salt/hash/iterations；0=策略不合法；<0=内部错误。可为 NULL（则 SETAPW 回 UNSUPPORTED）。 */
+    int (*password_prepare)(void *user, const char *password, size_t len,
+                            uint8_t *salt, uint8_t *salt_len,
+                            uint8_t *hash, uint8_t *hash_len, uint32_t *iterations);
 
     /* AUTH 失败计数/锁定截止（Unix 秒）持久化（可为 NULL）。 */
     int (*lockout_load)(void *user, uint8_t *fails, uint32_t *until_unix);

@@ -87,6 +87,13 @@ extern "C" {
 #define LOCK_EVENT_METHOD_FP 2u   /* F 指纹 */
 #define LOCK_EVENT_METHOD_REMOTE 3u /* U 远程（仅记录 C 实际裁决结果） */
 #define LOCK_EVENT_METHOD_TEMP 4u /* T 临时密码 */
+/*
+ * 告警事件方式（docs/04 §4.2 ALERT，非认证事件）：与认证事件共用事件号/回放通道，
+ * result 恒 OK；recovered 把 ref_id（active 事件号）打包进 person_id(高 32)/credential_ref(低 32)。
+ * UID 不使用；不要把它们当认证方式统计考勤。
+ */
+#define LOCK_EVENT_METHOD_DOOR_LONG 5u    /* 门久开告警 active（产生） */
+#define LOCK_EVENT_METHOD_DOOR_RECOVER 6u /* 门久开告警 recovered（恢复），ref 见上 */
 
 /* 认证结果。 */
 #define LOCK_EVENT_RESULT_OK 0u   /* 成功开锁（UNLOCK） */
@@ -209,6 +216,23 @@ uint64_t lock_event_window_record_uid(lock_event_window_t *w, uint64_t occurred_
                                       uint8_t method, uint32_t person_id,
                                       const uint8_t *uid, uint8_t uid_len,
                                       uint8_t result, uint8_t time_trusted);
+
+/*
+ * 门久开告警事件入口（docs/04 §4.2 ALERT，非认证事件，不计考勤）：
+ *   - recovered=0：active（产生），ref_id 忽略；
+ *   - recovered=1：recovered（恢复），ref_id=对应 active 事件号（0=无关联，网关标待核）。
+ * 事件号从 last_id+1 自动分配（与认证事件共用序列，SYNC 回放自动包含）；失败返回 0。
+ * 内部 method=DOOR_LONG/DOOR_RECOVER，result 恒 OK；recovered 的 ref_id 打包进
+ * person_id(高 32)/credential_ref(低 32)，不占用 UID。
+ */
+uint64_t lock_event_window_record_alert(lock_event_window_t *w, uint64_t occurred_ms,
+                                        uint8_t recovered, uint64_t ref_id,
+                                        uint8_t time_trusted);
+
+/* 判定/取值辅助（供 net_board 映射与展示；非门久开事件返回 0）。 */
+int lock_event_is_door_long(const lock_event_t *ev);
+int lock_event_door_long_recovered(const lock_event_t *ev);
+uint64_t lock_event_door_long_ref(const lock_event_t *ev);
 
 /*
  * SYNC 查询并登记冲突（01 约定签名，返回待发条数）：

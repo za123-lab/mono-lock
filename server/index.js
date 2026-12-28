@@ -9,6 +9,7 @@
 import { loadConfig } from "./src/config.js";
 import { initLog, log } from "./src/log.js";
 import { Store } from "./src/store.js";
+import { loadOrInitMeta } from "./src/gateway-meta.js";
 import { DeviceLink } from "./src/device.js";
 import { Protocol } from "./src/protocol.js";
 import { AlertManager } from "./src/alert.js";
@@ -23,10 +24,21 @@ async function main() {
   log.info("BOOT", `模式 ${cfg.mock ? "mock（虚拟门锁）" : "正常（等待真板子）"}  Node ${process.version}`);
 
   const store = await new Store(cfg.dataDir, cfg).init();
-  // 重启后以已落盘的最近事件号作为 SYNC 游标；mock 复用数据目录时同样适用。
-  cfg.cursor = store.records.reduce((n, r) =>
-    r.deviceId === cfg.deviceId ? Math.max(n, r.eventId ?? 0) : n, 0);
-  const device = new DeviceLink(cfg);
+  // 数据目录来源绑定：运行模式/已登记身份与档案不符时拒绝混写（docs/42 §3.A）。
+  await loadOrInitMeta(cfg.dataDir, {
+    mode: cfg.mock ? "mock" : "real", deviceId: cfg.deviceId ?? "unknown", records: store.records,
+  });
+  // 重启优先读已绑定的持久游标；仅旧库首次迁移才从 records 推导并标注不完整（docs/42 §3.B.5）。
+  const persistedCursor = store.getCursor(cfg.deviceId);
+  if (persistedCursor != null) {
+    cfg.cursor = persistedCursor;
+    log.info("BOOT", `从持久游标恢复 SYNC 游标 ${cfg.cursor}`);
+  } else {
+    cfg.cursor = store.records.reduce((n, r) =>
+      r.deviceId === cfg.deviceId ? Math.max(n, r.eventId ?? 0) : n, 0);
+    if (cfg.cursor > 0) log.warn("BOOT", `旧库首次迁移：从 records 推导游标 ${cfg.cursor}（不能证明历史完整）`);
+  }
+  const device = new DeviceLink(cfg, store);
 
   /** 供 Protocol 用的广播器，等 hub 建好再赋值。 */
   let hub = null;

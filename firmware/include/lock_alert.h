@@ -96,6 +96,7 @@ typedef enum
 #define LOCK_ALERT_EV_DOOR_LONG_RECORD 0x0001u /* 本次开门首次达到久开阈值：只记录一条 */
 #define LOCK_ALERT_EV_DOOR_REMIND      0x0002u /* 久开提醒到点（每 30 s 一次，含首次） */
 #define LOCK_ALERT_EV_LOCKOUT_ALARM    0x0004u /* 进入 LOCKOUT：红灯 + 三次蜂鸣 */
+#define LOCK_ALERT_EV_DOOR_LONG_RECOVER 0x0008u /* 确认关门且本次久开已产生记录：只恢复一次（docs/04 §4.2 ALERT） */
 
 typedef struct
 {

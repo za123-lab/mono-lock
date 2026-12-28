@@ -17,9 +17,15 @@ const READY_FREE_CMDS = new Set(["HELLO", "SYNC", "STAT", "TIME", "PING"]);
 export const LONG_PIN_FW_SUFFIX = "-p12";
 
 export class DeviceLink extends EventEmitter {
-  constructor(cfg) {
+  /**
+   * @param {any} cfg
+   * @param {{save?:(name:string)=>Promise<boolean>, getCursor?:(id:string)=>number|null, commitCursor?:(id:string,ev:number)=>Promise<boolean>}|null} [store]
+   *   可选持久层接口：用于提交持久游标与业务落盘；缺省时游标仅存内存（单测用）。
+   */
+  constructor(cfg, store = null) {
     super();
     this.cfg = cfg;
+    this.store = store;
     this.seq = 1;
     this.connGen = 0;
     this.splitter = new LineSplitter();
@@ -27,9 +33,19 @@ export class DeviceLink extends EventEmitter {
     this.lastSeen = this.adminSessionAt = 0;
     this.pending = [];
     this.stat = {state:0,cards:null,fps:null,at:0};
-    this.lastEvent = cfg.cursor ?? 0;
-    this.syncRemaining = null;
+    /** 已提交的设备事件游标（持久优先，见 index.js）；事件号严格递增。 */
+    this.cursor = cfg.cursor ?? 0;
+    // ── SYNC 回放上下文（docs/42 §3.B.1，每次 SYNC 独立）──
+    this.syncRemaining = null;   // 本轮还需接收的快照帧数（null=非回放）
+    this.syncLastSeq = 0;        // 本轮已接收的最大回放号（判严格递增/批内重复）
+    this._syncFrom = 0;          // 本轮 SYNC 的请求起点 afterId
+    this._cursorBeforeReplay = 0;// 本轮开始前游标（判是否前进→疑似倒退）
+    this._replayHappened = false;// 本轮是否真正收到过快照帧
+    this._recovering = false;    // 本轮是否人工触发的从 0 恢复
+    this._recoveryBase = 0;      // 人工恢复前的原游标
+    this.recovery = null;        // 空窗口恢复态 {base,at}：等待同源新事件
     this.syncDone = false;
+    this.calibrated = false;
     this.syncTimer = null;
     this.syncError = null;
     // CONFLICT 缺口审计信息（供维护恢复入口记录；不参与鉴权）。
@@ -115,6 +131,12 @@ export class DeviceLink extends EventEmitter {
     this.syncDone = false;
     this.calibrated = false;
     this.syncError = null;
+    this.syncLastSeq = 0;
+    this._syncFrom = 0;
+    this._cursorBeforeReplay = 0;
+    this._replayHappened = false;
+    this._recovering = Boolean(this.recovery); // 空窗口恢复态跨重连延续，其余情况重置
+    this._recoveryBase = this.recovery?.base ?? 0;
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
     log.info("NET", `设备已接入 ${peer}，等待 HELLO`);
@@ -173,6 +195,10 @@ export class DeviceLink extends EventEmitter {
 
   get ready() { return this.handshaken && this.syncDone && this.calibrated === true; }
 
+  /** 兼容既有字段名：lastEvent 即已提交游标（sim-sync 等既有消费者仍读取它）。 */
+  get lastEvent() { return this.cursor; }
+  set lastEvent(v) { this.cursor = v; }
+
   /** 当前连接是否声明支持 6～12 位 PIN（仅认证 HELLO 的固件标识后缀；断开/换机清除）。 */
   get supportsLongPin() {
     return Boolean(this.online && this.handshaken &&
@@ -194,6 +220,11 @@ export class DeviceLink extends EventEmitter {
       adminAt: this.adminSessionAt,
       synced: this.syncDone,
       syncError: this.syncError,
+      // 缺口诊断（docs/42 §3.C）：失败起点与时间；未知显示 null。recovering=空窗口等待新事件。
+      conflict: (this.lastConflictAfter != null || this.lastConflictAt != null)
+        ? { afterId: this.lastConflictAfter ?? null, at: this.lastConflictAt ?? null }
+        : null,
+      recovering: Boolean(this.recovery),
     };
   }
 
@@ -217,18 +248,37 @@ export class DeviceLink extends EventEmitter {
         this.emit("state",this.state());
         this._requestSync();
       } else if (kind === "event") {
-        if (seq <= this.lastEvent) {
-          // 游标只增不减；重复回放静默忽略，乱序小号告警但不越过游标
-          if (seq < this.lastEvent) log.warn("NET", `忽略乱序事件 ${seq}（当前游标 ${this.lastEvent}）`);
+        this.lastSeen = Date.now();
+        if (this.syncRemaining !== null) {
+          // ── 回放阶段（docs/42 §3.B.2）：以本轮请求起点为界判严格递增，
+          //    已提交的历史帧也计入回放进度（去重交给 store/protocol），但不再重复计业务。
+          if (seq <= this.syncLastSeq) {
+            log.warn("NET", `回放帧乱序/重复 ${seq}（上一回放号 ${this.syncLastSeq}），中止本轮`);
+            this._abortSync("REPLAY_ORDER");
+            return;
+          }
+          this.syncLastSeq = seq;
+          this._replayHappened = true;
+          if (seq > this.cursor) this.cursor = seq;
+          this.emit("event", frame);
+          this.syncRemaining -= 1;
+          if (this.syncRemaining <= 0) this._commitAndReady();
           continue;
         }
-        this.lastSeen = Date.now();
-        this.lastEvent = seq;
-        this.emit("event",frame);
-        if (this.syncRemaining !== null) {
-          this.syncRemaining -= 1;
-          if (this.syncRemaining <= 0) this._finishSync();
+        // ── 普通增量：只接受大于已提交游标的事件；重复/乱序静默忽略，不越过游标。
+        if (seq <= this.cursor) {
+          if (seq < this.cursor) log.warn("NET", `忽略乱序事件 ${seq}（当前游标 ${this.cursor}）`);
+          continue;
         }
+        this.cursor = seq;
+        this.emit("event", frame);
+        if (this.recovery && seq > this.recovery.base) {
+          // 空窗口恢复态收到同源新事件：落盘后恢复普通增量并校准。
+          this._recovering = false;
+          this._commitAndReady();
+          continue;
+        }
+        this._persistCursor(); // 普通增量异步推进持久游标；失败仅告警不阻断接收
       } else if (kind === "reply" || kind === "error") {
         const i = this.pending.findIndex(p => p.seq === seq && p.cmd === cmd);
         if (i < 0) continue;
@@ -244,19 +294,32 @@ export class DeviceLink extends EventEmitter {
         if (code === 8) this.adminSessionAt = 0;
         if (cmd === "AUTH") this.adminSessionAt = code ? 0 : this.lastSeen;
         if (cmd === "SYNC" && code) log.warn("NET", "事件补传失败，请核查游标");
-        // 同一 TCP 块可能紧接回放事件，必须在 Promise 回调前设置剩余数。
-        if (cmd === "SYNC" && !code) this.syncRemaining = frame.payload.count;
+        // 同一 TCP 块可能紧接回放事件，必须在 Promise 回调前同步装好本轮回放上下文。
+        if (cmd === "SYNC" && !code) {
+          const n = frame.payload.count;
+          this.syncRemaining = Number.isSafeInteger(n) && n > 0 ? n : null;
+          this.syncLastSeq = this._syncFrom ?? 0;
+        }
         p.resolve(code ? {ok:false,code,msg:ERR_NAMES[code],seq} : {ok:true,payload:frame.payload,args:frame.args,seq});
       }
     }
   }
 
-  /** HELLO 后请求补传；收到 count 后等待回放完成，再发 STAT 校准状态。
-   *  after 缺省为当前游标 lastEvent；CONFLICT 人工核对后由 resyncFromZero() 传 0。 */
-  _requestSync(after = this.lastEvent) {
+  /** HELLO 后请求补传。after 缺省为当前游标；人工恢复由 resyncFromZero()/空窗口恢复态传 0。 */
+  _requestSync(after = this.cursor) {
+    // 空窗口恢复态：重连继续从 0 拉取并保留原游标，避免反复以旧游标触发 CONFLICT。
+    if (this.recovery) {
+      this._recovering = true;
+      this._recoveryBase = this.recovery.base;
+      after = 0;
+    }
     this.syncDone = false;
     this.syncRemaining = null;
     this.syncError = null;
+    this.syncLastSeq = after;
+    this._syncFrom = after;
+    this._cursorBeforeReplay = this.cursor;
+    this._replayHappened = false;
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
     this.send("SYNC", [String(after)]).then((res) => {
@@ -284,8 +347,8 @@ export class DeviceLink extends EventEmitter {
         return;
       }
       if (this.syncDone) return;
+      if (count === 0) return this._onEmptySync(after);
       log.info("NET", `SYNC 待补事件 ${count} 条（afterId=${after}）`);
-      if (count === 0) return this._finishSync();
       this.syncTimer = setTimeout(() => {
         if (!this.handshaken || this.syncRemaining === null) return;
         log.error("NET", `SYNC 回放超时：仍缺 ${this.syncRemaining} 条，断开重连`);
@@ -295,32 +358,120 @@ export class DeviceLink extends EventEmitter {
   }
 
   /**
-   * CONFLICT 人工核对后，从 0 重新拉取设备保留窗口（docs/04 §6.6）。
+   * CONFLICT 人工核对后，从 0 重新拉取设备保留窗口（docs/04 §6.6、docs/42 §3）。
    * 受控入口：仅由受权网关内部/管理操作调用，浏览器不得直接发 SYNC（ws.js 已禁用）。
    * 保留 store 已落盘历史（不清空 records/alerts）；回放事件由 store 按 deviceId+eventId 去重。
-   * 回放完成后 _finishSync() 会重新 STAT 校准并恢复 ready。
+   * 回放完成后重新 STAT 校准并恢复 ready；空窗口则进入待取得新事件态。
    * @returns {boolean} 是否已发起重新同步
    */
   resyncFromZero() {
     if (!this.online || !this.handshaken || !this.socket || this.socket.destroyed) return false;
     log.warn("NET", "人工核对后从 0 重新 SYNC（CONFLICT 恢复）");
+    this._recovering = true;
+    this._recoveryBase = this.cursor;
     this.syncError = null;
     this._requestSync(0);
     return true;
   }
 
-  _finishSync() {
+  /** SYNC 应答 count=0：首次接入正常就绪；人工恢复且存在原游标时进入空窗口待新事件态。 */
+  _onEmptySync(after) {
+    if (this._recovering && this._recoveryBase > 0) {
+      this.recovery = { base: this._recoveryBase, at: Date.now() };
+      this.syncDone = false;
+      this.calibrated = false;
+      this.syncError = "CONFLICT";
+      this.lastConflictAfter = this._recoveryBase;
+      this.lastConflictAt = this.recovery.at;
+      log.warn("NET", `空窗口恢复：从 0 无回放（afterId=${after}），保留游标 ${this._recoveryBase}，等待同源新事件`);
+      this.emit("state", this.state());
+      return;
+    }
+    return this._commitAndReady();
+  }
+
+  /** 回放异常（乱序/重复）中止本轮：断线重连，不推进游标、不宣告就绪。 */
+  _abortSync(reason) {
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
     this.syncRemaining = null;
-    this.syncDone = true;
+    this.syncDone = false;
+    this.calibrated = false;
+    this.syncError = reason;
+    log.warn("NET", `SYNC 回放中止（${reason}），断开重连`);
+    this.emit("state", this.state());
+    this.socket?.destroy();
+  }
+
+  /** 业务记录落盘（records/attendance/alerts）；缺省 store 视为成功。 */
+  async _flushBusiness() {
+    if (!this.store?.save) return true;
+    try {
+      const r = await Promise.all([
+        this.store.save("records"), this.store.save("attendance"), this.store.save("alerts"),
+      ]);
+      return r.every(Boolean);
+    } catch (err) {
+      log.error("NET", `业务落盘失败：${err.message}`);
+      return false;
+    }
+  }
+
+  /** 提交持久游标；缺省 store 视为成功。 */
+  async _persistCursor() {
+    if (!this.store?.commitCursor) return true;
+    return await this.store.commitCursor(this.cfg.deviceId, this.cursor);
+  }
+
+  /**
+   * 回放/恢复完成：先判是否真的前进，再业务落盘、提交游标，最后 STAT 校准。
+   * 任一步失败都不宣告就绪（docs/42 §3.B.4、§5 S5）。
+   */
+  async _commitAndReady() {
+    if (this.syncDone) return;
+    this.syncDone = true; // 防重入：同一 TCP 块的后续帧不再触发第二次 submit
+    clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    this.syncRemaining = null;
+    // 疑似序号倒退/异源：本轮回放未带来更高事件号，禁止用同源重拉掩盖倒退（docs/42 §3.B.6）。
+    if (this._replayHappened && this._cursorBeforeReplay > 0 && this.cursor <= this._cursorBeforeReplay) {
+      this.syncDone = false;
+      this.syncError = "CONFLICT";
+      this.lastConflictAfter = this.cursor;
+      this.lastConflictAt = Date.now();
+      log.error("NET", `回放未带来更高事件号（游标 ${this.cursor} <= ${this._cursorBeforeReplay}），疑似序号复用/异源，转人工核对`);
+      this.emit("state", this.state());
+      return;
+    }
+    this.syncError = null;
+    this.lastConflictAfter = null;
+    this.lastConflictAt = null;
+    if (!(await this._flushBusiness())) {
+      this.syncDone = false;
+      this.syncError = "STORE";
+      log.error("NET", "业务记录落盘失败，保持未就绪");
+      this.emit("state", this.state());
+      return;
+    }
+    if (!(await this._persistCursor())) {
+      this.syncDone = false;
+      this.syncError = "STORE_CURSOR";
+      log.error("NET", "同步游标落盘失败，保持未就绪");
+      this.emit("state", this.state());
+      return;
+    }
+    this.recovery = null;
+    this._recovering = false;
     log.info("NET", "SYNC 回放完成，发送 STAT 校准");
-    this.send("STAT", [], { silent: true }).then((res) => {
-      if (res?.ok) {
-        this.calibrated = true;
-        this.emit("stat", res.args);
-      } else this.socket?.destroy();
-    }).catch(() => {});
+    const res = await this.send("STAT", [], { silent: true }).catch(() => null);
+    if (res?.ok) {
+      this.calibrated = true;
+      this.emit("stat", res.args);
+      this.emit("state", this.state());
+    } else {
+      this.syncDone = false;
+      this.socket?.destroy();
+    }
   }
 
   _rejectAll(code, msg) {

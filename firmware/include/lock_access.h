@@ -48,6 +48,9 @@
 #define LOCK_ACCESS_UID_MAX      10u     /* UID 4/7/10 字节（docs/04 §2） */
 #define LOCK_ACCESS_PIN_SALT_LEN 4u
 #define LOCK_ACCESS_PIN_DIGEST_LEN 8u
+/* 管理员口令摘要（PBKDF2-HMAC-SHA256）：盐 16B / 摘要 32B。独立于普通 PIN（PS/PD）。 */
+#define LOCK_ACCESS_ADMIN_SALT_LEN 16u
+#define LOCK_ACCESS_ADMIN_HASH_LEN 32u
 #define LOCK_ACCESS_TEMP_REF_LEN 17u     /* ref = 't' + 16 位小写十六进制（docs/04 §3） */
 #define LOCK_ACCESS_VERIFIER_BYTES 32u   /* 对齐 03 lock_pin_verifier_t.bytes */
 #ifndef LOCK_ACCESS_SNAPSHOT_MAX
@@ -150,6 +153,12 @@ struct lock_access
     uint8_t  pin_digest[LOCK_ACCESS_PIN_DIGEST_LEN];
     uint8_t  pin_len;                /* 普通 PIN 实际长度 6～12（LA1 旧快照按 6，未设置也保持 6） */
     uint8_t  pin_set;
+    /* 管理员口令摘要（加盐 PBKDF2-HMAC-SHA256，绝不存明文）。admin_set=1 表示已在本快照持久化；
+     * admin_set=0 表示快照无该记录（旧快照/未改密）：上层 AUTH 回退编译期配对配置。 */
+    uint8_t  admin_set;
+    uint8_t  admin_salt[LOCK_ACCESS_ADMIN_SALT_LEN];
+    uint8_t  admin_hash[LOCK_ACCESS_ADMIN_HASH_LEN];
+    uint32_t admin_iter;
     uint8_t  admin_online;           /* 内存态，不序列化 */
     uint8_t  persistent;             /* 1=持久模式（init 时 store!=NULL）；0=显式内存演示 */
     uint8_t  peek_enabled;           /* 防窥开关（随临时策略持久化） */
@@ -273,6 +282,21 @@ int      lock_access_pin_is_set(const lock_access_t *acc);
 int lock_access_pin_verify(const lock_access_t *acc, const uint8_t *digits, uint8_t len,
                            uint32_t *out_user_id);
 int lock_access_pin_authorize(const lock_access_t *acc, const uint8_t *digits, uint8_t len);
+
+/* ---- 管理员口令摘要（叠加于本地配对配置：已持久化摘要优先，缺失回退编译期默认）---- */
+
+/* 读出已持久化的管理员摘要。未持久化（admin_set=0）时 *is_set=0 且不修改输出缓冲。
+ * 长度以固定 LOCK_ACCESS_ADMIN_SALT_LEN/HASH_LEN 返回，便于板端 net_auth 直接校验。 */
+lock_access_rc_t lock_access_admin_cred_get(const lock_access_t *acc,
+    uint8_t salt[LOCK_ACCESS_ADMIN_SALT_LEN], uint8_t *salt_len,
+    uint8_t hash[LOCK_ACCESS_ADMIN_HASH_LEN], uint8_t *hash_len,
+    uint32_t *iterations, int *is_set);
+
+/* 写入管理员摘要（需已登录管理）。仅改内存，落盘由调用方 lock_access_flush 完成；
+ * 校验 salt_len==16、hash_len==32、iterations 在 (0, 1000000]，否则 ERR_ARG。 */
+lock_access_rc_t lock_access_admin_cred_set(lock_access_t *acc,
+    const uint8_t *salt, uint8_t salt_len,
+    const uint8_t *hash, uint8_t hash_len, uint32_t iterations);
 
 /* ---- 临时码策略（与 03 对齐，完整快照持久化）---- */
 

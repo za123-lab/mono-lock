@@ -616,8 +616,8 @@ int wifi_setup_at_cwjap(wifi_setup_at_t *at, int use_def, const char *ssid, cons
     return err;
 }
 
-int wifi_setup_at_cwsap(wifi_setup_at_t *at, const char *ssid, const char *pwd,
-                        int ch, int ecn, uint32_t now_ms, uint32_t timeout_ms)
+int wifi_setup_at_cwsap_ex(wifi_setup_at_t *at, int use_def, const char *ssid, const char *pwd,
+                           int ch, int ecn, uint32_t now_ms, uint32_t timeout_ms)
 {
     static char esc_ssid[96];
     static char esc_pwd[160];
@@ -645,7 +645,7 @@ int wifi_setup_at_cwsap(wifi_setup_at_t *at, const char *ssid, const char *pwd,
     (void)ssid_len;
     (void)pwd_len;
 
-    pos = append_str(buf, sizeof(buf), pos, "AT+CWSAP_CUR=\"");
+    pos = append_str(buf, sizeof(buf), pos, (use_def != 0) ? "AT+CWSAP_DEF=\"" : "AT+CWSAP_CUR=\"");
     if (pos != 0u) { pos = append_str(buf, sizeof(buf), pos, esc_ssid); }
     if (pos != 0u) { pos = append_str(buf, sizeof(buf), pos, "\",\""); }
     if (pos != 0u) { pos = append_str(buf, sizeof(buf), pos, esc_pwd); }
@@ -665,6 +665,12 @@ int wifi_setup_at_cwsap(wifi_setup_at_t *at, const char *ssid, const char *pwd,
     err = start_tx(at, (const uint8_t *)buf, pos, WSA_TX_WAIT_OK, now_ms, timeout_ms);
     secure_zero(buf, sizeof(buf));
     return err;
+}
+
+int wifi_setup_at_cwsap(wifi_setup_at_t *at, const char *ssid, const char *pwd,
+                        int ch, int ecn, uint32_t now_ms, uint32_t timeout_ms)
+{
+    return wifi_setup_at_cwsap_ex(at, 0, ssid, pwd, ch, ecn, now_ms, timeout_ms);
 }
 
 int wifi_setup_at_send(wifi_setup_at_t *at, uint8_t link_id, const uint8_t *data, size_t len,

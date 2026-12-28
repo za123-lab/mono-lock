@@ -90,6 +90,36 @@ function validateAdminPassword(pw) {
   assert(pw.trim().length > 0, "管理口令不得全为空白");
 }
 
+/* 配网热点：设备独立 AP 名 SmartLock-XXXX + 独立 WPA2 口令（仅存本机头文件，不入库）。 */
+const AP_PWD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+
+function validateApSsid(ssid) {
+  assert(typeof ssid === "string" && /^SmartLock-[A-Z0-9]{4}$/.test(ssid), "热点名需为 SmartLock-XXXX（4 位大写字母/数字）");
+}
+
+function validateApPassword(pw) {
+  assert(typeof pw === "string" && /^[\x20-\x7e]{8,63}$/.test(pw), "热点口令需为 8..63 位可打印 ASCII");
+}
+
+export function genApCredentials() {
+  const suffix = crypto.randomBytes(2).toString("hex").toUpperCase();
+  let apPassword = "";
+  for (let i = 0; i < 20; i++) {
+    apPassword += AP_PWD_ALPHABET[crypto.randomInt(AP_PWD_ALPHABET.length)];
+  }
+  return { apSsid: `SmartLock-${suffix}`, apPassword };
+}
+
+function ensureApCredentials(state) {
+  if (!state.apSsid || !state.apPassword) {
+    const ap = genApCredentials();
+    state.apSsid = ap.apSsid;
+    state.apPassword = ap.apPassword;
+  }
+  validateApSsid(state.apSsid);
+  validateApPassword(state.apPassword);
+}
+
 export function pbkdf2(pw, salt, iterations = 4096) {
   const hash = crypto.pbkdf2Sync(Buffer.from(pw, "utf8"), salt, iterations, 32, "sha256");
   return hash;
@@ -270,6 +300,12 @@ export function writeProvisionHeader(headerPath, state, certDir) {
 #define NET_CFG_ADMIN_SALT_HEX "${saltHex}"
 #define NET_CFG_ADMIN_HASH_HEX "${hashHex}"
 
+/* v0.5.0 P1 手机配网（AP 热点凭据，本地受控预置，不入库；未预置则固件拒绝启动配网）。 */
+#define NET_PROV_AP_SSID "${cEscape(state.apSsid)}"
+#define NET_PROV_AP_PWD "${cEscape(state.apPassword)}"
+/* 24C02 网关分区（0x80..0xBF）是否已实板核实可写：0=fail-closed 不读写。 */
+#define NET_PROV_STORE_CONFIRMED ${state.storeConfirmed ? 1 : 0}
+
 /* 以下为本地生成/嵌入内容（禁止外传）。 */
 #define NET_CFG_CA_PEM "${cEscape(ca)}"
 #define NET_CFG_CERT_PEM "${cEscape(cert)}"
@@ -317,6 +353,8 @@ function printSummary(state, outDir, headerPath, certDir) {
   console.log(`  网关地址      : ${state.gatewayHost}:${state.gatewayPort}`);
   console.log(`  服务端名称(SAN): ${state.serverName}`);
   console.log(`  WiFi SSID     : ${state.ssid}（口令：${state.wifiPassword ? "已配置（不显示）" : "开放网络"}）`);
+  console.log(`  配网热点 AP   : ${state.apSsid}（WPA2 口令：${state.apPassword}；手机连此热点后访问 http://192.168.4.1/）`);
+  console.log(`  24C02 网关确认: ${state.storeConfirmed ? "已确认（允许写 0x80..0xBF）" : "未确认（fail-closed，不写 24C02）"}`);
   console.log(`  管理口令      : 仅保存 PBKDF2-HMAC-SHA256 验证值（迭代 ${state.adminIter}，不显示）`);
   console.log(`  首次可信校时  : ${state.trustedUnix}（Unix 秒）`);
   console.log(`  设备证书指纹  : ${state.fingerprint}`);
@@ -399,6 +437,9 @@ export function cmdInit(args) {
   }
   const trustedUnix = Number(args["trusted-unix"] ?? Math.floor(Date.now() / 1000));
   assert(Number.isInteger(trustedUnix) && trustedUnix > 1767225600, "trusted-unix 非法");
+  const storeConfirmed = (args["store-confirmed"] === true) || (String(args["store-confirmed"] ?? "") === "1") ||
+    (prev.storeConfirmed === true && args["store-confirmed"] === undefined);
+  const apNew = genApCredentials();
 
   const pki = createPki(certDir, {
     deviceId,
@@ -418,9 +459,13 @@ export function cmdInit(args) {
     adminHash,
     adminIter,
     trustedUnix,
+    apSsid: (prev.apSsid && (args["rotate-ap"] !== true)) ? prev.apSsid : apNew.apSsid,
+    apPassword: (prev.apPassword && (args["rotate-ap"] !== true)) ? prev.apPassword : apNew.apPassword,
+    storeConfirmed,
     fingerprint: pki.fingerprint,
     generatedAt: new Date().toISOString(),
   };
+  ensureApCredentials(state);
   saveState(outDir, state);
   writeProvisionHeader(headerPath, state, certDir);
   writeNetLinkHeader(netLinkHeaderPath(headerPath), state);
@@ -439,6 +484,17 @@ export function cmdWifi(args) {
   if (args["gateway-host"] !== undefined) state.gatewayHost = String(args["gateway-host"]);
   if (args["gateway-port"] !== undefined) state.gatewayPort = validatePort(args["gateway-port"]);
   if (args["gateway-name"] !== undefined) state.serverName = String(args["gateway-name"]);
+  if (args["rotate-ap"] === true)
+  {
+    const ap = genApCredentials();
+    state.apSsid = ap.apSsid;
+    state.apPassword = ap.apPassword;
+  }
+  if (args["store-confirmed"] !== undefined)
+  {
+    state.storeConfirmed = (args["store-confirmed"] === true) || (String(args["store-confirmed"]) === "1");
+  }
+  ensureApCredentials(state);
   validateDeviceId(state.deviceId);
   validateFirmware(state.firmware);
   validateHost(state.gatewayHost);
@@ -465,6 +521,9 @@ export function cmdShow(args) {
     serverName: state.serverName,
     ssid: state.ssid,
     wifiPasswordSet: Boolean(state.wifiPassword),
+    apSsid: state.apSsid,
+    apPasswordSet: Boolean(state.apPassword),
+    storeConfirmed: Boolean(state.storeConfirmed),
     adminSalt: state.adminSalt,
     adminHash: state.adminHash,
     adminIter: state.adminIter,

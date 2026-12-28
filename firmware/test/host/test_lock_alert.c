@@ -305,8 +305,8 @@ static void test_c1(void)
     CHECK(r.out.rgb == LOCK_ALERT_RGB_YELLOW_BLINK);
 
     r.door_open = 0u;
-    rig_tick_at(&r, 80460u); /* 关门清除 */
-    CHECK(r.out.events == 0u);
+    rig_tick_at(&r, 80460u); /* 关门清除：本次久开已记录，产生一次恢复边沿 */
+    CHECK(r.out.events == (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER);
     CHECK(r.out.door_long_active == 0u);
     CHECK(r.out.rgb == LOCK_ALERT_RGB_NONE);
     CHECK(r.out.beep_owner == LOCK_ALERT_BEEP_NONE);
@@ -363,8 +363,8 @@ static void test_c1(void)
     CHECK(lock_auth_state(&r.auth) == LOCK_AUTH_STATE_IDLE);
 
     r.door_open = 0u;
-    rig_tick_at(&r, 60050u); /* 第二声提醒中途关门：立即停止 */
-    CHECK(r.out.events == 0u);
+    rig_tick_at(&r, 60050u); /* 第二声提醒中途关门：立即停止，并产生一次恢复边沿 */
+    CHECK(r.out.events == (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER);
     CHECK(r.out.door_long_active == 0u);
     CHECK(r.out.rgb == LOCK_ALERT_RGB_NONE);
     CHECK(r.out.beep_owner == LOCK_ALERT_BEEP_NONE);
@@ -949,10 +949,10 @@ static void test_c4(void)
     CHECK(r.out.beep_on == 0u);
     CHECK(r.beep_rises == 3u);
 
-    /* 关门不清除锁定：久开黄闪与提醒消失，红灯继续，直到 60 s 锁定到期。 */
+    /* 关门不清除锁定：久开黄闪与提醒消失并产生一次恢复边沿，红灯继续，直到 60 s 锁定到期。 */
     r.door_open = 0u;
     rig_tick_at(&r, 60050u);
-    CHECK(r.out.events == 0u);
+    CHECK(r.out.events == (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER);
     CHECK(r.out.door_long_active == 0u);
     CHECK(r.out.rgb == LOCK_ALERT_RGB_RED);
     CHECK(r.out.lockout_active == 1u);

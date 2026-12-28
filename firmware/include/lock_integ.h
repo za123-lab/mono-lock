@@ -135,6 +135,8 @@ typedef enum
     LOCK_INTEG_ADMIN_OP_TEMP_GET = 12,     /* TEMPPW 按索引详情：ref/expireSec/maxUses/left */
     LOCK_INTEG_ADMIN_OP_TEMP_DEL = 13,     /* TEMPPW DEL：按 ref 删除 */
     LOCK_INTEG_ADMIN_OP_TEMP_CLR = 14      /* TEMPPW CLR：清空全部临时码 */
+    ,
+    LOCK_INTEG_ADMIN_OP_PASSWORD_SET = 15  /* 管理员改密：落盘新 PBKDF2 摘要（salt/hash/iter） */
 } lock_integ_admin_op_t;
 
 /* 授权守卫：返回 1=该会话已认证且允许执行 op；0=拒绝。ctx 由绑定方提供。 */
@@ -169,6 +171,14 @@ typedef struct
     uint16_t cards;          /* 已登记卡数 */
     uint16_t fps;            /* 已登记指纹数 */
     uint32_t pin_bound_user; /* 普通 PIN 归属用户，0=未绑定 */
+    /* 管理员口令持久摘要（加盐 PBKDF2，非明文）。admin_set=1 时 Net 层用它校验 AUTH；
+     * admin_set=0（旧快照/未改密）→ Net 层回退编译期配对配置。字段定长，便于一次性只读拷贝。 */
+    uint8_t  admin_set;
+    uint8_t  admin_salt[16];
+    uint8_t  admin_salt_len;
+    uint8_t  admin_hash[32];
+    uint8_t  admin_hash_len;
+    uint32_t admin_iter;
 } lock_integ_net_snapshot_t;
 int lock_integ_net_list(int fp, int cursor, lock_credential_page_t *out);
 int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out);
@@ -232,5 +242,11 @@ int lock_integ_admin_temp_get(uint32_t session_id, uint8_t index, lock_pin_temp_
 int lock_integ_admin_temp_del(uint32_t session_id, const char *ref);
 /* TEMPPW CLR：清空全部临时码并落盘（仅清临时码，不动普通码/卡/指纹/防窥设置）；0=成功。 */
 int lock_integ_admin_temp_clear(uint32_t session_id);
+
+/* 管理员改密落盘（op15）：携带 search 生成的新 salt/hash/iter（非明文），需已认证会话。
+ * 仅改内存+整份快照落盘；失败从旧快照回滚并返回负值，不报成功。0=成功。 */
+int lock_integ_admin_cred_store(uint32_t session_id,
+    const uint8_t *salt, uint8_t salt_len,
+    const uint8_t *hash, uint8_t hash_len, uint32_t iterations);
 
 #endif /* LOCK_INTEG_H */

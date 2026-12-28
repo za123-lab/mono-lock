@@ -53,6 +53,12 @@ static uint16_t g_temp_count;
 static lock_pin_temp_view_t g_temp_view;
 static char g_last_ref[RTOS_ADMIN_TEMP_REF_CAP];
 static char g_last_temp_pin[LOCK_PIN_TEXT_CAP];
+/* op15 改密替身状态 */
+static int g_cred_store_rc;
+static int g_cred_calls;
+static uint8_t g_last_cred_salt[16];
+static uint8_t g_last_cred_hash[32];
+static uint32_t g_last_cred_iter;
 
 static void reset_fakes(void)
 {
@@ -89,6 +95,11 @@ static void reset_fakes(void)
     memset(&g_temp_view, 0, sizeof(g_temp_view));
     memset(g_last_ref, 0, sizeof(g_last_ref));
     memset(g_last_temp_pin, 0, sizeof(g_last_temp_pin));
+    g_cred_store_rc = 0;
+    g_cred_calls = 0;
+    memset(g_last_cred_salt, 0, sizeof(g_last_cred_salt));
+    memset(g_last_cred_hash, 0, sizeof(g_last_cred_hash));
+    g_last_cred_iter = 0u;
     g_stub_notify_count = 0u;
 }
 
@@ -387,6 +398,25 @@ int lock_integ_admin_temp_clear(uint32_t session_id)
     if (ready != 0) { return ready; }
     record_exec(LOCK_INTEG_ADMIN_OP_TEMP_CLR);
     return g_temp_clear_rc;
+}
+
+int lock_integ_admin_cred_store(uint32_t session_id, const uint8_t *salt, uint8_t salt_len,
+                                const uint8_t *hash, uint8_t hash_len, uint32_t iterations)
+{
+    int ready;
+
+    if (fake_authorized(session_id, LOCK_INTEG_ADMIN_OP_PASSWORD_SET) == 0)
+    {
+        return LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = fake_store_ready();
+    if (ready != 0) { return ready; }
+    record_exec(LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    if ((salt != NULL) && (salt_len == 16u)) { memcpy(g_last_cred_salt, salt, 16u); }
+    if ((hash != NULL) && (hash_len == 32u)) { memcpy(g_last_cred_hash, hash, 32u); }
+    g_last_cred_iter = iterations;
+    g_cred_calls++;
+    return g_cred_store_rc;
 }
 
 /* ---------------- 测试框架 ---------------- */
@@ -935,6 +965,65 @@ static void test_temp_mode_admin(void)
     CHECK(res.rc == 0 && g_exec_count >= 8u);
 }
 
+/* op15 管理员改密：会话守卫 + 入队长度校验 + 串行落盘 + 存储失败透传。 */
+static void test_password_set_op15(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+    uint32_t sid = 0x6006u;
+    uint8_t salt[16];
+    uint8_t hash[32];
+    uint32_t i;
+
+    for (i = 0u; i < 16u; i++) { salt[i] = (uint8_t)(0x20u + i); }
+    for (i = 0u; i < 32u; i++) { hash[i] = (uint8_t)(0x40u + i); }
+
+    reset_fakes();
+    CHECK(rtos_admin_start() == 0);
+
+    /* 未授权：入队成功但执行 -8，不落盘。 */
+    make_req(&req, 901u, sid, LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    memcpy(req.salt, salt, 16u); req.salt_len = 16u;
+    memcpy(req.hash, hash, 32u); req.hash_len = 32u;
+    req.iterations = 10000u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(0u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.op == LOCK_INTEG_ADMIN_OP_PASSWORD_SET && res.rc == LOCK_ACCESS_ERR_AUTH);
+    CHECK(g_cred_calls == 0);
+
+    /* 授权（含 bit15）：成功串行落盘，摘要透传。 */
+    CHECK(rtos_admin_auth_open(sid) == 0);
+    CHECK(g_guard_fn(g_guard_ctx, sid, 15u) == 1);
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(10u);
+    CHECK(rtos_admin_take_result(&res) == 1);
+    CHECK(res.kind == RTOS_ADMIN_RES_FINAL && res.rc == 0);
+    CHECK(g_cred_calls == 1 && g_last_cred_iter == 10000u);
+    CHECK(memcmp(g_last_cred_salt, salt, 16u) == 0 && memcmp(g_last_cred_hash, hash, 32u) == 0);
+
+    /* 入队长度校验：salt_len/hash_len/iter 非法拒绝。 */
+    make_req(&req, 902u, sid, LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    memcpy(req.salt, salt, 16u); req.salt_len = 15u;
+    memcpy(req.hash, hash, 32u); req.hash_len = 32u; req.iterations = 10000u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 903u, sid, LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    req.salt_len = 16u; req.hash_len = 31u; req.iterations = 10000u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    make_req(&req, 904u, sid, LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    req.salt_len = 16u; req.hash_len = 32u; req.iterations = 0u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+
+    /* 存储失败：透传 -5（STORE），不报成功。 */
+    make_req(&req, 905u, sid, LOCK_INTEG_ADMIN_OP_PASSWORD_SET);
+    memcpy(req.salt, salt, 16u); req.salt_len = 16u;
+    memcpy(req.hash, hash, 32u); req.hash_len = 32u; req.iterations = 10000u;
+    g_cred_store_rc = LOCK_ACCESS_ERR_STORE;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
+}
+
 int main(void)
 {
     test_unauthorized_and_guard();
@@ -944,6 +1033,7 @@ int main(void)
     test_session_close_cancels_in_input();
     test_remote_unlock_op7();
     test_temp_mode_admin();
+    test_password_set_op15();
     test_rc_to_code();
     printf("test_rtos_admin: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

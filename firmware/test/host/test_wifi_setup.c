@@ -41,6 +41,15 @@ typedef struct
     int      fail_all_cleanup;     /* CLEANUP 阶段所有命令 ERROR（W06） */
     int      expire_on_def;        /* 收到 AT+CWJAP_DEF= 即令窗口将到期（W03） */
     int      fail_202_send;        /* configure 的 202 响应 SEND FAIL（W05） */
+    /* 第二轮复验（R2）负例注入 */
+    int         fail_server;       /* AT+CIPSERVER=1,80 恒 ERROR（R2-02 AP 启动失败） */
+    const char *staip_value;       /* 非 NULL：替换 AT+CIFSR 的 STAIP 值（R2-03） */
+    int         staip_omit;        /* 1：AT+CIFSR 不回 STAIP 字段（R2-03 缺字段） */
+    const char *cwdhcp_reply;      /* 非 NULL：替换 +CWDHCP_CUR: 回显值（R2-04） */
+    const char *cwsap_reply;       /* 非 NULL：替换 +CWSAP_CUR: 回显字段串（R2-05） */
+    /* 第三轮：AT 1.2.0.0 兼容（可选清理命令/预置默认热点失败容忍） */
+    int         fail_power_clean;  /* AT+CIPSERVER=0 与裸 AT+CIPCLOSE 恒 ERROR */
+    int         fail_cwsap_def;    /* AT+CWSAP_DEF 恒 ERROR（旧 AT 需 AP 模式才支持） */
 } ctx_t;
 
 static int eeprom_w(void *c, uint8_t a, const uint8_t *d, uint16_t n)
@@ -122,6 +131,22 @@ static void fake_cmd(ctx_t *c, wifi_setup_t *ws, const char *cmd, uint32_t now)
         ws_feed_str(ws, "ERROR\r\n", now);
         return;
     }
+    if (c->fail_power_clean &&
+        ((strcmp(cmd, "AT+CIPSERVER=0") == 0) || (strcmp(cmd, "AT+CIPCLOSE") == 0)))
+    {
+        ws_feed_str(ws, "ERROR\r\n", now);   /* 未开服务/无连接时旧 AT 回 ERROR */
+        return;
+    }
+    if (c->fail_cwsap_def && (strncmp(cmd, "AT+CWSAP_DEF=", 13) == 0))
+    {
+        ws_feed_str(ws, "ERROR\r\n", now);
+        return;
+    }
+    if (c->fail_server && (strcmp(cmd, "AT+CIPSERVER=1,80") == 0))
+    {
+        ws_feed_str(ws, "ERROR\r\n", now);   /* R2-02：AP 监听端口恒失败 */
+        return;
+    }
     if (c->join_query_mismatch && (strcmp(cmd, "AT+CWJAP_CUR?") == 0))
     {
         ws_feed_str(ws, "+CWJAP_CUR:\"OtherAP-Diff\",\"pw\",1\r\nOK\r\n", now);
@@ -165,12 +190,26 @@ static void fake_cmd(ctx_t *c, wifi_setup_t *ws, const char *cmd, uint32_t now)
     }
     if (strcmp(cmd, "AT+CIFSR") == 0)
     {
-        ws_feed_str(ws, "+CIFSR:APIP,\"192.168.4.1\"\r\n+CIFSR:STAIP,\"192.168.1.77\"\r\nOK\r\n", now);
+        char buf[160];
+        if (c->staip_omit)
+        {
+            snprintf(buf, sizeof(buf), "+CIFSR:APIP,\"192.168.4.1\"\r\nOK\r\n");
+        }
+        else
+        {
+            snprintf(buf, sizeof(buf),
+                     "+CIFSR:APIP,\"192.168.4.1\"\r\n+CIFSR:STAIP,\"%s\"\r\nOK\r\n",
+                     (c->staip_value != NULL) ? c->staip_value : "192.168.1.77");
+        }
+        ws_feed_str(ws, buf, now);
         return;
     }
     if (strcmp(cmd, "AT+CWSAP_CUR?") == 0)
     {
-        ws_feed_str(ws, "+CWSAP_CUR:\"SmartLock-A1B2\",\"pw\",6,3\r\nOK\r\n", now); return;
+        char buf[160];
+        snprintf(buf, sizeof(buf), "+CWSAP_CUR:%s\r\nOK\r\n",
+                 (c->cwsap_reply != NULL) ? c->cwsap_reply : "\"SmartLock-A1B2\",\"pw\",6,3");
+        ws_feed_str(ws, buf, now); return;
     }
     if (strcmp(cmd, "AT+CIPAP_CUR?") == 0)
     {
@@ -179,7 +218,10 @@ static void fake_cmd(ctx_t *c, wifi_setup_t *ws, const char *cmd, uint32_t now)
     }
     if (strcmp(cmd, "AT+CWDHCP_CUR?") == 0)
     {
-        ws_feed_str(ws, "+CWDHCP_CUR:1\r\nOK\r\n", now); return;
+        char buf[96];
+        snprintf(buf, sizeof(buf), "+CWDHCP_CUR:%s\r\nOK\r\n",
+                 (c->cwdhcp_reply != NULL) ? c->cwdhcp_reply : "1");
+        ws_feed_str(ws, buf, now); return;
     }
     if (strcmp(cmd, "AT+RST") == 0)
     {
@@ -671,6 +713,58 @@ static void drive_to_ready(ctx_t *c, wifi_setup_t *ws, uint32_t *now)
     run_loop(c, ws, now, 400, 10u);
 }
 
+static long tx_pos(ctx_t *c, const char *needle)
+{
+    size_t n = strlen(needle);
+    size_t i;
+    if ((n == 0u) || (n > c->all_tx_len)) { return -1; }
+    for (i = 0u; (i + n) <= c->all_tx_len; i++)
+    {
+        if (memcmp(&c->all_tx[i], needle, n) == 0) { return (long)i; }
+    }
+    return -1;
+}
+
+/* 第三轮：AT 1.2.0.0 兼容——幂等清理命令 ERROR 容忍 + CWSAP_DEF 预置默认受保护热点且在切 AP 前。 */
+static void test_r3_01_ap_compat(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u;
+    char req[256];
+    char token[40];
+    long p_def, p_mode, p_verify, p_srv;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.fail_power_clean = 1;   /* AT+CIPSERVER=0 / 裸 AT+CIPCLOSE 回 ERROR */
+    c.fail_cwsap_def = 1;     /* 旧 AT 在 STA 模式不支持 CWSAP_DEF */
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    CHECK(has_tx(&c, "AT+CWSAP_DEF=\"SmartLock-A1B2\",\"ApPass12345\",6,3"));
+    CHECK(has_tx(&c, "AT+CWSAP_CUR=\"SmartLock-A1B2\",\"ApPass12345\",6,3"));
+    CHECK(has_tx(&c, "AT+CIPSERVER=1,80"));
+    /* 顺序：预置 DEF 在切 AP 模式之前；回查加密在开监听之前 */
+    p_def = tx_pos(&c, "AT+CWSAP_DEF=");
+    p_mode = tx_pos(&c, "AT+CWMODE_CUR=2");
+    p_verify = tx_pos(&c, "AT+CWSAP_CUR?");
+    p_srv = tx_pos(&c, "AT+CIPSERVER=1,80");
+    CHECK(p_def >= 0 && p_mode > p_def);
+    CHECK(p_verify > p_mode && p_srv > p_verify);
+
+    /* 取消：收尾期幂等命令 ERROR，但关键命令成功 → 正常 CANCELLED，不得误报 CLEANUP_FAILED */
+    fill_token(token);
+    snprintf(req, sizeof(req),
+             "POST /cancel HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+             "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %u\r\n\r\ntoken=%s",
+             (unsigned)(6u + 32u), token);
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 300, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_count == 1 && c.done_result == WIFI_SETUP_RESULT_CANCELLED);
+    CHECK(c.owner_last == WIFI_SETUP_OWNER_STA);
+}
+
+
 /* W02：回查 SSID 严格字段校验，不一致不得固化。 */
 static void test_w02_ssid_strict(void)
 {
@@ -814,6 +908,156 @@ static void test_w07_reenter_after_done(void)
     CHECK(c.owner_last == WIFI_SETUP_OWNER_SETUP);
 }
 
+/* ===== 第二轮独立复验整改（R2-01~R2-05 异常场景强断言） =====
+ * 对应 _scratch/qa07-r2-review.md 的退回条件；五组异常场景纳入正式回归，
+ * 原有 392 项检查全部保留、不删除失败断言、不放宽验收条件。 */
+
+/* R2-01：KEY3 “按下锁存直至稳定释放”——持续按住不得重复触发；稳定松开后再按可再次进入。 */
+static void test_r2_01_key_latch(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; int i;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    /* 首次长按进入配网，并用足量“松开”采样让检测器稳定归零（贴近实机每 10ms 采样）。 */
+    trigger_key(&c, &g_ws, &now);
+    for (i = 0; i < 1500; i++) { wifi_setup_key_sample(&g_ws, 0, now); run_loop(&c, &g_ws, &now, 1, 10u); }
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    CHECK(c.owner_count == 1 && c.owner_last == WIFI_SETUP_OWNER_SETUP);
+
+    /* 就绪后按住 KEY3 14s 不松手：仅触发一次取消（进入 SETUP + 取消回 STA，共 2 次 owner 切换），
+       此后锁存，绝不能在仍按住时再次重入配网。 */
+    for (i = 0; i < 1400; i++) { wifi_setup_key_sample(&g_ws, 1, now); run_loop(&c, &g_ws, &now, 1, 10u); }
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_CANCELLED);
+    CHECK(c.owner_count == 2);                       /* 未因持续按住重复触发 */
+    CHECK(c.owner_last == WIFI_SETUP_OWNER_STA);
+
+    /* 稳定松开后再按住 6s：应可重新进入配网（松开重按）。 */
+    for (i = 0; i < 20; i++) { wifi_setup_key_sample(&g_ws, 0, now); run_loop(&c, &g_ws, &now, 1, 10u); }
+    for (i = 0; i < 600; i++) { wifi_setup_key_sample(&g_ws, 1, now); run_loop(&c, &g_ws, &now, 1, 10u); }
+    CHECK(wifi_setup_phase(&g_ws) != WS_PHASE_DONE);
+    CHECK(c.owner_count == 3 && c.owner_last == WIFI_SETUP_OWNER_SETUP);
+}
+
+/* R2-02：AP 启动失败（监听端口恒 ERROR）——重试后失败须走有界清理、恢复 STA 并明确报告。 */
+static void test_r2_02_ap_start_fail(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.fail_server = 1;   /* AT+CIPSERVER=1,80 恒 ERROR → AP 启动失败 */
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    trigger_key(&c, &g_ws, &now);
+    run_loop(&c, &g_ws, &now, 3000, 10u);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_AP_FAILED);   /* 明确报告失败，不谎报完成 */
+    CHECK(c.owner_last == WIFI_SETUP_OWNER_STA);           /* 交还网络组 */
+    CHECK(has_tx(&c, "AT+CWMODE_CUR=1") == 1);             /* 清理时切回 STA 模式 */
+    CHECK(has_tx(&c, "AT+RST") == 1);                      /* 清理复位模块 */
+    CHECK(has_tx(&c, "AT+CIPSERVER=1,80") == 1);           /* 确实尝试过开监听（失败前） */
+    {
+        char host[24]; uint16_t port = 0u; uint8_t ncfg = 0u;
+        CHECK(wifi_setup_get_gateway(&g_ws, host, sizeof(host), &port, &ncfg) == 0);   /* 不发布网关 */
+    }
+    {
+        wifi_setup_cfg_rec_t rec;
+        CHECK(wifi_setup_store_load(&g_ws.store, &rec) == WIFI_SETUP_STORE_ERR_EMPTY);
+    }
+}
+
+/* R2-03：STA IPv4 严格校验——缺字段/截断/越界/全零均不得判为有效，禁止固化/保存/发布。 */
+static void run_invalid_staip_case(const char *val, int omit)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u; char req[768]; char token[40]; char host[24];
+    uint16_t port = 0u; uint8_t ncfg = 0u; wifi_setup_cfg_rec_t rec;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.staip_value = val; c.staip_omit = omit;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    fill_token(token);
+    build_configure(req, sizeof(req), token, "replace", "192.168.1.100", "4001", "MyHomeAP", "password123");
+    inject_request(&c, &g_ws, now, req);
+    run_loop(&c, &g_ws, &now, 1200, 10u);
+    CHECK(has_tx(&c, "AT+CWJAP_DEF=") == 0);                                        /* 未固化 */
+    memset(&rec, 0, sizeof(rec));
+    CHECK(wifi_setup_store_load(&g_ws.store, &rec) == WIFI_SETUP_STORE_ERR_EMPTY);  /* 未保存 */
+    CHECK(wifi_setup_get_gateway(&g_ws, host, sizeof(host), &port, &ncfg) == 0);    /* 未发布 */
+    CHECK((wifi_setup_phase(&g_ws) == WS_PHASE_AP_BUILD) || (wifi_setup_phase(&g_ws) == WS_PHASE_READY));  /* 回热点而非成功 DONE */
+}
+
+static void test_r2_03_sta_ip_strict(void)
+{
+    run_invalid_staip_case("999.1.1.1", 0);       /* 首段越界 */
+    run_invalid_staip_case("192.168.1.300", 0);   /* 末段越界 */
+    run_invalid_staip_case("192.168.1", 0);       /* 截断（段数不足） */
+    run_invalid_staip_case("0.0.0.0", 0);         /* 全零 */
+    run_invalid_staip_case(NULL, 1);              /* 缺字段（无 STAIP 行） */
+}
+
+/* R2-04：CWDHCP 回显数值边界——"1x" 等非法后缀/越界必须拒绝，禁止开 HTTP/进入 READY。 */
+static void run_dhcp_boundary_case(const char *reply)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.cwdhcp_reply = reply;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    trigger_key(&c, &g_ws, &now);
+    run_loop(&c, &g_ws, &now, 3000, 10u);
+    CHECK(has_tx(&c, "AT+CIPSERVER=1,80") == 0);      /* 拒绝进入就绪（从未开监听） */
+    CHECK(wifi_setup_phase(&g_ws) != WS_PHASE_READY);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);  /* 失败经有界清理退出 */
+    CHECK(c.done_result == WIFI_SETUP_RESULT_AP_FAILED);
+}
+
+static void test_r2_04_dhcp_boundary(void)
+{
+    run_dhcp_boundary_case("1x");   /* 非法后缀 */
+    run_dhcp_boundary_case("9");    /* 越界（CWDHCP 单值 0..3） */
+}
+
+/* R2-05：CWSAP 加密字段边界——"3x" 等非法后缀/非法枚举必须拒绝（禁止开 HTTP），
+ *        同时保留合法可选字段（逗号分隔的额外字段）兼容性。 */
+static void run_enc_boundary_case(const char *reply)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u;
+
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.cwsap_reply = reply;
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    trigger_key(&c, &g_ws, &now);
+    run_loop(&c, &g_ws, &now, 3000, 10u);
+    CHECK(has_tx(&c, "AT+CIPSERVER=1,80") == 0);      /* 拒绝进入就绪（从未开监听） */
+    CHECK(wifi_setup_phase(&g_ws) != WS_PHASE_READY);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_DONE);
+    CHECK(c.done_result == WIFI_SETUP_RESULT_AP_FAILED);
+}
+
+static void test_r2_05_enc_boundary(void)
+{
+    ctx_t c; uint8_t eeprom[256]; at24c02_bus_t bus; wifi_setup_cfg_t cfg;
+    uint32_t now = 1000u;
+
+    run_enc_boundary_case("\"SmartLock-A1B2\",\"pw\",6,3x");   /* 非法后缀 */
+    run_enc_boundary_case("\"SmartLock-A1B2\",\"pw\",6,7");    /* 非法加密枚举 */
+
+    /* 合法可选字段（ecn 后跟逗号分隔的额外字段）须保持兼容，正常进入就绪。 */
+    make_ws(&g_ws, &c, eeprom, &bus, 1, &cfg);
+    c.cwsap_reply = "\"SmartLock-A1B2\",\"pw\",6,3,,4,0";
+    CHECK(wifi_setup_init(&g_ws, &cfg) == 0);
+    drive_to_ready(&c, &g_ws, &now);
+    CHECK(wifi_setup_phase(&g_ws) == WS_PHASE_READY);
+    CHECK(has_tx(&c, "AT+CIPSERVER=1,80") == 1);
+}
+
 int main(void)
 {
     test_key_unit();
@@ -832,6 +1076,12 @@ int main(void)
     test_w05_send_fail_no_commit();
     test_w06_cleanup_fail_not_complete();
     test_w07_reenter_after_done();
+    test_r2_01_key_latch();
+    test_r2_02_ap_start_fail();
+    test_r2_03_sta_ip_strict();
+    test_r2_04_dhcp_boundary();
+    test_r2_05_enc_boundary();
+    test_r3_01_ap_compat();
 
     if (g_failed != 0u)
     {

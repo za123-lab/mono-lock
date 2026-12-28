@@ -63,4 +63,10 @@ run_case test_wifi_setup \
     "${APP}/wifi_setup_store.c" "${DRV}/at24c02.c" "${APP}/lock_deadline.c" \
     "${TST}/test_wifi_setup.c"
 
+# v0.5.0 P1 路线 A：网络配置来源纯决策（启动有/无记录、恢复、断电重启读 24C02）
+run_case test_net_prov_policy \
+    -DNET_PROV_POLICY_HOST_TEST \
+    "${DRV}/at24c02.c" "${APP}/wifi_setup_store.c" "${APP}/net_prov_policy.c" \
+    "${TST}/test_net_prov_policy.c"
+
 echo "[wifi-setup] all cases passed."

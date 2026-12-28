@@ -135,8 +135,13 @@ int wifi_setup_at_cwjap(wifi_setup_at_t *at, int use_def, const char *ssid, cons
                         uint32_t now_ms, uint32_t timeout_ms);
 
 /*
- * 构造并发送 AT+CWSAP_CUR="<ssid>","<pwd>",<ch>,<ecn>；内部转义并清零。
+ * 构造并发送 AT+CWSAP_CUR/DEF="<ssid>","<pwd>",<ch>,<ecn>（use_def=1 用 CWSAP_DEF，写入模块默认热点配置）；
+ * 内部转义并清零。CWSAP_DEF 用于切 AP 模式前预置受保护默认热点，避免固件短暂启用出厂开放 AP。
  */
+int wifi_setup_at_cwsap_ex(wifi_setup_at_t *at, int use_def, const char *ssid, const char *pwd,
+                           int ch, int ecn, uint32_t now_ms, uint32_t timeout_ms);
+
+/* 等价于 wifi_setup_at_cwsap_ex(at, 0, ...)：设置当前（CUR）热点参数。 */
 int wifi_setup_at_cwsap(wifi_setup_at_t *at, const char *ssid, const char *pwd,
                         int ch, int ecn, uint32_t now_ms, uint32_t timeout_ms);
 

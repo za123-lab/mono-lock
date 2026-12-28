@@ -11,6 +11,14 @@
  * 模板占位符（服务端替换）：{{TOKEN}}（hex，无注入风险）、{{AP_SSID}}、{{HAS_CONFIG}}（1/0）、
  *   {{LAST_RESULT}}（服务端自控且脱敏的文本，不得含尖括号/引号等 HTML 元字符）。
  *
+ * 【新增表单字段 / 提交命令扩展方法（批量添加）】当前表单字段：ssid、password、host、port、
+ *   keepMode（→mode=keep/replace）。新增字段时按以下位置一并修改，保持“页面—解析—存储”一致：
+ *     1) 本文件 HTML 模板内新增 <input>/<label>（沿用现有 .field/.label 样式类）；
+ *     2) JS 提交处（p.set('mode'/'host'/'port'/'ssid'/'password')）同步 append 新字段；
+ *     3) wifi_setup_http.c 的字段解析（form_get）与 wifi_setup.c 的 pending_* 字段；
+ *     4) 若字段需持久化 → 按 wifi_setup_store.h 顶部的记录扩展方法写入 24C02；
+ *     5) 同步 docs/04 附录 wifi-setup-draft 的请求字段说明。
+ *
  * 本头文件仅提供 static 模板与 static 渲染函数；只被需要生成页面的编译单元包含（避免未用告警）。
  */
 #ifndef WIFI_SETUP_PAGE_H
@@ -25,7 +33,7 @@ static const char wifi_setup_page_html[] =
 "<head>\n"
 "<meta charset='utf-8'>\n"
 "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>\n"
-"<title>智能门锁 · 网络配置</title>\n"
+"<title>\346\231\272\350\203\275\351\227\250\351\224\201 \302\267 \347\275\221\347\273\234\351\205\215\347\275\256</title>\n"
 "<style>\n"
 ":root{--pri:#4f46e5;--pri2:#0ea5e9;--bg:#eef2ff;--card:#ffffff;--ink:#1e293b;--mute:#64748b;--line:#e2e8f0;--ok:#059669;--err:#dc2626;--warn:#d97706;}\n"
 "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\n"
@@ -81,50 +89,50 @@ static const char wifi_setup_page_html[] =
 "        <rect x='11.2' y='15' width='1.6' height='3' rx='0.8' fill='#fff'/>\n"
 "      </svg>\n"
 "    </div>\n"
-"    <div class='dev'>智能门锁</div>\n"
-"    <div class='sub'>SmartLock · 网络配网</div>\n"
+"    <div class='dev'>\346\231\272\350\203\275\351\227\250\351\224\201</div>\n"
+"    <div class='sub'>SmartLock \302\267 \347\275\221\347\273\234\351\205\215\347\275\221</div>\n"
 "  </div>\n"
 "  <div class='card'>\n"
-"    <h2 class='title'>网络配置</h2>\n"
-"    <p class='hint'>请先连接设备热点 <b>{{AP_SSID}}</b>，然后填写门锁要连接的 2.4 GHz WiFi 与网关地址。</p>\n"
+"    <h2 class='title'>\347\275\221\347\273\234\351\205\215\347\275\256</h2>\n"
+"    <p class='hint'>\350\257\267\345\205\210\350\277\236\346\216\245\350\256\276\345\244\207\347\203\255\347\202\271 <b>{{AP_SSID}}</b>\357\274\214\347\204\266\345\220\216\345\241\253\345\206\231\351\227\250\351\224\201\350\246\201\350\277\236\346\216\245\347\232\204 2.4 GHz WiFi \344\270\216\347\275\221\345\205\263\345\234\260\345\235\200\343\200\202</p>\n"
 "    <p class='lastresult' id='lastResult' data-text='{{LAST_RESULT}}'></p>\n"
 "    <div class='toggle disabled' id='keepToggle'>\n"
 "      <input type='checkbox' id='keepMode'>\n"
-"      <div><div class='t1'>保留原 WiFi，只修改网关</div><div class='t2' id='keepTip'>需要已有网络配置</div></div>\n"
+"      <div><div class='t1'>\344\277\235\347\225\231\345\216\237 WiFi\357\274\214\345\217\252\344\277\256\346\224\271\347\275\221\345\205\263</div><div class='t2' id='keepTip'>\351\234\200\350\246\201\345\267\262\346\234\211\347\275\221\347\273\234\351\205\215\347\275\256</div></div>\n"
 "    </div>\n"
 "    <div class='field' id='ssidField'>\n"
-"      <label class='label' for='ssid'>WiFi 名称 (SSID)</label>\n"
-"      <input type='text' id='ssid' placeholder='例如 Home-2.4G' autocomplete='off' autocapitalize='off'>\n"
+"      <label class='label' for='ssid'>WiFi \345\220\215\347\247\260 (SSID)</label>\n"
+"      <input type='text' id='ssid' placeholder='\344\276\213\345\246\202 Home-2.4G' autocomplete='off' autocapitalize='off'>\n"
 "    </div>\n"
 "    <div class='field' id='pwField'>\n"
-"      <label class='label' for='password'>WiFi 密码</label>\n"
+"      <label class='label' for='password'>WiFi \345\257\206\347\240\201</label>\n"
 "      <div class='inputrow'>\n"
-"        <input type='password' id='password' placeholder='8~63 位 WPA2 密码' autocomplete='off'>\n"
-"        <button class='eye' type='button' id='eyeBtn'>显示</button>\n"
+"        <input type='password' id='password' placeholder='8~63 \344\275\215 WPA2 \345\257\206\347\240\201' autocomplete='off'>\n"
+"        <button class='eye' type='button' id='eyeBtn'>\346\230\276\347\244\272</button>\n"
 "      </div>\n"
 "    </div>\n"
 "    <div class='field'>\n"
-"      <label class='label' for='host'>网关地址 (IPv4)</label>\n"
-"      <input type='text' id='host' placeholder='例如 192.168.1.100' inputmode='decimal' autocomplete='off'>\n"
+"      <label class='label' for='host'>\347\275\221\345\205\263\345\234\260\345\235\200 (IPv4)</label>\n"
+"      <input type='text' id='host' placeholder='\344\276\213\345\246\202 192.168.1.100' inputmode='decimal' autocomplete='off'>\n"
 "    </div>\n"
 "    <div class='field'>\n"
-"      <label class='label' for='port'>网关端口</label>\n"
+"      <label class='label' for='port'>\347\275\221\345\205\263\347\253\257\345\217\243</label>\n"
 "      <input type='number' id='port' value='4001' min='1' max='65535' inputmode='numeric'>\n"
 "    </div>\n"
-"    <button class='btn btn-primary' id='saveBtn'>保存并连接</button>\n"
-"    <button class='btn btn-ghost' id='cancelBtn'>取消配网</button>\n"
+"    <button class='btn btn-primary' id='saveBtn'>\344\277\235\345\255\230\345\271\266\350\277\236\346\216\245</button>\n"
+"    <button class='btn btn-ghost' id='cancelBtn'>\345\217\226\346\266\210\351\205\215\347\275\221</button>\n"
 "    <div class='feedback' id='feedback'></div>\n"
 "    <div class='steps'>\n"
-"      <h4>配网步骤</h4>\n"
+"      <h4>\351\205\215\347\275\221\346\255\245\351\252\244</h4>\n"
 "      <ol>\n"
-"        <li>连接设备热点 <b>{{AP_SSID}}</b>（无外网属正常，请保持连接）。</li>\n"
-"        <li>填写 WiFi 名称、密码与电脑网关的 IPv4 和端口。</li>\n"
-"        <li>点击“保存并连接”，热点将短暂断开进行试连。</li>\n"
-"        <li>若 D1 重新快闪，请重连热点修改后重试。</li>\n"
+"        <li>\350\277\236\346\216\245\350\256\276\345\244\207\347\203\255\347\202\271 <b>{{AP_SSID}}</b>\357\274\210\346\227\240\345\244\226\347\275\221\345\261\236\346\255\243\345\270\270\357\274\214\350\257\267\344\277\235\346\214\201\350\277\236\346\216\245\357\274\211\343\200\202</li>\n"
+"        <li>\345\241\253\345\206\231 WiFi \345\220\215\347\247\260\343\200\201\345\257\206\347\240\201\344\270\216\347\224\265\350\204\221\347\275\221\345\205\263\347\232\204 IPv4 \345\222\214\347\253\257\345\217\243\343\200\202</li>\n"
+"        <li>\347\202\271\345\207\273\342\200\234\344\277\235\345\255\230\345\271\266\350\277\236\346\216\245\342\200\235\357\274\214\347\203\255\347\202\271\345\260\206\347\237\255\346\232\202\346\226\255\345\274\200\350\277\233\350\241\214\350\257\225\350\277\236\343\200\202</li>\n"
+"        <li>\350\213\245 D1 \351\207\215\346\226\260\345\277\253\351\227\252\357\274\214\350\257\267\351\207\215\350\277\236\347\203\255\347\202\271\344\277\256\346\224\271\345\220\216\351\207\215\350\257\225\343\200\202</li>\n"
 "      </ol>\n"
 "    </div>\n"
 "  </div>\n"
-"  <div class='foot'>仅用于本机限时配网 · 不会开锁或读取凭据</div>\n"
+"  <div class='foot'>\344\273\205\347\224\250\344\272\216\346\234\254\346\234\272\351\231\220\346\227\266\351\205\215\347\275\221 \302\267 \344\270\215\344\274\232\345\274\200\351\224\201\346\210\226\350\257\273\345\217\226\345\207\255\346\215\256</div>\n"
 "</div>\n"
 "<script>\n"
 "(function(){\n"
@@ -140,7 +148,7 @@ static const char wifi_setup_page_html[] =
 "  var lr=document.getElementById('lastResult');\n"
 "  var lrt=lr.getAttribute('data-text');\n"
 "  if(lrt&&lrt.length>0){lr.textContent=lrt;}else{lr.style.display='none';}\n"
-"  if(HAS_CONFIG){keepToggle.className='toggle';document.getElementById('keepTip').textContent='仅更新网关地址与端口';}\n"
+"  if(HAS_CONFIG){keepToggle.className='toggle';document.getElementById('keepTip').textContent='\344\273\205\346\233\264\346\226\260\347\275\221\345\205\263\345\234\260\345\235\200\344\270\216\347\253\257\345\217\243';}\n"
 "  function applyKeep(){\n"
 "    var keep=HAS_CONFIG&&keepMode.checked;\n"
 "    ssidField.style.display=keep?'none':'block';\n"
@@ -151,7 +159,7 @@ static const char wifi_setup_page_html[] =
 "  document.getElementById('eyeBtn').addEventListener('click',function(){\n"
 "    var pw=document.getElementById('password');\n"
 "    var b=this;\n"
-"    if(pw.type==='password'){pw.type='text';b.textContent='隐藏';}else{pw.type='password';b.textContent='显示';}\n"
+"    if(pw.type==='password'){pw.type='text';b.textContent='\351\232\220\350\227\217';}else{pw.type='password';b.textContent='\346\230\276\347\244\272';}\n"
 "  });\n"
 "  function validIPv4(s){\n"
 "    var m=s.match(/^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/);\n"
@@ -167,13 +175,13 @@ static const char wifi_setup_page_html[] =
 "    var port=document.getElementById('port').value.trim();\n"
 "    var ssid=document.getElementById('ssid').value;\n"
 "    var pw=document.getElementById('password').value;\n"
-"    if(!validIPv4(host)){showFeedback('err','请填写正确的网关 IPv4 地址');return;}\n"
+"    if(!validIPv4(host)){showFeedback('err','\350\257\267\345\241\253\345\206\231\346\255\243\347\241\256\347\232\204\347\275\221\345\205\263 IPv4 \345\234\260\345\235\200');return;}\n"
 "    var pn=parseInt(port,10);\n"
-"    if(!(pn>=1&&pn<=65535)){showFeedback('err','端口需为 1~65535');return;}\n"
+"    if(!(pn>=1&&pn<=65535)){showFeedback('err','\347\253\257\345\217\243\351\234\200\344\270\272 1~65535');return;}\n"
 "    if(mode==='replace'){\n"
 "      var sl=0;try{sl=unescape(encodeURIComponent(ssid)).length;}catch(e){sl=ssid.length;}\n"
-"      if(sl<1||sl>32){showFeedback('err','WiFi 名称需为 1~32 字节');return;}\n"
-"      if(pw.length<8||pw.length>63){showFeedback('err','WiFi 密码需为 8~63 位');return;}\n"
+"      if(sl<1||sl>32){showFeedback('err','WiFi \345\220\215\347\247\260\351\234\200\344\270\272 1~32 \345\255\227\350\212\202');return;}\n"
+"      if(pw.length<8||pw.length>63){showFeedback('err','WiFi \345\257\206\347\240\201\351\234\200\344\270\272 8~63 \344\275\215');return;}\n"
 "    }\n"
 "    var p=new URLSearchParams();\n"
 "    p.set('token',TOKEN);p.set('mode',mode);p.set('host',host);p.set('port',String(pn));\n"
@@ -182,23 +190,23 @@ static const char wifi_setup_page_html[] =
 "    fetch('/configure',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})\n"
 "      .then(function(r){return r.text().then(function(t){return {s:r.status,t:t};});})\n"
 "      .then(function(o){btn.disabled=false;handleSubmit(o.s);})\n"
-"      .catch(function(){btn.disabled=false;showFeedback('err','网络中断，请重试');});\n"
+"      .catch(function(){btn.disabled=false;showFeedback('err','\347\275\221\347\273\234\344\270\255\346\226\255\357\274\214\350\257\267\351\207\215\350\257\225');});\n"
 "  }\n"
 "  function handleSubmit(code){\n"
-"    if(code===202){showFeedback('ok','已收到，正在试连，热点将断开。D1 重新快闪表示需重连修改。');}\n"
-"    else if(code===400){showFeedback('err','表单校验失败，请检查填写内容。');}\n"
-"    else if(code===403){showFeedback('err','配网窗口或令牌已失效，请重新长按 KEY3 开启配网。');}\n"
-"    else if(code===409){showFeedback('warn','设备忙或没有可用的旧网络配置。');}\n"
-"    else if(code===413){showFeedback('err','请求内容过大。');}\n"
-"    else{showFeedback('err','提交失败（'+code+'），请重试。');}\n"
+"    if(code===202){showFeedback('ok','\345\267\262\346\224\266\345\210\260\357\274\214\346\255\243\345\234\250\350\257\225\350\277\236\357\274\214\347\203\255\347\202\271\345\260\206\346\226\255\345\274\200\343\200\202D1 \351\207\215\346\226\260\345\277\253\351\227\252\350\241\250\347\244\272\351\234\200\351\207\215\350\277\236\344\277\256\346\224\271\343\200\202');}\n"
+"    else if(code===400){showFeedback('err','\350\241\250\345\215\225\346\240\241\351\252\214\345\244\261\350\264\245\357\274\214\350\257\267\346\243\200\346\237\245\345\241\253\345\206\231\345\206\205\345\256\271\343\200\202');}\n"
+"    else if(code===403){showFeedback('err','\351\205\215\347\275\221\347\252\227\345\217\243\346\210\226\344\273\244\347\211\214\345\267\262\345\244\261\346\225\210\357\274\214\350\257\267\351\207\215\346\226\260\351\225\277\346\214\211 KEY3 \345\274\200\345\220\257\351\205\215\347\275\221\343\200\202');}\n"
+"    else if(code===409){showFeedback('warn','\350\256\276\345\244\207\345\277\231\346\210\226\346\262\241\346\234\211\345\217\257\347\224\250\347\232\204\346\227\247\347\275\221\347\273\234\351\205\215\347\275\256\343\200\202');}\n"
+"    else if(code===413){showFeedback('err','\350\257\267\346\261\202\345\206\205\345\256\271\350\277\207\345\244\247\343\200\202');}\n"
+"    else{showFeedback('err','\346\217\220\344\272\244\345\244\261\350\264\245\357\274\210'+code+'\357\274\211\357\274\214\350\257\267\351\207\215\350\257\225\343\200\202');}\n"
 "  }\n"
 "  function submitCancel(){\n"
 "    hideFeedback();\n"
 "    var p=new URLSearchParams();p.set('token',TOKEN);\n"
 "    fetch('/cancel',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})\n"
 "      .then(function(r){return r.text().then(function(t){return {s:r.status,t:t};});})\n"
-"      .then(function(o){if(o.s===200){showFeedback('ok','已取消配网，热点即将关闭。');}else if(o.s===403){showFeedback('err','令牌已失效。');}else{showFeedback('err','取消失败（'+o.s+'）。');}})\n"
-"      .catch(function(){showFeedback('err','网络中断，请重试');});\n"
+"      .then(function(o){if(o.s===200){showFeedback('ok','\345\267\262\345\217\226\346\266\210\351\205\215\347\275\221\357\274\214\347\203\255\347\202\271\345\215\263\345\260\206\345\205\263\351\227\255\343\200\202');}else if(o.s===403){showFeedback('err','\344\273\244\347\211\214\345\267\262\345\244\261\346\225\210\343\200\202');}else{showFeedback('err','\345\217\226\346\266\210\345\244\261\350\264\245\357\274\210'+o.s+'\357\274\211\343\200\202');}})\n"
+"      .catch(function(){showFeedback('err','\347\275\221\347\273\234\344\270\255\346\226\255\357\274\214\350\257\267\351\207\215\350\257\225');});\n"
 "  }\n"
 "  document.getElementById('saveBtn').addEventListener('click',submitConfigure);\n"
 "  document.getElementById('cancelBtn').addEventListener('click',submitCancel);\n"
@@ -224,17 +232,51 @@ static size_t wshp_page_name_eq(const char *s, size_t len, const char *name)
     return 1u;
 }
 
-/* 渲染模板：替换 {{TOKEN}}/{{AP_SSID}}/{{HAS_CONFIG}}/{{LAST_RESULT}}。返回写入长度，溢出返回 0。 */
-static size_t wifi_setup_page_render(char *dst, size_t cap, const char *token, const char *ap_ssid,
-                                     int has_config, const char *last_result)
+/*
+ * 流式渲染核心：把模板+占位值视作一条虚拟字节流，只把 [offset, offset+cap) 片段写入 dst。
+ *   - dst==NULL / cap==0：只测量总长度，返回虚拟流总字节数。
+ *   - 否则返回实际写入 dst 的字节数（不足 cap 时为剩余长度）。
+ * 端点状态：占位值内可任意切分（每块独立调用即从任意偏移续发），无需整页缓冲。
+ */
+typedef struct
+{
+    char  *dst;
+    size_t cap;
+    size_t offset;
+    size_t vpos;
+    size_t written;
+} wshp_sink_t;
+
+static void wshp_sink_put(wshp_sink_t *sk, const char *s, size_t len)
+{
+    size_t i;
+    for (i = 0u; i < len; i++)
+    {
+        size_t p = sk->vpos;
+        sk->vpos++;
+        if ((sk->dst != NULL) && (p >= sk->offset))
+        {
+            size_t at = p - sk->offset;
+            if (at < sk->cap)
+            {
+                sk->dst[at] = s[i];
+                if ((at + 1u) > sk->written)
+                {
+                    sk->written = at + 1u;
+                }
+            }
+        }
+    }
+}
+
+static size_t wshp_render_core(wshp_sink_t *sk, const char *token, const char *ap_ssid,
+                               int has_config, const char *last_result)
 {
     const char *p = wifi_setup_page_html;
-    size_t pos = 0u;
+    char has_buf[2];
 
-    if ((dst == NULL) || (cap == 0u))
-    {
-        return 0u;
-    }
+    has_buf[0] = (has_config != 0) ? '1' : '0';
+    has_buf[1] = '\0';
     while (*p != '\0')
     {
         if ((p[0] == '{') && (p[1] == '{'))
@@ -245,7 +287,6 @@ static size_t wifi_setup_page_render(char *dst, size_t cap, const char *token, c
                 const char *name = p + 2;
                 size_t nlen = (size_t)(end - name);
                 const char *val = NULL;
-                char has_buf[2];
                 if (wshp_page_name_eq(name, nlen, "TOKEN") != 0u)
                 {
                     val = (token != NULL) ? token : "";
@@ -256,8 +297,6 @@ static size_t wifi_setup_page_render(char *dst, size_t cap, const char *token, c
                 }
                 else if (wshp_page_name_eq(name, nlen, "HAS_CONFIG") != 0u)
                 {
-                    has_buf[0] = (has_config != 0) ? '1' : '0';
-                    has_buf[1] = '\0';
                     val = has_buf;
                 }
                 else if (wshp_page_name_eq(name, nlen, "LAST_RESULT") != 0u)
@@ -266,24 +305,75 @@ static size_t wifi_setup_page_render(char *dst, size_t cap, const char *token, c
                 }
                 if (val != NULL)
                 {
-                    while (*val != '\0')
-                    {
-                        if ((pos + 1u) >= cap) { return 0u; }
-                        dst[pos++] = *val++;
-                    }
+                    wshp_sink_put(sk, val, strlen(val));
                     p = end + 2;
                     continue;
                 }
             }
         }
-        if ((pos + 1u) >= cap)
-        {
-            return 0u;
-        }
-        dst[pos++] = *p++;
+        wshp_sink_put(sk, p, 1u);
+        p++;
     }
-    dst[pos] = '\0';
-    return pos;
+    return sk->vpos;
 }
+
+/* 页面渲染后的总字节数（用于 Content-Length；不写任何缓冲）。 */
+static size_t wifi_setup_page_length(const char *token, const char *ap_ssid,
+                                     int has_config, const char *last_result)
+{
+    wshp_sink_t sk;
+    sk.dst = NULL;
+    sk.cap = 0u;
+    sk.offset = 0u;
+    sk.vpos = 0u;
+    sk.written = 0u;
+    return wshp_render_core(&sk, token, ap_ssid, has_config, last_result);
+}
+
+/* 从 offset 起渲染至多 cap 字节到 dst，返回写入字节数（0 表示越界/无内容）。 */
+static size_t wifi_setup_page_render_range(char *dst, size_t cap, size_t offset,
+                                           const char *token, const char *ap_ssid,
+                                           int has_config, const char *last_result)
+{
+    wshp_sink_t sk;
+    if ((dst == NULL) || (cap == 0u))
+    {
+        return 0u;
+    }
+    sk.dst = dst;
+    sk.cap = cap;
+    sk.offset = offset;
+    sk.vpos = 0u;
+    sk.written = 0u;
+    (void)wshp_render_core(&sk, token, ap_ssid, has_config, last_result);
+    return sk.written;
+}
+
+#ifndef WIFI_SETUP_PAGE_STREAM_ONLY
+/* 整页一次性渲染（仅主机测试/预览生成使用；固件侧只用 length+render_range 流式发送）。 */
+static size_t wifi_setup_page_render(char *dst, size_t cap, const char *token, const char *ap_ssid,
+                                     int has_config, const char *last_result)
+{
+    size_t total;
+    size_t n;
+
+    if ((dst == NULL) || (cap == 0u))
+    {
+        return 0u;
+    }
+    total = wifi_setup_page_length(token, ap_ssid, has_config, last_result);
+    if ((total + 1u) > cap)
+    {
+        return 0u;
+    }
+    n = wifi_setup_page_render_range(dst, total, 0u, token, ap_ssid, has_config, last_result);
+    if (n != total)
+    {
+        return 0u;
+    }
+    dst[n] = '\0';
+    return n;
+}
+#endif /* WIFI_SETUP_PAGE_STREAM_ONLY */
 
 #endif /* WIFI_SETUP_PAGE_H */

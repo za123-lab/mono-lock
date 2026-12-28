@@ -73,6 +73,7 @@ static lock_pin_policy_t   s_pin;
 static lock_pin_bridge_t   s_bridge;
 static lock_alert_port_t   s_alert;
 static lock_event_window_t s_evwin;
+static uint64_t            s_door_long_active_id;  /* 当前门久开 active 事件号（recovered 引用；0=无） */
 
 static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
 static const lock_access_store_t *s_access_store; /* 可选注入（SIM/未来板端）；NULL=纯内存演示 */
@@ -247,14 +248,17 @@ static void integ_report_status(void)
     integ_send_line(p);
 }
 
-/* 04 告警事件出口：只输出脱敏标签行，不写入 05 认证事件窗口（未经 docs/04 契约变更）。 */
+static void integ_record_door_long(uint16_t events, uint32_t now_ms);
+static void integ_queue_tts(uint8_t id);
+
+/* 04 告警事件出口：输出脱敏标签行；并把门久开 active/recovered 写入 05 事件窗口，
+ * 以复用事件号与断网回放（docs/04 §4.2 ALERT）。锁定报警仍由 STATE 派生，不写窗口。 */
 static void integ_alert_sink(void *ctx, uint16_t events, uint32_t now_ms)
 {
     size_t p = 0u;
     int n;
 
     (void)ctx;
-    (void)now_ms;
     p = ap_str(s_line, sizeof(s_line), p, "AL ev=");
     if ((p + 1u) < sizeof(s_line))
     {
@@ -263,6 +267,13 @@ static void integ_alert_sink(void *ctx, uint16_t events, uint32_t now_ms)
     }
     p = ap_str(s_line, sizeof(s_line), p, "\r\n");
     integ_send_line(p);
+
+    /* 门久开首次触发（active 记录边沿）：语音提示“门未关，请关门”；其后每 30s 提醒不重复播报。 */
+    if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECORD) != 0u)
+    {
+        integ_queue_tts((uint8_t)TTS_ID_DOOR_AJAR);
+    }
+    integ_record_door_long(events, now_ms);
 }
 
 /* 05 事件写失败脱敏报告：只带方法字母，不含卡号/凭据输入值。 */
@@ -347,6 +358,56 @@ static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
         }
     }
     return ev_id;
+}
+
+/* 门久开告警事件写入 05 事件窗口并持久化高水位（docs/04 §4.2 ALERT）。
+ * 同拍可同时有 record 与 recover 两个标志，分别处理；失败只计数与脱敏行，不阻塞认证。 */
+static void integ_persist_event_high_water(void)
+{
+    lock_event_window_state_t st;
+    uint64_t old_last;
+    uint64_t old_ev;
+
+    if (lock_integ_store_ready() == 0) { return; }
+    lock_event_window_export_state(&s_evwin, &st);
+    lock_access_event_high_water_get(&s_access, &old_last, &old_ev);
+    if (lock_access_event_high_water_set(&s_access, st.last_id, st.evicted_through) != LOCK_ACCESS_OK)
+    {
+        g_integ_ev_persist_err++;
+        return;
+    }
+    if (lock_access_flush(&s_access) != LOCK_ACCESS_OK)
+    {
+        (void)lock_access_event_high_water_set(&s_access, old_last, old_ev);
+        g_integ_ev_persist_err++;
+    }
+}
+
+static void integ_record_door_long(uint16_t events, uint32_t now_ms)
+{
+    uint64_t occurred_ms = 0u;
+    uint8_t time_trusted = 0u;
+    uint64_t id;
+
+    (void)now_ms; /* 发生时间只取可信 UTC 时钟；单调毫秒不是 UTC */
+    if ((s_clock.trusted != 0u) && (s_clock.unix_sec != 0u))
+    {
+        occurred_ms = (uint64_t)s_clock.unix_sec * 1000u;
+        time_trusted = 1u;
+    }
+    if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECORD) != 0u)
+    {
+        id = lock_event_window_record_alert(&s_evwin, occurred_ms, 0u, 0u, time_trusted);
+        if (id == 0u) { g_integ_ev_err++; integ_report_event_write_err('L'); }
+        else { s_door_long_active_id = id; integ_persist_event_high_water(); }
+    }
+    if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER) != 0u)
+    {
+        id = lock_event_window_record_alert(&s_evwin, occurred_ms, 1u,
+                                            s_door_long_active_id, time_trusted);
+        if (id == 0u) { g_integ_ev_err++; integ_report_event_write_err('R'); }
+        else { s_door_long_active_id = 0u; integ_persist_event_high_water(); }
+    }
 }
 
 /* ---------------- 声光反馈 ---------------- */
@@ -657,6 +718,35 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t
     lock_access_admin_set_online(&s_access, 0);
     memset(digits, 0, sizeof(digits));
     integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET, (int)rc);
+    return (int)rc;
+}
+
+int lock_integ_admin_cred_store(uint32_t session_id,
+    const uint8_t *salt, uint8_t salt_len,
+    const uint8_t *hash, uint8_t hash_len, uint32_t iterations)
+{
+    lock_access_rc_t rc;
+    int ready;
+
+    if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_PASSWORD_SET) == 0)
+    {
+        return (int)LOCK_ACCESS_ERR_AUTH;
+    }
+    ready = integ_admin_ready();
+    if (ready != 0) { return ready; }
+
+    lock_access_admin_set_online(&s_access, 1);
+    rc = lock_access_admin_cred_set(&s_access, salt, salt_len, hash, hash_len, iterations);
+    if (rc == LOCK_ACCESS_OK)
+    {
+        rc = lock_access_flush(&s_access);
+        if (rc != LOCK_ACCESS_OK)
+        {
+            integ_rollback_from_store(); /* 写盘失败：从旧快照恢复，旧口令继续有效 */
+        }
+    }
+    lock_access_admin_set_online(&s_access, 0);
+    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_PASSWORD_SET, (int)rc);
     return (int)rc;
 }
 
@@ -1389,6 +1479,7 @@ static void integ_init(uint32_t now)
     lock_auth_init(&s_auth, now);
     s_event_base_set = 0u;
     lock_event_window_init(&s_evwin); /* 05 事件窗口 */
+    s_door_long_active_id = 0u;
     g_integ_ev_err = 0u;
 
     /* 02 人员/卡/指纹/PIN/临时策略：NULL store=纯内存演示；读失败/格式错误=空+失败关闭。 */
@@ -1429,6 +1520,8 @@ static void integ_init(uint32_t now)
     }
 
     lock_alert_port_init(&s_alert, now);
+    /* 门未关语音提示：首次稳定开门 5s 即提醒（语音“门未关，请关门”+蜂鸣），其后每 30s 再提醒。 */
+    lock_alert_set_long_open(&s_alert.alert, 5000u, 30000u);
     lock_alert_port_bind_sources(&s_alert, &s_hall, &s_auth);
     lock_alert_port_set_time_of_day(&s_alert, s_local_time_known, s_local_hour,
                                     s_local_minute);
@@ -1487,7 +1580,8 @@ uint32_t lock_integ_event_count(void)
     return (uint32_t)lock_event_window_count(&s_evwin);
 }
 
-/* 只读统计窗口中指定结果（LOCK_EVENT_RESULT_OK/DENY）的条数；供测试与 05 对账。 */
+/* 只读统计窗口中指定结果（LOCK_EVENT_RESULT_OK/DENY）的条数；供测试与 05 对账。
+ * 仅统计认证事件：门久开 ALERT（result 亦为 OK）不计入，避免被误当 UNLOCK/DENY。 */
 uint32_t lock_integ_event_result_count(uint8_t result)
 {
     lock_event_t e;
@@ -1497,7 +1591,8 @@ uint32_t lock_integ_event_result_count(uint8_t result)
 
     for (i = 0u; i < n; i++)
     {
-        if (lock_event_window_peek_at(&s_evwin, i, &e) == 0 && e.result == result)
+        if (lock_event_window_peek_at(&s_evwin, i, &e) == 0 && e.result == result &&
+            (lock_event_is_door_long(&e) == 0))
         {
             cnt++;
         }
@@ -1887,6 +1982,19 @@ int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out)
     out->cards = lock_access_card_count(&s_access);
     out->fps = lock_access_fp_count(&s_access);
     out->pin_bound_user = lock_access_pin_bound_user(&s_access);
+    /* 管理员持久摘要（未持久化时 admin_set=0，Net 层回退编译期默认）。只读拷贝，不落日志。 */
+    {
+        uint8_t sl = 0u;
+        uint8_t hl = 0u;
+        int is_set = 0;
+        if (lock_access_admin_cred_get(&s_access, out->admin_salt, &sl,
+                                       out->admin_hash, &hl, &out->admin_iter, &is_set) == LOCK_ACCESS_OK)
+        {
+            out->admin_salt_len = sl;
+            out->admin_hash_len = hl;
+            out->admin_set = (uint8_t)((is_set != 0) ? 1u : 0u);
+        }
+    }
     return 0;
 }
 

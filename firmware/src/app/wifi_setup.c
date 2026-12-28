@@ -10,17 +10,15 @@
 #include <string.h>
 
 #include "wifi_setup.h"
+#define WIFI_SETUP_PAGE_STREAM_ONLY 1   /* 固件只用 length + render_range 流式发送 */
 #include "wifi_setup_page.h"
 
 #define WS_EXEC_TIMEOUT_MS    3000u
 #define WS_CWJAP_TIMEOUT_MS   20000u
 #define WS_RST_WAIT_MS        1500u
-#define WS_SEND_CHUNK         1024u
+#define WS_SEND_CHUNK         WIFI_SETUP_SEND_CHUNK
 #define WS_SEND_TIMEOUT_MS    3000u
 #define WS_MAX_RETRY          1u
-
-/* 仅配网窗口内使用的页面渲染临时缓冲（避免放进 wifi_setup_t）。 */
-static char s_page_buf[WIFI_SETUP_RESP_MAX];
 
 /* 防优化清零敏感缓冲。 */
 static void secure_zero(void *ptr, size_t len)
@@ -136,7 +134,9 @@ int wifi_setup_key3_pressed(uint32_t raw_keys)
 typedef enum
 {
     SK_LIT = 0,
+    SK_LIT_OPT,      /* 尽力而为命令：ERROR/超时不视为失败（清理旧状态等幂等操作） */
     SK_CWSAP,
+    SK_CWSAP_DEF,    /* 预置受保护默认热点（防 CWMODE=2 瞬间启用出厂开放 AP），失败不致命 */
     SK_CWJAP_CUR,
     SK_CWJAP_DEF,
     SK_QUERY,
@@ -162,13 +162,30 @@ typedef struct
     ws_verify_t verify;
 } ws_step_t;
 
+/* 可选步骤：失败（ERROR/超时）不中止序列，也不计入收尾失败。 */
+static int step_optional(const ws_step_t *s)
+{
+    return ((s->kind == SK_LIT_OPT) || (s->kind == SK_CWSAP_DEF)) ? 1 : 0;
+}
+
+/*
+ * AP 建链顺序（AT 1.2.0.0 / SDK 1.5.4.1 兼容）：
+ *   1) 先幂等清理旧监听/连接（未开服务或无连接时 ERROR 容忍）；
+ *   2) 切 AP 模式前用 CWSAP_DEF 预置“受保护默认热点”：避免 CWMODE_CUR=2 瞬间启用
+ *      出厂默认开放 AP（docs/26 §3）；该命令在部分旧 AT 需 AP 模式才生效，失败容忍，
+ *      随后立即用 CWSAP_CUR + 回查确认 WPA2 后才开 HTTP 服务；
+ *   3) 核对加密（ecn==3）、AP IP(192.168.4.1)、DHCP 后再开多连接与 80 监听。
+ */
 static const ws_step_t s_ap_steps[] =
 {
     {SK_LIT, "AT", V_NONE},
     {SK_LIT, "ATE0", V_NONE},
+    {SK_LIT_OPT, "AT+CWAUTOCONN=0", V_NONE},  /* 进配网先禁用 ESP 自动重连，避免自连旧网抢占 AP（失败容忍） */
+    {SK_LIT_OPT, "AT+CWQAP", V_NONE},         /* 断开 ESP 当前 STA 连接（可能残留旧网），失败容忍 */
+    {SK_LIT_OPT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT_OPT, "AT+CIPCLOSE", V_NONE},
     {SK_LIT, "AT+CIPMUX=0", V_NONE},
-    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
-    {SK_LIT, "AT+CIPCLOSE", V_NONE},
+    {SK_CWSAP_DEF, NULL, V_NONE},
     {SK_LIT, "AT+CWMODE_CUR=2", V_NONE},
     {SK_CWSAP, NULL, V_NONE},
     {SK_QUERY, "AT+CWSAP_CUR?", V_CWSAP_WPA2},
@@ -214,8 +231,8 @@ static const ws_step_t s_commit_replace[] =
 /* 收尾：逐条尽力而为，最后 AT+RST 复位并 AT 复核模块是否响应。 */
 static const ws_step_t s_cleanup[] =
 {
-    {SK_LIT, "AT+CIPCLOSE", V_NONE},
-    {SK_LIT, "AT+CIPSERVER=0", V_NONE},
+    {SK_LIT_OPT, "AT+CIPCLOSE", V_NONE},     /* 无连接时可能 ERROR：容忍 */
+    {SK_LIT_OPT, "AT+CIPSERVER=0", V_NONE},  /* 未开监听时可能 ERROR：容忍 */
     {SK_LIT, "AT+CIPMUX=0", V_NONE},
     {SK_LIT, "AT+CWMODE_CUR=1", V_NONE},
     {SK_LIT, "AT+CWAUTOCONN=1", V_NONE},
@@ -224,6 +241,7 @@ static const ws_step_t s_cleanup[] =
 };
 
 /* ===== 内部回调 ===== */
+
 static int ws_write(void *ctx, const uint8_t *data, size_t len)
 {
     wifi_setup_t *ws = (wifi_setup_t *)ctx;
@@ -231,12 +249,29 @@ static int ws_write(void *ctx, const uint8_t *data, size_t len)
     {
         return -1;
     }
+
     return ws->cfg.write(ws->cfg.user, data, len);
 }
 
+/*
+ * STA IPv4 严格校验：必须为完整、合法、非零的单播点分十进制地址。
+ * 复用 wifi_setup_http_parse_ipv4 的严格解析（拒绝段越界 >255、段数不足/超出、前导零、
+ * 尾部残留、回环/多播/保留段）；缺字段（空串）、截断（无闭合引号或段数不足）、
+ * 0.0.0.0 等一律不视为有效地址（fail-closed），避免把非法地址当作“已联网”。
+ */
 static int sta_ip_nonzero(const wifi_setup_t *ws)
 {
-    return (ws->sta_ip[0] != '\0') && (strcmp(ws->sta_ip, "0.0.0.0") != 0);
+    uint8_t oct[4];
+
+    if (wifi_setup_http_parse_ipv4(ws->sta_ip, oct) != 0)
+    {
+        return 0;
+    }
+    if ((oct[0] | oct[1] | oct[2] | oct[3]) == 0u)
+    {
+        return 0;   /* 全零兜底 */
+    }
+    return 1;
 }
 
 static void ws_handle_conn_urc(wifi_setup_t *ws, const char *line)
@@ -285,6 +320,7 @@ static void ws_on_line(void *ctx, const char *line)
     {
         return;
     }
+
     /* 累积查询文本（用于回查校验），带边界。 */
     cur = strlen(ws->query_text);
     ll = strlen(line);
@@ -294,20 +330,32 @@ static void ws_on_line(void *ctx, const char *line)
         memcpy(&ws->query_text[cur], line, ll);
         ws->query_text[cur + ll] = '\0';
     }
-    /* 解析 STA IP */
+    /* 解析 STA IP：仅接受带完整闭合引号、长度适配的引号串；缺字段/截断/超长一律置空，
+       交由后续 sta_ip_nonzero 的严格 IPv4 校验判定，绝不把半截数据当作有效地址。 */
     {
         static const char tag[] = "+CIFSR:STAIP,\"";
         size_t tag_len = sizeof(tag) - 1u;
         if (strncmp(line, tag, tag_len) == 0)
         {
-            size_t i = 0u;
             const char *q = line + tag_len;
-            while ((q[i] != '\0') && (q[i] != '"') && (i < sizeof(ws->sta_ip) - 1u))
+            const char *close_q = strchr(q, '"');
+            if (close_q == NULL)
             {
-                ws->sta_ip[i] = q[i];
-                i++;
+                ws->sta_ip[0] = '\0';   /* 缺闭合引号（行被截断）：不采用 */
             }
-            ws->sta_ip[i] = '\0';
+            else
+            {
+                size_t n = (size_t)(close_q - q);
+                if (n < sizeof(ws->sta_ip))
+                {
+                    memcpy(ws->sta_ip, q, n);
+                    ws->sta_ip[n] = '\0';
+                }
+                else
+                {
+                    ws->sta_ip[0] = '\0';   /* 超长：不采用 */
+                }
+            }
         }
     }
     ws_handle_conn_urc(ws, line);
@@ -493,6 +541,11 @@ static int issue_step(wifi_setup_t *ws, const ws_step_t *s, uint32_t now_ms)
     {
         rc = wifi_setup_at_cwsap(&ws->at, ws->ap_ssid, ws->ap_pwd, 6, 3, now_ms, WS_EXEC_TIMEOUT_MS);
     }
+    else if (s->kind == SK_CWSAP_DEF)
+    {
+        rc = wifi_setup_at_cwsap_ex(&ws->at, 1, ws->ap_ssid, ws->ap_pwd, 6, 3,
+                                    now_ms, WS_EXEC_TIMEOUT_MS);
+    }
     else
     {
         rc = wifi_setup_at_exec(&ws->at, s->lit, now_ms, to);
@@ -597,8 +650,17 @@ static int verify_cwsap_wpa2(wifi_setup_t *ws)
     while ((*p >= '0') && (*p <= '9')) { ch = (ch * 10) + (*p - '0'); p++; }
     if (*p != ',') { return 0; }
     p++;
-    /* 加密方式 */
+    /* 加密方式：必须为纯十进制且以合法字段边界收尾（行尾/空白，或逗号分隔的
+       AT 固件可选后续字段），拒绝 "3x" 之类带非法后缀的值，同时保留合法可选字段兼容性。 */
     while ((*p >= '0') && (*p <= '9')) { ecn = (ecn * 10) + (*p - '0'); p++; }
+    if ((*p != '\0') && (*p != '\r') && (*p != '\n') && (*p != ' ') && (*p != ','))
+    {
+        return 0;
+    }
+    if (ecn > 6)
+    {
+        return 0;   /* 非法加密枚举 */
+    }
     return ((ch >= 1) && (ch <= 13) && (ecn == 3)) ? 1 : 0;
 }
 
@@ -641,7 +703,20 @@ static int verify_cwdhcp_ap(wifi_setup_t *ws)
     while (*p == ' ') { p++; }
     if ((*p < '0') || (*p > '9')) { return 0; }
     while ((*p >= '0') && (*p <= '9')) { v = (v * 10) + (*p - '0'); p++; }
-    return (v == 1) ? 1 : 0;
+    /* 数值必须以合法字段边界收尾（行尾/空白），拒绝 "1x" 之类带非法后缀；
+       并校验取值范围（CWDHCP 单值 bitmask 0..3）。 */
+    if ((*p != '\0') && (*p != '\r') && (*p != '\n') && (*p != ' '))
+    {
+        return 0;
+    }
+    if (v > 3)
+    {
+        return 0;
+    }
+    /* CWDHCP 状态位：1=STA 启用、2=AP 启用、3=两者启用。实测 AT1.2.0.0 在
+     * AT+CWDHCP_CUR=0,1（STA 启用）后因 AP DHCP 默认启用回显为 3；AP DHCP 开启
+     * （供手机取 IP）属期望状态，故 1 或 3 均判通过；越界(>3)与非法后缀已在上方拒绝。 */
+    return ((v == 1) || (v == 3)) ? 1 : 0;
 }
 
 static int verify_step(wifi_setup_t *ws, ws_verify_t v)
@@ -676,12 +751,12 @@ static int advance_sequence(wifi_setup_t *ws, const ws_step_t *steps, int count,
         }
         ws->waiting = 0u;
         ws->at_done = 0u;
-        if (ws->at_ok == 0u)
+        s = &steps[ws->step_idx];
+        if ((ws->at_ok == 0u) && (step_optional(s) == 0))
         {
             return 2;
         }
-        s = &steps[ws->step_idx];
-        if (verify_step(ws, s->verify) == 0)
+        if ((ws->at_ok != 0u) && (verify_step(ws, s->verify) == 0))
         {
             return 2;
         }
@@ -732,17 +807,23 @@ static void ws_begin_response(wifi_setup_t *ws, size_t len, uint8_t action)
 static void ws_build_simple(wifi_setup_t *ws, int status, const char *body, uint8_t action)
 {
     size_t bl = strlen(body);
-    size_t hl = wifi_setup_http_build_head(ws->resp_buf, sizeof(ws->resp_buf), status,
-                                           "text/plain; charset=utf-8", bl);
-    if (hl == 0u)
+    size_t hl;
+
+    if ((bl + 1u) >= sizeof(ws->resp_head))
     {
-        hl = 0u;
         bl = 0u;
     }
-    if ((hl + bl) < sizeof(ws->resp_buf))
+    hl = wifi_setup_http_build_head(ws->resp_head, sizeof(ws->resp_head) - bl, status,
+                                    "text/plain; charset=utf-8", bl);
+    if (hl == 0u)
     {
-        memcpy(&ws->resp_buf[hl], body, bl);
+        bl = 0u;
     }
+    else if (bl > 0u)
+    {
+        memcpy(&ws->resp_head[hl], body, bl);
+    }
+    ws->resp_head_len = 0u;   /* 简单响应整段在 resp_head 内 */
     ws_begin_response(ws, hl + bl, action);
 }
 
@@ -765,23 +846,23 @@ static void ws_handle_request(wifi_setup_t *ws, uint32_t now_ms)
     }
     if (req.method == WSHP_METHOD_GET)
     {
+        int has_cfg = (ws->have_old_config != 0u) ? 1 : 0;
         size_t plen;
         size_t hlen;
-        plen = wifi_setup_page_render(s_page_buf, sizeof(s_page_buf), ws->token, ws->ap_ssid,
-                                      (ws->have_old_config != 0u) ? 1 : 0, ws->last_result);
+        plen = wifi_setup_page_length(ws->token, ws->ap_ssid, has_cfg, ws->last_result);
         if (plen == 0u)
         {
             ws_build_simple(ws, 500, "Internal Error", 0u);
             return;
         }
-        hlen = wifi_setup_http_build_head(ws->resp_buf, sizeof(ws->resp_buf), 200,
+        hlen = wifi_setup_http_build_head(ws->resp_head, sizeof(ws->resp_head), 200,
                                           "text/html; charset=utf-8", plen);
-        if ((hlen == 0u) || ((hlen + plen) > sizeof(ws->resp_buf)))
+        if (hlen == 0u)
         {
             ws_build_simple(ws, 500, "Internal Error", 0u);
             return;
         }
-        memcpy(&ws->resp_buf[hlen], s_page_buf, plen);
+        ws->resp_head_len = hlen;   /* 正文按偏移流式渲染，不整页缓存 */
         ws_begin_response(ws, hlen + plen, 0u);
         return;
     }
@@ -955,9 +1036,35 @@ static void drive_sender(wifi_setup_t *ws, uint32_t now_ms)
     {
         size_t remain = ws->resp_len - ws->resp_off;
         size_t chunk = (remain > WS_SEND_CHUNK) ? WS_SEND_CHUNK : remain;
+        const uint8_t *payload;
+
+        if ((ws->resp_head_len != 0u) && (ws->resp_off >= ws->resp_head_len))
+        {
+            /* 页面正文：按偏移渲染当前块进 resp_chunk_buf（AT 异步发送期间保持有效） */
+            size_t got = wifi_setup_page_render_range(ws->resp_chunk_buf, chunk,
+                                                      ws->resp_off - ws->resp_head_len,
+                                                      ws->token, ws->ap_ssid,
+                                                      (ws->have_old_config != 0u) ? 1 : 0,
+                                                      ws->last_result);
+            if (got == 0u)
+            {
+                abort_response(ws, now_ms);
+                return;
+            }
+            chunk = got;
+            payload = (const uint8_t *)ws->resp_chunk_buf;
+        }
+        else
+        {
+            /* 头部（resp_head 内）或简单响应整段：直接从 resp_head 取 */
+            if ((ws->resp_head_len != 0u) && (chunk > (ws->resp_head_len - ws->resp_off)))
+            {
+                chunk = ws->resp_head_len - ws->resp_off;
+            }
+            payload = (const uint8_t *)&ws->resp_head[ws->resp_off];
+        }
         ws->resp_chunk = chunk;
-        if (wifi_setup_at_send(&ws->at, ws->resp_link,
-                               (const uint8_t *)&ws->resp_buf[ws->resp_off], chunk,
+        if (wifi_setup_at_send(&ws->at, ws->resp_link, payload, chunk,
                                now_ms, WS_SEND_TIMEOUT_MS) != WSA_OK)
         {
             abort_response(ws, now_ms);   /* 首块发送失败：不执行提交，回就绪可重试 */
@@ -987,7 +1094,10 @@ static int drive_cleanup(wifi_setup_t *ws, uint32_t now_ms)
         ws->at_done = 0u;
         if (ws->at_ok == 0u)
         {
-            ws->cleanup_fail = 1u;
+            if (step_optional(&steps[ws->step_idx]) == 0)
+            {
+                ws->cleanup_fail = 1u;
+            }
         }
         else if (steps[ws->step_idx].kind == SK_RST)
         {
@@ -1136,8 +1246,16 @@ static void ws_finish(wifi_setup_t *ws, uint32_t now_ms)
         ws->cfg.led_set(ws->cfg.user, 0);
     }
     ws->phase = WS_PHASE_DONE;
-    /* 重新武装 KEY3 检测器：结束后允许再次长按重入配网（等价“松开后再按”）。 */
-    wifi_setup_key_init(&ws->key, WIFI_SETUP_HOLD_MS, WIFI_SETUP_KEY_DEBOUNCE_MS);
+    /*
+     * 重新武装 KEY3 检测器（严格“按下锁存直至稳定释放”）：
+     * 仅当最后一次采样显示按键已松开（last_raw==0）时才重置检测器；若仍按住（last_raw!=0）
+     * 则保留“已触发”锁存状态，避免同一次长按在本次退出后立即再次触发、导致反复重入配网。
+     * 物理松开后（stable_pressed 回到 0）再按下，wifi_setup_key_update 才会清零 triggered 重新计时。
+     */
+    if (ws->key.last_raw == 0u)
+    {
+        wifi_setup_key_init(&ws->key, WIFI_SETUP_HOLD_MS, WIFI_SETUP_KEY_DEBOUNCE_MS);
+    }
     if (ws->cfg.on_owner != NULL)
     {
         ws->cfg.on_owner(ws->cfg.user, WIFI_SETUP_OWNER_STA);
@@ -1298,12 +1416,18 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
             ws->seq_retry++;
             if (ws->seq_retry <= WS_MAX_RETRY)
             {
+                /* 重试前先释放已开资源：中止当前 AT 事务并从头重放建链序列
+                   （s_ap_steps 首段即 AT+CIPMUX=0 / AT+CIPSERVER=0 / AT+CIPCLOSE，
+                    关闭已开的监听与连接，再重新建 AP）。 */
                 wifi_setup_at_abort(&ws->at);
                 wifi_setup_at_reset_parser(&ws->at);
                 reset_steps(ws);
+                set_d1(ws, WIFI_SETUP_D1_SLOW, now_ms);
             }
             else
             {
+                /* 重试仍失败：置明确失败结果并进入故障退出；故障闪灯后由 WS_PHASE_FAULT
+                   处理统一走有界清理（切回 STA、复位），不再停留在半开热点。 */
                 ws->result = WIFI_SETUP_RESULT_AP_FAILED;
                 ws->phase = WS_PHASE_FAULT;
                 set_d1(ws, WIFI_SETUP_D1_FAULT, now_ms);
@@ -1383,7 +1507,12 @@ void wifi_setup_loop(wifi_setup_t *ws, uint32_t now_ms)
     case WS_PHASE_FAULT:
         if (wifi_setup_d1_fault_done((uint32_t)(now_ms - ws->d1_t0)) != 0)
         {
-            ws_finish(ws, now_ms);
+            /*
+             * 故障闪灯结束后统一走有界收尾（与正常退出同一清理路径）：关闭监听/连接、
+             * 切回 STA 模式并复位，确认模块响应后再交还网络组，避免“只闪灯不清理”
+             * 留下半开的热点/连接。收尾完成后按已置的失败结果上报（如 AP_FAILED）。
+             */
+            enter_cleanup(ws, now_ms);
         }
         break;
 

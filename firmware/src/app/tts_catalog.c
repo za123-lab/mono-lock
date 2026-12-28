@@ -19,6 +19,7 @@ static const uint8_t s_enroll[]   = { 0xC7, 0xEB, 0xC2, 0xBC, 0xC8, 0xEB, 0xD6, 
 static const uint8_t s_unlocked[] = { 0xC3, 0xC5, 0xD2, 0xD1, 0xB4, 0xF2, 0xBF, 0xAA };             /* 门已打开 */
 static const uint8_t s_error[]    = { 0xCF, 0xB5, 0xCD, 0xB3, 0xB9, 0xCA, 0xD5, 0xCF };             /* 系统故障 */
 static const uint8_t s_welcome[]  = { 0xBB, 0xB6, 0xD3, 0xAD, 0xCA, 0xB9, 0xD3, 0xC3 };             /* 欢迎使用 */
+static const uint8_t s_door_ajar[] = { 0xC3, 0xC5, 0xCE, 0xB4, 0xB9, 0xD8, 0xA3, 0xAC, 0xC7, 0xEB, 0xB9, 0xD8, 0xC3, 0xC5 }; /* 门未关，请关门 */
 
 /*
  * 固定目录表。gap_ms 为建议播报间隔，供 Audio 任务限流；数值为初始估计，
@@ -33,7 +34,8 @@ static const tts_catalog_entry_t s_catalog[] =
     { (uint8_t)TTS_ID_ENROLL,         s_enroll,   (uint16_t)sizeof(s_enroll),   1500U },
     { (uint8_t)TTS_ID_UNLOCKED,       s_unlocked, (uint16_t)sizeof(s_unlocked), 1200U },
     { (uint8_t)TTS_ID_ERROR,          s_error,    (uint16_t)sizeof(s_error),    1500U },
-    { (uint8_t)TTS_ID_WELCOME,        s_welcome,  (uint16_t)sizeof(s_welcome),  1000U }
+    { (uint8_t)TTS_ID_WELCOME,        s_welcome,  (uint16_t)sizeof(s_welcome),  1000U },
+    { (uint8_t)TTS_ID_DOOR_AJAR,      s_door_ajar,(uint16_t)sizeof(s_door_ajar),1200U }
 };
 
 tts_payload_status_t tts_catalog_check_payload(const uint8_t *p, uint16_t len)

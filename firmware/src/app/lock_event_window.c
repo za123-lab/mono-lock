@@ -19,7 +19,11 @@ typedef char lock_event_window_fits_budget[(sizeof(lock_event_window_t) <= 2688u
 
 static int lock_event_method_valid(uint8_t method)
 {
-    return (method <= (uint8_t)LOCK_EVENT_METHOD_TEMP) ? 1 : 0;
+    /* 认证方式 0..4；告警方式 5/6（docs/04 §4.2 ALERT）。其余拒绝。 */
+    if (method <= (uint8_t)LOCK_EVENT_METHOD_TEMP) { return 1; }
+    if ((method == (uint8_t)LOCK_EVENT_METHOD_DOOR_LONG) ||
+        (method == (uint8_t)LOCK_EVENT_METHOD_DOOR_RECOVER)) { return 1; }
+    return 0;
 }
 
 static int lock_event_uid_len_valid(uint8_t len)
@@ -102,7 +106,23 @@ static int lock_event_window_store(lock_event_window_t *w, uint64_t id,
         return LOCK_EVENT_ERR_ARG;
     }
 
-    if (method == LOCK_EVENT_METHOD_CARD)
+    if ((method == LOCK_EVENT_METHOD_DOOR_LONG) || (method == LOCK_EVENT_METHOD_DOOR_RECOVER))
+    {
+        /* 门久开告警（docs/04 §4.2 ALERT）：result 恒 OK；不使用 UID。
+         * active 不得携带 ref/凭据；recovered 用 person_id(高)/credential_ref(低) 打包 ref_id。 */
+        if ((uid != NULL) || (uid_len != 0u) || (result != LOCK_EVENT_RESULT_OK))
+        {
+            return LOCK_EVENT_ERR_ARG;
+        }
+        if (method == LOCK_EVENT_METHOD_DOOR_LONG)
+        {
+            if ((person_id != 0u) || (credential_ref != 0u))
+            {
+                return LOCK_EVENT_ERR_ARG;
+            }
+        }
+    }
+    else if (method == LOCK_EVENT_METHOD_CARD)
     {
         /* 刷卡 UID 只接受 4/7/10 字节；其他长度明确拒绝，禁止截断。 */
         if (uid == NULL)
@@ -244,6 +264,59 @@ uint64_t lock_event_window_record_uid(lock_event_window_t *w, uint64_t occurred_
     rc = lock_event_window_add_uid(w, next_id, occurred_ms, method, person_id,
                                    uid, uid_len, result, time_trusted);
     return (rc == LOCK_EVENT_OK) ? next_id : 0u;
+}
+
+/* 门久开告警事件：与认证事件共用事件号序列与回放通道（docs/04 §4.2 ALERT）。 */
+uint64_t lock_event_window_record_alert(lock_event_window_t *w, uint64_t occurred_ms,
+                                        uint8_t recovered, uint64_t ref_id,
+                                        uint8_t time_trusted)
+{
+    uint64_t next_id;
+    uint8_t method;
+    uint32_t hi = 0u;
+    uint32_t lo = 0u;
+    int rc;
+
+    if ((w == NULL) || (w->initialized == 0u))
+    {
+        return 0u;
+    }
+    if (w->last_id >= LOCK_EVENT_ID_MAX)
+    {
+        return 0u;
+    }
+    method = (recovered != 0u) ? (uint8_t)LOCK_EVENT_METHOD_DOOR_RECOVER
+                               : (uint8_t)LOCK_EVENT_METHOD_DOOR_LONG;
+    if (recovered != 0u)
+    {
+        hi = (uint32_t)(ref_id >> 32);
+        lo = (uint32_t)(ref_id & 0xFFFFFFFFu);
+    }
+    next_id = w->last_id + 1u;
+    rc = lock_event_window_store(w, next_id, occurred_ms, method, hi, lo,
+                                 NULL, 0u, (uint8_t)LOCK_EVENT_RESULT_OK, time_trusted);
+    return (rc == LOCK_EVENT_OK) ? next_id : 0u;
+}
+
+int lock_event_is_door_long(const lock_event_t *ev)
+{
+    if (ev == NULL) { return 0; }
+    return ((ev->method == (uint8_t)LOCK_EVENT_METHOD_DOOR_LONG) ||
+            (ev->method == (uint8_t)LOCK_EVENT_METHOD_DOOR_RECOVER)) ? 1 : 0;
+}
+
+int lock_event_door_long_recovered(const lock_event_t *ev)
+{
+    return ((ev != NULL) && (ev->method == (uint8_t)LOCK_EVENT_METHOD_DOOR_RECOVER)) ? 1 : 0;
+}
+
+uint64_t lock_event_door_long_ref(const lock_event_t *ev)
+{
+    if ((ev == NULL) || (ev->method != (uint8_t)LOCK_EVENT_METHOD_DOOR_RECOVER))
+    {
+        return 0u;
+    }
+    return (((uint64_t)ev->person_id) << 32) | (uint64_t)ev->credential_ref;
 }
 
 int lock_event_window_sync_plan(lock_event_window_t *w, lock_sequence_t after_id,
@@ -458,6 +531,8 @@ char lock_event_window_method_char(uint8_t method)
     case LOCK_EVENT_METHOD_FP: return 'F';
     case LOCK_EVENT_METHOD_REMOTE: return 'U';
     case LOCK_EVENT_METHOD_TEMP: return 'T';
+    case LOCK_EVENT_METHOD_DOOR_LONG: return 'L';
+    case LOCK_EVENT_METHOD_DOOR_RECOVER: return 'L';
     default: return '?';
     }
 }
@@ -515,6 +590,31 @@ int lock_event_window_format_event(const lock_event_t *ev, char *out, size_t cap
     {
         return -1;
     }
+    if ((ev->method == LOCK_EVENT_METHOD_DOOR_LONG) || (ev->method == LOCK_EVENT_METHOD_DOOR_RECOVER))
+    {
+        /* 门久开告警内部传输 JSON（docs/04 §4.2 ALERT）：不复用 UNLOCK/DENY 语义。 */
+        if (ev->result != LOCK_EVENT_RESULT_OK) { return -1; }
+        if (ev->method == LOCK_EVENT_METHOD_DOOR_LONG)
+        {
+            if ((ev->person_id != 0u) || (ev->credential_ref != 0u)) { return -1; }
+            n = snprintf(out, cap,
+                         "{\"id\":%" PRIu64 ",\"occurredMs\":%" PRIu64
+                         ",\"alert\":\"door_long\",\"status\":\"active\",\"timeTrusted\":%u}",
+                         ev->id, ev->occurred_ms, (unsigned)ev->time_trusted);
+        }
+        else
+        {
+            uint64_t ref = lock_event_door_long_ref(ev);
+            n = snprintf(out, cap,
+                         "{\"id\":%" PRIu64 ",\"occurredMs\":%" PRIu64
+                         ",\"alert\":\"door_long\",\"status\":\"recovered\",\"refId\":%" PRIu64
+                         ",\"timeTrusted\":%u}",
+                         ev->id, ev->occurred_ms, ref, (unsigned)ev->time_trusted);
+        }
+        if ((n < 0) || ((size_t)n >= cap)) { return -1; }
+        return n;
+    }
+
     kind = (ev->result == LOCK_EVENT_RESULT_OK) ? "UNLOCK" : "DENY";
     result_txt = (ev->result == LOCK_EVENT_RESULT_OK) ? "ok" : "deny";
 
@@ -574,6 +674,17 @@ int lock_event_window_format_display(const lock_event_t *ev, char *out, size_t c
     if ((ev == NULL) || (out == NULL) || (cap == 0u))
     {
         return -1;
+    }
+    if (lock_event_is_door_long(ev) != 0)
+    {
+        n = snprintf(out, cap,
+                     "{\"id\":%" PRIu64 ",\"occurredMs\":%" PRIu64
+                     ",\"alert\":\"door_long\",\"status\":\"%s\",\"timeTrusted\":%u}",
+                     ev->id, ev->occurred_ms,
+                     (lock_event_door_long_recovered(ev) != 0) ? "recovered" : "active",
+                     (unsigned)ev->time_trusted);
+        if ((n < 0) || ((size_t)n >= cap)) { return -1; }
+        return n;
     }
     if (ev->person_id == 0u)
     {

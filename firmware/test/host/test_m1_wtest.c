@@ -116,12 +116,36 @@ static void test_null_and_zero_cap(void)
     CHECK(buf[0] == 0x5A);
 }
 
+static void test_eepa(void)
+{
+    m1_eepa_t e;
+    char buf[M1_EEPA_LINE_MAX];
+    size_t len;
+
+    e.state = M1_EEPA_PERSIST_OK;
+    e.sum = 12345U;
+    len = m1_eepa_format(buf, sizeof(buf), &e);
+    CHECK(strcmp(buf, "A eepA=2 eepAs=12345\r\n") == 0);
+    CHECK(len == strlen(buf));
+
+    e.state = M1_WTEST_MISMATCH;   /* -1002 驱动错误码示例 */
+    e.sum = UINT32_MAX;
+    len = m1_eepa_format(buf, sizeof(buf), &e);
+    CHECK(strcmp(buf, "A eepA=-1002 eepAs=4294967295\r\n") == 0);
+    CHECK(len < M1_EEPA_LINE_MAX);
+
+    buf[0] = 'X';
+    CHECK(m1_eepa_format(buf, sizeof(buf), NULL) == 0U);
+    CHECK(buf[0] == '\0');
+}
+
 int main(void)
 {
     test_normal();
     test_negative_and_skip();
     test_worst_case_and_truncation();
     test_null_and_zero_cap();
+    test_eepa();
 
     printf("test_m1_wtest: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);

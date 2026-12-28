@@ -14,7 +14,9 @@
  *     net_link，也不在 2 KiB 栈上执行 TLS 握手。
  *
  * 本地配对配置来自未入库的 firmware/config/net_provision.local.h（NET_PROVISION_LOCAL）；
- * 联网配置来自未入库的 firmware/include/net_link.local.h（NET_LINK_HAVE_LOCAL_CFG）。
+ * 联网配置运行时来自 AT24C02 存储记录（net_prov_policy 决策）：有记录→ESP 凭据+记录网关，
+ * 无记录→离线等配网；编译期 NET_LINK_* 默认空，仅显式 NET_LINK_USE_LOCAL_CFG 时用于本地
+ * 受控调试注入（默认关闭）。
  * 未配对构建为空翻译单元（默认构建/未配对镜像零回归）。
  */
 #include <string.h>
@@ -27,8 +29,14 @@
 #include "net_link.h"
 #include "net_link_cfg.h"
 #include "bsp_rtc.h"
+#include "bsp_usart3.h"
+#include "bsp_i2c1.h"
+#include "h1_io.h"
 #include "lock_integ.h"
 #include "rtos_admin.h"
+#include "wifi_setup.h"
+#include "wifi_setup_store.h"
+#include "net_prov_policy.h"
 #include "stm32f4xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -64,6 +72,18 @@ extern volatile uint32_t g_esp_tx_errors;
 
 #if defined(NET_PROVISION_ENABLED) && (NET_PROVISION_ENABLED == 1)
 
+/* 手机配网（v0.5.0 P1）热点凭据：由 net-provision.mjs 生成进本地头（不入库）；缺失则拒绝启动配网。 */
+#ifndef NET_PROV_AP_SSID
+#define NET_PROV_AP_SSID ""
+#endif
+#ifndef NET_PROV_AP_PWD
+#define NET_PROV_AP_PWD ""
+#endif
+/* 24C02 网关分区是否已实板核实：默认 0（fail-closed，不读写 24C02）；核实后本地头改为 1。 */
+#ifndef NET_PROV_STORE_CONFIRMED
+#define NET_PROV_STORE_CONFIRMED 0
+#endif
+
 #define PORT_RECONNECT_DELAY_MS 5000u
 #define PORT_LOCKOUT_DR          RTC_BKP_DR2
 #define PORT_LOCKOUT_MAGIC       0x4C4B0000u
@@ -87,6 +107,16 @@ static uint8_t  s_link_restart_pending;
 static uint32_t s_reconnect_at_ms;
 static uint32_t s_last_now_ms;
 static uint32_t s_last_error;
+
+/* ---- v0.5.0 P1 手机配网（wifi_setup）状态 ---- */
+static wifi_setup_t s_ws;
+static uint8_t      s_ws_ready;        /* 1=热点凭据/RNG 有效，配网可用 */
+static uint8_t      s_link_ok;         /* 1=当前基线 net_link 配置已成功启动 */
+#if (NET_PROV_STORE_CONFIRMED != 0)
+static char         s_gw_host[64];     /* 有 24C02 记录时承接网关地址（s_link_cfg 指向它） */
+#endif
+static volatile uint32_t s_prov_done_count;
+static volatile int      s_prov_last_result;
 
 #ifdef NET_TLS_DIAG
 static char     s_dg_line[200];
@@ -409,10 +439,53 @@ static int port_tls_tx(void *io, const uint8_t *data, size_t len)
 
 static int port_pw_verify(void *user, const char *password, size_t len)
 {
+    lock_integ_net_snapshot_t snap;
     int rc;
     (void)user;
+
+    /* 已持久化的管理员摘要优先（改密后立即生效）；未持久化/快照未就绪时回退编译期配对配置 s_auth。 */
+    if ((lock_integ_net_snapshot(&snap) == 0) && (snap.admin_set != 0u) &&
+        (snap.admin_salt_len == (uint8_t)NET_AUTH_SALT_MAX) &&
+        (snap.admin_hash_len == (uint8_t)NET_AUTH_HASH_MAX))
+    {
+        net_auth_cfg_t cfg;
+        cfg.salt = snap.admin_salt;
+        cfg.salt_len = snap.admin_salt_len;
+        cfg.hash = snap.admin_hash;
+        cfg.hash_len = snap.admin_hash_len;
+        cfg.iterations = snap.admin_iter;
+        rc = net_auth_verify_pbkdf2_sha256(&cfg, password, len);
+        return (rc == 1) ? 1 : 0;
+    }
     rc = net_auth_verify_pbkdf2_sha256(&s_auth, password, len);
     return (rc == 1) ? 1 : 0;
+}
+
+/* 改密：用板载硬件 RNG 生成 16B 新盐并派生 PBKDF2 摘要（在 Net 任务执行，不落盘、不外传明文）。
+ * 返回 1=成功；<0=RNG/派生失败（上层回 BUSY，不报成功）。 */
+static int port_pw_prepare(void *user, const char *password, size_t len,
+                           uint8_t *salt, uint8_t *salt_len,
+                           uint8_t *hash, uint8_t *hash_len, uint32_t *iterations)
+{
+    (void)user;
+
+    if ((password == NULL) || (salt == NULL) || (salt_len == NULL) ||
+        (hash == NULL) || (hash_len == NULL) || (iterations == NULL))
+    {
+        return NET_AUTH_ERR_ARG;
+    }
+    if (rng_hw(NULL, salt, (size_t)NET_AUTH_SALT_MAX) != 0)
+    {
+        return -1; /* 真随机源不可用：绝不使用确定性盐 */
+    }
+    *salt_len = (uint8_t)NET_AUTH_SALT_MAX;
+    *iterations = (uint32_t)NET_CFG_ADMIN_ITER;
+    if (net_auth_derive_pbkdf2_sha256(salt, *salt_len, *iterations, password, len, hash) != 1)
+    {
+        return -1;
+    }
+    *hash_len = (uint8_t)NET_AUTH_HASH_MAX;
+    return 1;
 }
 
 static int port_lockout_load(void *user, uint8_t *fails, uint32_t *until_unix)
@@ -497,8 +570,16 @@ static int port_admin_submit(void *user, const net_board_admin_req_t *req)
     r.index = req->index;
     r.flag = req->flag;
     memcpy(r.ref, req->ref, sizeof(r.ref));
+    /* 管理员改密（SETAPW）新口令摘要：必须透传 salt/hash/iterations。
+     * 遗漏会把全 0 摘要送进 rtos_admin，被固定长度校验拒绝（salt_len!=16）→ -1 → 前端显示 PARAM。 */
+    r.salt_len = req->salt_len;
+    r.hash_len = req->hash_len;
+    r.iterations = req->iterations;
+    memcpy(r.salt, req->salt, sizeof(r.salt));
+    memcpy(r.hash, req->hash, sizeof(r.hash));
     rc = rtos_admin_submit(&r);
     memset(r.pin, 0, sizeof(r.pin));
+    memset(r.hash, 0, sizeof(r.hash));
     return rc;
 }
 
@@ -625,6 +706,15 @@ static void map_event(const lock_event_t *src, net_board_event_t *dst)
     dst->id = src->id;
     dst->occurred_ms = src->occurred_ms;
     dst->time_trusted = src->time_trusted;
+    /* 门久开告警必须先判，勿落入 UNLOCK/DENY（其 result 恒 OK，会误判为开锁）。 */
+    if (lock_event_is_door_long(src) != 0)
+    {
+        dst->kind = NET_BOARD_EV_ALERT;
+        dst->alert_status = (uint8_t)((lock_event_door_long_recovered(src) != 0) ? 1u : 0u);
+        dst->ref_id = lock_event_door_long_ref(src);
+        dst->method = 'L';
+        return;
+    }
     dst->kind = (src->result == LOCK_EVENT_RESULT_OK) ? NET_BOARD_EV_UNLOCK : NET_BOARD_EV_DENY;
     dst->method = lock_event_window_method_char(src->method);
     dst->person_id = src->person_id;
@@ -867,6 +957,169 @@ static void port_start_tls(uint32_t now_ms)
     s_tls_started = 1u;
 }
 
+/* ================= v0.5.0 P1：手机配网（wifi_setup）接线 =================
+ * 只在 Net 任务上下文执行（单独占用 USART3 时同样只经本任务泵送）：
+ *   - KEY3 每拍独立采样（bsp_keys_read_raw() bit3，已按低有效取反）；
+ *   - 配网窗口内 USART3 RX 交给 wifi_setup_feed，不再喂 net_link/net_esp_sta；
+ *   - 退出时按结果把网关回填 s_link_cfg 并重建 net_link（替换 WiFi 后用 ESP 自身凭据模式）。
+ */
+
+static int port_prov_write(void *user, const uint8_t *data, size_t len)
+{
+    (void)user;
+    if ((data == NULL) || (len == 0u))
+    {
+        return 0;
+    }
+    /* 0=已入发送环受理；配网引擎自行分块/构造所有 AT 文本与 CIPSEND 负载。 */
+    return bsp_usart3_send(data, (uint32_t)len, 0u);
+}
+
+static void port_prov_led(void *user, int on)
+{
+    (void)user;
+    net_link_prov_led(on);   /* D1=PF9（低有效）：on=1 点亮 */
+}
+
+static int port_prov_rng(void *user, uint8_t *buf, size_t len)
+{
+    (void)user;
+    return rng_hw(NULL, buf, len);
+}
+
+static void port_prov_on_done(void *user, int result)
+{
+    (void)user;
+    s_prov_done_count++;
+    s_prov_last_result = result;   /* 仅结果码，无口令/敏感材料 */
+}
+
+/*
+ * 依据 24C02 存储记录配置 s_link_cfg（只填配置，不启动 net_link）。
+ * 有有效记录 → 记录网关 + use_esp_cred=1；无记录/未确认/非法 → 离线态
+ * （ssid/pwd 空、网关空、port 0、use_esp_cred=1，net_link_start 将因 gateway 空返回 -1 表示离线）。
+ * 返回 1=命中有效记录，0=离线。confirmed=0 时编译期直接返回 0（零总线访问，fail-closed）。
+ */
+static int port_load_store_link(void)
+{
+#if (NET_PROV_STORE_CONFIRMED == 0)
+    return 0;   /* 24C02 分区未实板核实：fail-closed，不读写总线，保持离线等配网 */
+#else
+    wifi_setup_store_t st;
+    net_prov_link_t link;
+    size_t n;
+
+    if (bsp_i2c1_init() != 0)
+    {
+        return 0;
+    }
+    if (wifi_setup_store_init(&st, bsp_i2c1_bus(), bsp_i2c1_ctx(), 1u) != WIFI_SETUP_STORE_OK)
+    {
+        return 0;
+    }
+    if ((net_prov_policy_decide(&st, &link) != 0) || (link.mode != NET_PROV_LINK_STORE_GW))
+    {
+        return 0;
+    }
+    n = strlen(link.gateway_host);
+    if ((n == 0u) || (n >= sizeof(s_gw_host)))
+    {
+        return 0;
+    }
+    memcpy(s_gw_host, link.gateway_host, n + 1u);
+    s_link_cfg.gateway_host = s_gw_host;
+    s_link_cfg.gateway_port = link.gateway_port;
+    s_link_cfg.use_esp_cred = 1u;
+    s_link_cfg.ssid = "";
+    s_link_cfg.password = "";
+    return 1;
+#endif /* NET_PROV_STORE_CONFIRMED == 0 */
+}
+
+/* 配网退出后：按 24C02 存储记录恢复联网（有记录→ESP凭据+记录网关；无记录→离线）。
+ * keep/replace 已把新网关写入 24C02；取消/超时/失败则记录未变，恢复到既有记录；无记录即离线。
+ * 绝不使用编译期 NET_LINK_SSID/PWD/HOST/PORT 兜底。 */
+static void port_prov_restore_from_store(void)
+{
+    s_link_cfg.ssid = "";
+    s_link_cfg.password = "";
+    s_link_cfg.use_esp_cred = 1u;
+    s_link_cfg.gateway_host = "";
+    s_link_cfg.gateway_port = 0u;
+    s_link_cfg.esp_grace_retries = 0u;
+
+    (void)port_load_store_link();
+
+    if (net_link_start(&s_link_cfg, &s_link_tls) == 0)
+    {
+        s_link_ok = 1u;
+    }
+    else
+    {
+        s_link_ok = 0u;
+    }
+}
+
+static void port_prov_on_owner(void *user, int owner)
+{
+    (void)user;
+    if (owner == WIFI_SETUP_OWNER_SETUP)
+    {
+        /* 交出 USART3：停 STA、清上层 TLS/v6 会话与管理授权、取消待重启。 */
+        s_link_restart_pending = 0u;
+        s_need_tls = 0u;
+        port_close_upper();
+        (void)net_link_prov_enter();
+        return;
+    }
+    /* 交还 USART3：按 24C02 存储记录恢复联网（无记录→离线），绝不回落编译期旧网。 */
+    port_prov_restore_from_store();
+    s_link_restart_pending = 0u;
+    s_need_tls = 0u;
+}
+
+/* 启动配网（校验热点凭据/RNG；未预置则拒绝，fail-closed 不开放热点）。 */
+static int port_prov_init(void)
+{
+    wifi_setup_cfg_t wcfg;
+    uint8_t confirmed = (NET_PROV_STORE_CONFIRMED != 0u) ? 1u : 0u;
+
+    if ((NET_PROV_AP_SSID[0] == '\0') || (NET_PROV_AP_PWD[0] == '\0'))
+    {
+        return -1;   /* 未生成热点名/独立口令：不启用配网 */
+    }
+    if (confirmed != 0u)
+    {
+        if (bsp_i2c1_init() == 0)
+        {
+            confirmed = 1u;
+        }
+        else
+        {
+            confirmed = 0u;   /* 24C02 初始化失败：存储保持 fail-closed，不写不读 */
+        }
+    }
+    memset(&wcfg, 0, sizeof(wcfg));
+    wcfg.ap_ssid = NET_PROV_AP_SSID;
+    wcfg.ap_password = NET_PROV_AP_PWD;
+    wcfg.write = port_prov_write;
+    wcfg.on_owner = port_prov_on_owner;
+    wcfg.on_done = port_prov_on_done;
+    wcfg.rng = port_prov_rng;
+    wcfg.led_set = port_prov_led;
+    /* 总线接口始终传入（confirmed=0 时模块零总线访问，仅 fail-closed 返回 NOT_CONFIRMED）。 */
+    wcfg.store_bus = bsp_i2c1_bus();
+    wcfg.store_ctx = bsp_i2c1_ctx();
+    wcfg.store_confirmed = confirmed;
+    if (wifi_setup_init(&s_ws, &wcfg) != 0)
+    {
+        return -1;
+    }
+    s_ws_ready = 1u;
+    return 0;
+}
+
+
 int net_board_port_init(void)
 {
     net_board_ops_t bops;
@@ -887,6 +1140,14 @@ int net_board_port_init(void)
     s_reconnect_at_ms = 0u;
     s_last_now_ms = 0u;
     s_last_error = 0u;
+    s_ws_ready = 0u;
+    s_link_ok = 0u;
+    s_prov_done_count = 0u;
+    s_prov_last_result = 0;
+#if (NET_PROV_STORE_CONFIRMED != 0)
+    s_gw_host[0] = '\0';
+#endif
+    memset(&s_ws, 0, sizeof(s_ws));
 
     if ((hex_parse(NET_CFG_ADMIN_SALT_HEX, s_salt, sizeof(s_salt), &slen) != 0) ||
         (hex_parse(NET_CFG_ADMIN_HASH_HEX, s_hash, sizeof(s_hash), &hlen) != 0) ||
@@ -935,6 +1196,7 @@ int net_board_port_init(void)
     bops.user = &s_board;
     bops.stat = port_stat;
     bops.password_verify = port_pw_verify;
+    bops.password_prepare = port_pw_prepare;
     bops.lockout_load = port_lockout_load;
     bops.lockout_save = port_lockout_save;
     bops.session_open = port_session_open;
@@ -966,15 +1228,53 @@ int net_board_port_init(void)
     s_link_tls.on_state = NULL;
     s_link_tls.on_tx_done = port_link_on_tx_done;
 
-    s_link_cfg.ssid = NET_LINK_SSID;
-    s_link_cfg.password = NET_LINK_PWD;
-    s_link_cfg.gateway_host = NET_LINK_HOST;
-    s_link_cfg.gateway_port = (uint16_t)NET_LINK_PORT;
+    /* 通用重试参数（不含任何口令/网关）。 */
     s_link_cfg.retry_min_ms = (uint32_t)NET_LINK_RETRY_MIN_MS;
     s_link_cfg.retry_max_ms = (uint32_t)NET_LINK_RETRY_MAX_MS;
-    if (net_link_start(&s_link_cfg, &s_link_tls) != 0)
+
+    /*
+     * 启动联网配置来源（v0.5.0 P1 路线 A，见 docs/41 §5.1）：只认 24C02 存储记录，不写死。
+     *   1) 默认置离线态（ssid/pwd 空、网关空、use_esp_cred=1）；
+     *   2) port_load_store_link()：有有效记录 → 记录网关 + ESP 凭据；无记录/未确认 → 保持离线；
+     *   3) 仅当显式定义 NET_LINK_USE_LOCAL_CFG（默认关闭）且离线时，才允许本地受控调试注入兜底。
+     * net_link_start 即使 cfg 非法（离线）也会初始化 USART3，供 KEY3 配网直接使用通道；返回 -1 表示离线。
+     */
+    s_link_cfg.ssid = "";
+    s_link_cfg.password = "";
+    s_link_cfg.use_esp_cred = 1u;
+    s_link_cfg.gateway_host = "";
+    s_link_cfg.gateway_port = 0u;
+    s_link_cfg.esp_grace_retries = 0u;
+
+    (void)port_load_store_link();   /* 命中则填入记录网关；未命中保持离线 */
+
+#ifdef NET_LINK_USE_LOCAL_CFG
+    if ((s_link_cfg.gateway_host[0] == '\0') && (NET_LINK_HOST[0] != '\0') && (NET_LINK_PORT != 0u))
     {
-        s_last_error = 0x4E4C0001u; /* 本地联网配置非法/空：不联网、不报成功 */
+        /* 本地受控调试注入（默认关闭）：显式以 NET_LINK_* 覆盖离线态。 */
+        s_link_cfg.ssid = NET_LINK_SSID;
+        s_link_cfg.password = NET_LINK_PWD;
+        s_link_cfg.gateway_host = NET_LINK_HOST;
+        s_link_cfg.gateway_port = (uint16_t)NET_LINK_PORT;
+        s_link_cfg.use_esp_cred = (NET_LINK_SSID[0] == '\0') ? 1u : 0u;
+    }
+#endif
+
+    if (net_link_start(&s_link_cfg, &s_link_tls) == 0)
+    {
+        s_link_ok = 1u;
+    }
+    else
+    {
+        s_link_ok = 0u;   /* 离线等配网（无 24C02 记录 / 未确认） */
+    }
+
+    /* 手机配网（v0.5.0 P1）：热点凭据缺失则禁用配网；不因此阻止已有联网基线运行。 */
+    (void)port_prov_init();
+
+    if ((s_link_ok == 0u) && (s_ws_ready == 0u))
+    {
+        s_last_error = 0x4E4C0001u; /* 本地联网配置非法/空且配网不可用：不联网、不报成功 */
         return -1;
     }
     s_inited = 1u;
@@ -990,6 +1290,45 @@ void net_board_port_loop(uint32_t now_ms)
         return;
     }
     s_last_now_ms = now_ms;
+
+    /* 0) KEY3 采样（独立于联网状态：断网/密码错/已联网/未配对均可长按 5s 进入配网）。 */
+    if (s_ws_ready != 0u)
+    {
+        wifi_setup_key_sample(&s_ws, wifi_setup_key3_pressed(bsp_keys_read_raw()), now_ms);
+    }
+
+    /* 0.1) 配网窗口：USART3 归 wifi_setup 独占，不喂 net_link/net_esp_sta，不推进 TLS/重连。 */
+    if (net_link_prov_active() != 0)
+    {
+        uint8_t rx[128];
+        uint32_t n;
+        uint32_t guard = 0u;
+
+        bsp_usart3_service();
+        while (guard < 16u)
+        {
+            n = bsp_usart3_read(rx, (uint32_t)sizeof(rx));
+            if (n == 0u)
+            {
+                break;
+            }
+            if (s_ws_ready != 0u)
+            {
+                wifi_setup_feed(&s_ws, rx, (size_t)n, now_ms);
+            }
+            guard++;
+        }
+        if (s_ws_ready != 0u)
+        {
+            wifi_setup_loop(&s_ws, now_ms);
+        }
+        sec = net_time_now(&s_time);
+        if (sec != 0u)
+        {
+            lock_integ_set_clock(sec, 1u);
+        }
+        return;
+    }
 
     /* 1) 01 独占的 USART3/ESP 状态机泵（唯一所有者）。 */
     net_link_loop(now_ms);
@@ -1093,10 +1432,14 @@ int net_board_port_time_calibrate_local(uint32_t unix_sec)
 
 void net_board_port_stop(uint32_t now_ms)
 {
-    (void)now_ms;
     if (s_inited == 0u)
     {
         return;
+    }
+    if ((s_ws_ready != 0u) && (wifi_setup_phase(&s_ws) != WS_PHASE_IDLE) &&
+        (wifi_setup_phase(&s_ws) != WS_PHASE_DONE))
+    {
+        wifi_setup_abort(&s_ws, now_ms);   /* 尽力取消在途配网并走收尾序列 */
     }
     port_close_upper();
     s_link_restart_pending = 0u;
@@ -1105,12 +1448,13 @@ void net_board_port_stop(uint32_t now_ms)
 
 int net_board_port_online(void)
 {
-    return ((s_tls_started != 0u) && (net_tls_state(&s_tls) == NET_TLS_ESTABLISHED)) ? 1 : 0;
+    return ((net_link_prov_active() == 0) && (s_tls_started != 0u) &&
+            (net_tls_state(&s_tls) == NET_TLS_ESTABLISHED)) ? 1 : 0;
 }
 
 int net_board_port_ready(void)
 {
-    return ((port_business_ready() != 0) &&
+    return ((net_link_prov_active() == 0) && (port_business_ready() != 0) &&
             (net_board_hello_done(&s_board) != 0) &&
             (net_board_synced(&s_board) != 0) &&
             (s_board.stat_sent != 0u)) ? 1 : 0;

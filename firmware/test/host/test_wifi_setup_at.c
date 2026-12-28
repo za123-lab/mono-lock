@@ -348,6 +348,18 @@ static void test_escape_and_cwjap_cwsap(void)
     feed_str(&at, "OK\r\n", now + 4u); /* 结束上一条 */
     CHECK(wifi_setup_at_cwjap(&at, 1, "ap2", "pw2word8", now, 1000u) == WSA_OK);
     CHECK(has_bytes(c.tx, c.tx_len, "AT+CWJAP_DEF=\"ap2\",\"pw2word8\"\r\n"));
+    reset_tx(&c);
+    feed_str(&at, "OK\r\n", now + 5u);
+    /* CWSAP_DEF：用于切 AP 前预置受保护默认热点 */
+    CHECK(wifi_setup_at_cwsap_ex(&at, 1, "SmartLock-1234", "ApPass,99", 6, 3, now, 1000u) == WSA_OK);
+    CHECK(has_bytes(c.tx, c.tx_len,
+                    "AT+CWSAP_DEF=\"SmartLock-1234\",\"ApPass\\,99\",6,3\r\n"));
+    reset_tx(&c);
+    feed_str(&at, "OK\r\n", now + 6u);
+    /* use_def=0 与旧接口等价 */
+    CHECK(wifi_setup_at_cwsap_ex(&at, 0, "s", "12345678", 6, 3, now, 1000u) == WSA_OK);
+    CHECK(has_bytes(c.tx, c.tx_len, "AT+CWSAP_CUR=\"s\",\"12345678\",6,3\r\n"));
+    feed_str(&at, "OK\r\n", now + 7u);
 }
 
 static void test_abort_and_reset(void)

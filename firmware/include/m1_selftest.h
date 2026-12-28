@@ -63,6 +63,31 @@ typedef struct
 void m1_wtest_fill(m1_wtest_t *out);
 size_t m1_wtest_format(char *buf, size_t cap, const m1_wtest_t *s);
 
+/* ---- 路线 A：24C02 0x80..0xBF（A/B 网关槽）读写 + 断电保持核实段（仅 M1_SELFTEST 构建）----
+ * 进入时读 0x80..0xBF 共 64 B 原值：
+ *   - 全 0xFF（空区）：写专属魔数图案→读回校验，保留不还原（等待整板断电）→ eepA=WRITTEN；
+ *   - 已是本魔数（上次写入保留，断电重启后复测）：判定断电保持成功→写 0xFF 清除→ eepA=PERSIST_OK；
+ *   - 非空且非本魔数（已有真实网关记录/其它数据）：只读跳过，绝不擦写 → eepA=SKIP。
+ * 结果另由 h1_tasks 每 5 s 输出一行 "A eepA=<i32> eepAs=<u32>"（与 W 行、M1 行错开）。
+ */
+#define M1_EEPA_SKIP        0   /* 前置不满足（非空且非魔数），只读跳过，未写 */
+#define M1_EEPA_WRITTEN     1   /* 已写入魔数并读回校验，等待断电重启复测 */
+#define M1_EEPA_PERSIST_OK  2   /* 复测：魔数仍在（断电保持成功）且已清除为 0xFF */
+#define M1_EEPA_LINE_MAX    64U
+
+typedef struct
+{
+    int32_t  state;   /* M1_EEPA_* 或负的驱动错误码 */
+    uint32_t sum;     /* 进入时 0x80..0xBF 64 B 原值字节和（低 16 位） */
+} m1_eepa_t;
+
+extern volatile int32_t  g_m1_eepA_state;   /* 0x80..0xBF 核实状态（M1_EEPA_* 或驱动错误码） */
+extern volatile uint32_t g_m1_eepA_sum;     /* 进入时 0x80..0xBF 原值字节和（低 16 位） */
+
+/* 把当前核实观测快照填入结构 / 组装一行 "A ...\r\n"（约定同 m1_report_format）。 */
+void m1_eepa_fill(m1_eepa_t *out);
+size_t m1_eepa_format(char *buf, size_t cap, const m1_eepa_t *s);
+
 /* 把当前观测快照填入报告结构；tick_ms 由调用方传入（便于主机测试与解耦 HAL）。 */
 void m1_selftest_fill(m1_report_t *out, uint32_t tick_ms);
 

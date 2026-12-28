@@ -83,6 +83,7 @@ void h1_start(void)
 /* M1 自检报告行缓冲（仅自检构建；同样由 BSP 拷入静态 DMA 缓冲）。 */
 static char s_m1_line[M1_REPORT_LINE_MAX];
 static char s_w_line[M1_WTEST_LINE_MAX];
+static char s_a_line[M1_EEPA_LINE_MAX];
 #endif
 
 #ifdef M2_KEYPAD
@@ -255,6 +256,23 @@ static void input_task(void *arg)
             if ((wlen > 0U) && (wlen < sizeof(s_w_line)))
             {
                 (void)bsp_uart1_send_heartbeat((const uint8_t *)s_w_line, (uint32_t)wlen);
+            }
+        }
+        /*
+         * 每 5 s 在 W 行之后 500 ms（loopn%500==350）输出一行 "A ..." 路线 A 24C02
+         * 0x80..0xBF 核实结果：eepA=状态（0=跳过/1=已写待断电/2=断电保持成功，负值为错误码）、
+         * eepAs=进入时 64 B 原值字节和。与 M1/W/心跳错开，避免发送缓冲在途被跳过。
+         */
+        if ((loopn >= 350U) && ((loopn % 500U) == 350U))
+        {
+            m1_eepa_t ep;
+            size_t alen;
+
+            m1_eepa_fill(&ep);
+            alen = m1_eepa_format(s_a_line, sizeof(s_a_line), &ep);
+            if ((alen > 0U) && (alen < sizeof(s_a_line)))
+            {
+                (void)bsp_uart1_send_heartbeat((const uint8_t *)s_a_line, (uint32_t)alen);
             }
         }
 #endif

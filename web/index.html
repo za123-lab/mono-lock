@@ -8,6 +8,7 @@
     <meta name="description" content="门序 MONO 联网电子锁管理台：设备总览、远程开锁、人员与凭据、通行记录、告警、考勤与访客通行。" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 28'%3E%3Crect x='4.5' y='2' width='15' height='24' rx='3.6' fill='none' stroke='%23202220' stroke-width='1.8'/%3E%3Ccircle cx='12' cy='16.4' r='2.7' fill='%23F56832'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="./door-alert.css" />
     <!-- 只用系统已装字体族名，不引入外部字体请求（零依赖、离线可用） -->
   </head>
   <body>
@@ -375,6 +376,11 @@
             </section>
 
             <section class="block">
+              <h3 class="block__title">门久开</h3>
+              <div class="alerts door-alert-list" id="door-alert-panel" role="list" aria-live="polite"></div>
+            </section>
+
+            <section class="block">
               <h3 class="block__title">历史失败</h3>
               <p class="scope" id="alerts-summary"></p>
               <div class="timeline" id="alerts-deny-list"></div>
@@ -528,6 +534,10 @@
                 </div>
                 <form class="settings__ctl" id="form-setapw" novalidate>
                   <label class="field">
+                    <span class="field__label">当前口令</span>
+                    <input class="input" id="inp-setapw-cur" type="password" maxlength="128" autocomplete="current-password" placeholder="当前管理员口令" />
+                  </label>
+                  <label class="field">
                     <span class="field__label">新口令（15～64 个字符）</span>
                     <div class="input-wrap">
                       <input class="input" id="inp-setapw" type="password" maxlength="128" autocomplete="new-password" placeholder="新的管理员口令" />
@@ -535,6 +545,10 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.4 12s3.6-6.8 9.6-6.8S21.6 12 21.6 12s-3.6 6.8-9.6 6.8S2.4 12 2.4 12Z" /><circle cx="12" cy="12" r="2.8" /></svg>
                       </button>
                     </div>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">再次确认新口令</span>
+                    <input class="input" id="inp-setapw-confirm" type="password" maxlength="128" autocomplete="new-password" placeholder="重复新管理员口令" />
                   </label>
                   <p class="form-msg" id="setapw-msg" role="alert"></p>
                   <button class="btn btn--primary" type="submit">更新口令</button>

@@ -13,12 +13,13 @@ const replies = {
   MODE: "enabled", USER: "value"
 };
 const integers = new Set(("state cards fingerprints userId page afterPage index offset unixSec " +
-  "afterEventId expireSec maxUses left count code").split(" "));
+  "afterEventId expireSec maxUses left count code refId").split(" "));
 
 function fields(kind, op, args, browser) {
   const [first] = args;
   if (kind === "error") return "code";
   if (kind === "event") {
+    if (op === "ALERT") return "type status refId";
     if (op === "STATE") return "state";
     if (op === "DENY") return "method userId";
     if (op === "UNLOCK") return first === "R" ? "method uid userId" :

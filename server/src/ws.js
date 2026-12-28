@@ -23,6 +23,9 @@ const PRELOGIN_CMDS = new Set(["PING", "STAT"]);
 /** 单条浏览器消息上限（04 §7）。 */
 const MAX_WS_BYTES = 16 * 1024;
 
+/** 改密旧口令复核的一次性授权有效期（短时，04 §7）。 */
+const PWCHANGE_REAUTH_MS = 120_000;
+
 /** 速率限制：每连接每窗口允许的消息数。 */
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX = 120;
@@ -42,6 +45,8 @@ export class BrowserHub {
     this.maintPassword = typeof cfg.maintPassword === "string" && cfg.maintPassword.length ? cfg.maintPassword : null;
     /** 每连接维护口令失败计数（防暴力）。 */
     this._maintFails = new WeakMap();
+    /** 最近一次已发起的 CONFLICT 恢复标识 {gen, conflictAt}：拒绝同连接对同一冲突的重复点击。 */
+    this._lastResolve = null;
 
     /** @type {WebSocketServer|null} */
     this.wss = null;
@@ -151,6 +156,7 @@ export class BrowserHub {
     ws.authed = false;
     ws.sessionToken = null;
     ws.session = null;
+    ws.pwReauth = null;   /* 改密旧口令复核的一次性授权（04 §7），每连接独立 */
     ws.isAlive = true;
     ws.remote = `${req?.socket?.remoteAddress ?? "?"}`;
     ws.windowStart = Date.now();
@@ -181,6 +187,7 @@ export class BrowserHub {
       ws.authed = false;
       ws.sessionToken = null;
       ws.session = null;
+      ws.pwReauth = null;
       this.clients.delete(ws);
       log.info("WS", `浏览器断开（剩 ${this.clients.size}）`);
     });
@@ -188,6 +195,7 @@ export class BrowserHub {
       ws.authed = false;
       ws.sessionToken = null;
       ws.session = null;
+      ws.pwReauth = null;
       this.clients.delete(ws);
     });
   }
@@ -246,6 +254,8 @@ export class BrowserHub {
     switch (msg.type) {
       case "login":
         return this._onLogin(ws, msg);
+      case "reauthPassword":
+        return this._onReauthPassword(ws, msg);
       case "resume":
         return this._onResume(ws, msg);
       case "logout":
@@ -310,6 +320,47 @@ export class BrowserHub {
     this._send(ws, { type: "users", items: this.store.users });
   }
 
+  /**
+   * 改密前旧口令复核（04 §7）：在已登录的当前连接上以旧口令重新 AUTH，
+   * 成功后仅在本连接签发短时、一次性、绑定连接/设备会话代次/当前管理会话的改密授权。
+   * 不做常规登入、不换令牌、不撤销其它会话；SETAPW 时强制消费该授权。
+   */
+  async _onReauthPassword(ws, msg) {
+    const pin = msg.password;
+    if (!adminPassword(pin)) {
+      this._send(ws, { type: "auth", ok: false, msg: "管理员口令需为 15～64 个字符" });
+      return;
+    }
+    if (!this.device.online || !this.device.ready) {
+      this._send(ws, { type: "auth", ok: false, code: 6, msg: "设备未就绪" });
+      return;
+    }
+    if (!this._isSessionValid(ws)) {
+      this._clearWsSession(ws);
+      this._send(ws, { type: "auth", ok: false, code: 8, msg: "会话已失效，请重新登录" });
+      return;
+    }
+    const gen = this.device.connGen;
+    const sessionToken = ws.sessionToken;
+    const session = ws.session;
+    const res = await this.device.send("AUTH", [pin]);
+    // 复核期间会话/链路变更则作废，不签发授权。
+    if (ws.session !== session || ws.sessionToken !== sessionToken ||
+        this.device.connGen !== gen || !this._isSessionValid(ws)) {
+      this._clearWsSession(ws);
+      this._send(ws, { type: "auth", ok: false, code: 8, msg: "会话或链路已变更，请重新登录" });
+      return;
+    }
+    if (!res.ok) {
+      log.warn("WS", `改密旧口令复核失败 code=${res.code}`);
+      this._send(ws, { type: "auth", ok: false, code: res.code, msg: res.msg });
+      return;
+    }
+    ws.pwReauth = { token: sessionToken, gen, expiresAt: Date.now() + PWCHANGE_REAUTH_MS, consumed: false };
+    log.info("WS", "改密旧口令复核通过，签发一次性改密授权");
+    this._send(ws, { type: "auth", ok: true, reauth: true });
+  }
+
   /** 刷新页面或短暂重连：凭未过期的会话令牌恢复当前连接的授权。 */
   _onResume(ws, msg) {
     const token = typeof msg.token === "string" ? msg.token : "";
@@ -369,6 +420,7 @@ export class BrowserHub {
     delete ws.authedAt;
     ws.sessionToken = null;
     ws.session = null;
+    ws.pwReauth = null;
   }
 
   _revokeWsToken(ws) {
@@ -424,6 +476,24 @@ export class BrowserHub {
     ws.authedAt = now;
   }
 
+  /**
+   * 校验并原子消费当前连接的改密一次性授权（04 §7）。
+   * 绑定：当前连接已登录且会话有效、会话令牌一致、设备会话代次未变、未过期、未消费。
+   * 任一不满足即作废并返回 false；本函数在事件循环内同步执行，天然防并发重复提交。
+   */
+  _consumePwChangeAuth(ws) {
+    const a = ws.pwReauth;
+    if (!a || a.consumed) return false;
+    if (Date.now() >= a.expiresAt) { ws.pwReauth = null; return false; }
+    if (a.gen !== this.device.connGen) { ws.pwReauth = null; return false; }
+    if (!ws.authed || !this._isSessionValid(ws) || ws.sessionToken !== a.token) {
+      ws.pwReauth = null;
+      return false;
+    }
+    a.consumed = true; // 原子消费：发送前先消费，失败/断线/重复提交均不得复用
+    return true;
+  }
+
   /** 通用指令转发：先按 04 §7 解码，再映射到设备请求。 */
   async _onCmd(ws, msg) {
     const id = msg.id ?? null;
@@ -453,6 +523,14 @@ export class BrowserHub {
     }
     const prelogin = PRELOGIN_CMDS.has(cmd);
     if (!prelogin && !this._isSessionValid(ws)) return this._staleReply(ws, id);
+
+    // 改密强制旧口令复核：未持有效一次性授权则拒绝，绝不下发设备（04 §3/§7）。
+    if (cmd === "SETAPW" && !this._consumePwChangeAuth(ws)) {
+      log.warn("WS", "拒绝未复核（无有效一次性授权）的 SETAPW");
+      this._send(ws, { type: "reply", id, ok: false, code: 8, msg: "改密前须复核当前口令" });
+      this._send(ws, { type: "error", code: 8, msg: "改密前须复核当前口令" });
+      return;
+    }
 
     let userId;
     if (cmd === "USER" && args[0] === "ADD") {
@@ -583,6 +661,14 @@ export class BrowserHub {
       this._send(ws, { type: "conflictResult", ok: false, code: 8, msg: "未授权（需管理员会话或本地维护口令）" });
       return;
     }
+    // 连接代次 + 本次冲突标识校验：拒绝同连接对同一未解决冲突的重复点击（docs/42 §3.A）。
+    const gen = this.device.connGen;
+    const conflictAt = this.device.lastConflictAt ?? null;
+    if (this._lastResolve && this._lastResolve.gen === gen && this._lastResolve.conflictAt === conflictAt &&
+        !this.device.ready) {
+      this._send(ws, { type: "conflictResult", ok: false, code: 1, msg: "同一冲突已在恢复中，请勿重复提交" });
+      return;
+    }
     if (this.device.syncError !== "CONFLICT") {
       this._send(ws, { type: "conflictResult", ok: false, code: 1, msg: "当前无记录缺口" });
       return;
@@ -590,6 +676,7 @@ export class BrowserHub {
     const gap = { afterId: this.device.lastConflictAfter ?? null, at: this.device.lastConflictAt ?? null };
     const mode = sessionOk ? "admin" : "maintenance";
     const started = this.device.resyncFromZero();
+    if (started) this._lastResolve = { gen, conflictAt };
     log.warn("WS", `CONFLICT 恢复（${mode}）：${started ? "已发起从 0 重拉" : "设备未就绪"} 缺口=${JSON.stringify(gap)}`);
     this._send(ws, {
       type: "conflictResult", ok: started, mode, gap,
@@ -711,6 +798,9 @@ export class BrowserHub {
         ready: Boolean(msg.ready),
         synced: Boolean(msg.synced),
         syncError: msg.syncError ?? null,
+        // 缺口诊断（docs/42 §3.C）：未登录登录页也显示失败起点/时间/待新事件，不含敏感数据。
+        conflict: msg.conflict ?? null,
+        recovering: Boolean(msg.recovering),
       })
       : null;
     for (const ws of this.clients) {

@@ -192,6 +192,31 @@ run_case test_fp_auth_admin -DLOCK_INTEG \
 run_case test_lock_iface \
     "${ROOT}/firmware/test/host/test_lock_iface.c"
 
+# 管理员改密：lock_access 摘要字段序列化/反序列化/旧快照兼容
+echo "[native] running lock_access admin cred tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -Wno-unused-function -DLOCK_ACCESS_HOST_TEST \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/app/lock_access.c" \
+    "${ROOT}/firmware/test/host/test_lock_access_admin_cred.c" \
+    -o "${BUILD_DIR}/test_lock_access_admin_cred${EXE_SUFFIX}"
+"${BUILD_DIR}/test_lock_access_admin_cred${EXE_SUFFIX}"
+
+# 管理员改密：net_board 口令策略（15~64 码点，禁纯空白/控制符/无效 UTF-8）白盒单测
+echo "[native] running net_board SETAPW policy tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -Wno-unused-function -DLOCK_INTEG \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/test/host/test_net_board_setapw.c" \
+    -o "${BUILD_DIR}/test_net_board_setapw${EXE_SUFFIX}"
+"${BUILD_DIR}/test_net_board_setapw${EXE_SUFFIX}"
+
+# 门久开 ALERT 事件编码（active/recovered/refId/不可信 ts/非法 status 拒绝；真实 C 编码）
+echo "[native] running net_board ALERT encode tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -Wno-unused-function -DLOCK_INTEG \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/test/host/test_net_board_alert.c" \
+    -o "${BUILD_DIR}/test_net_board_alert${EXE_SUFFIX}"
+"${BUILD_DIR}/test_net_board_alert${EXE_SUFFIX}"
+
 # M2 RFID：MFRC522 驱动核（假 SPI 模型）、卡在场状态机、报告行格式化
 run_case test_rc522 \
     "${ROOT}/firmware/src/drivers/rc522.c" \
@@ -277,3 +302,11 @@ echo "[native] running lock_integ event time tests ..."
     "${ROOT}/firmware/test/host/test_lock_integ_event_time.c" \
     -o "${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"
 "${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"
+
+# v0.5.0 P1 手机配网：wifi_setup_at/http/store/page/主状态机 主机测试
+echo "[native] running wifi-setup host tests ..."
+bash "${ROOT}/tools/run-wifi-setup-tests.sh"
+
+# v0.5.0 P1 配网后 STA 恢复：net_esp_sta“ESP 自身凭据模式”（use_esp_cred=1）
+echo "[native] running net_esp_sta ESP-credential host tests ..."
+bash "${ROOT}/tools/run-net-esp-cred-test.sh"

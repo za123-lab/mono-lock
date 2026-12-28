@@ -282,7 +282,7 @@ int rtos_admin_submit(const rtos_admin_req_t *req)
         return RTOS_ADMIN_LINK_ERR_ARG;
     }
     if ((req->op < (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) ||
-        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_CLR) ||
+        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_PASSWORD_SET) ||
         (req->session_id == 0u))
     {
         g_rtos_admin_req_reject++;
@@ -318,6 +318,16 @@ int rtos_admin_submit(const rtos_admin_req_t *req)
     if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_MODE_PEEK_SET)
     {
         if (req->flag > 1u)
+        {
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
+        }
+    }
+    if (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_PASSWORD_SET)
+    {
+        /* 改密：仅接受固定长度摘要（salt16/hash32）与合法迭代次数，拒绝脏数据入队。 */
+        if ((req->salt_len != 16u) || (req->hash_len != 32u) ||
+            (req->iterations == 0u) || (req->iterations > 1000000u))
         {
             g_rtos_admin_req_reject++;
             return RTOS_ADMIN_LINK_ERR_ARG;
@@ -651,6 +661,13 @@ void rtos_admin_input_poll(uint32_t now_ms)
         break;
     case LOCK_INTEG_ADMIN_OP_TEMP_CLR:
         rc = lock_integ_admin_temp_clear(req.session_id);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_PASSWORD_SET:
+        rc = lock_integ_admin_cred_store(req.session_id, req.salt, req.salt_len,
+                                         req.hash, req.hash_len, req.iterations);
+        memset(req.hash, 0, sizeof(req.hash));
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
                                RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;

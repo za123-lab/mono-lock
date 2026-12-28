@@ -602,6 +602,8 @@ static void scenario_s9_alert_dnd(void)
     sim_store_set_enabled(1);
     sim_store_fail_writes(0);
     sim_reset();
+    sim_door_raw(1u);      /* 关门并等去抖稳定：门久开按新整机 5 s 阈值，准备阶段不得误触发 */
+    sim_advance_ms(100u);
     sim_flush_events();
 
     /* 夜间 23:00 AUTO 勿扰：错误 PIN 仍拒绝并计数，但语音被静音（voice 保持 WELCOME=8）。 */
@@ -626,17 +628,42 @@ static void scenario_s9_alert_dnd(void)
     voice_ok = s.last_voice;
     chk("S9 日间错误 PIN 恢复提示语音", voice_ok == (int)TTS_ID_DENIED);
 
-    /* 门久开：保持开门 >=30 s 只产生门久开告警，不增加认证事件条数（不塞 05 窗口）。 */
+    /* 门久开：整机阈值 5 s 首次产生 active，其后每 30 s 提醒不再分配事件号（docs/04 §4.2）。
+     * 门久开以 ALERT 事件写入 05 窗口用于断网回放，但不得计为认证 UNLOCK/DENY（认证结果计数不变）。 */
     sim_advance_ms(2200u);
     sim_flush_events();
     ev_before = (int)lock_integ_event_count();
     sim_door_raw(0u);
-    sim_advance_ms(30100u);
+    sim_advance_ms(4900u);  /* 未到 5 s：不产生告警 */
+    sim_flush_events();
+    chk("S9 开门不足 5 s 不产生门久开告警",
+        (sim_uart_log_contains("AL ev=DOOR_LONG_RECORD") == 0) &&
+        ((int)lock_integ_event_count() == ev_before));
+    sim_advance_ms(200u);   /* 越过 5 s 阈值 */
     sim_flush_events();
     chk("S9 门久开告警走 AL 脱敏行",
         sim_uart_log_contains("AL ev=DOOR_LONG_RECORD") != 0);
-    chk("S9 门久开告警不写入 05 认证事件窗口",
-        (int)lock_integ_event_count() == ev_before);
+    sim_advance_ms(30000u); /* 约第 35 s 再次提醒，但不再新增事件号 */
+    sim_flush_events();
+    chk("S9 门久开 30 s 提醒不重复建档",
+        ((int)lock_integ_event_count() == ev_before + 1) &&
+        (sim_uart_log_contains("AL ev=REMIND") != 0));
+    {
+        lock_event_t le;
+        int added = (int)lock_integ_event_count() - ev_before;
+        int is_active_alert = 0;
+
+        memset(&le, 0, sizeof(le));
+        if ((added >= 1) &&
+            (lock_integ_event_peek_at(lock_integ_event_count() - 1u, &le) == 0))
+        {
+            is_active_alert = lock_event_is_door_long(&le) &&
+                              (lock_event_door_long_recovered(&le) == 0);
+        }
+        chk("S9 门久开以 ALERT door_long active 写入 05 窗口（不计认证 UNLOCK/DENY）",
+            (added == 1) && (is_active_alert != 0) &&
+            (lock_integ_event_result_count(LOCK_EVENT_RESULT_OK) == 0u));
+    }
 }
 
 /* S10：05 事件与开锁裁决对账（通知入队失败、03 桥窗口忽略、只读 peek 对账）。 */
@@ -867,6 +894,8 @@ static void scenario_s11_rfid_uid_record(void)
 
     /* A. 前导零 4 字节卡 + 非零人员归属 + 持续贴卡抑制 + 移开再贴 */
     sim_reset();
+    sim_door_raw(1u);      /* 关门并等去抖稳定：本组只核对刷卡事件，避免 5 s 门久开告警混入计数 */
+    sim_advance_ms(100u);
     sim_flush_events();
     chk("S11-A 建人员 4242 成功", lock_integ_user_add_with_id(4242u, "User4242") == 0);
     chk("S11-A 登记前导零 4 字节卡成功", lock_integ_card_add_uid(CARD_LEAD4, 4u, 4242u) == 0);
@@ -906,6 +935,8 @@ static void scenario_s11_rfid_uid_record(void)
 
     /* B. 7 字节与 10 字节卡端到端（integ_rfid → integ_attempt → 事件窗口） */
     sim_reset();
+    sim_door_raw(1u);      /* 关门并等去抖稳定：跨 5 s 授权窗时避免门久开告警混入事件索引 */
+    sim_advance_ms(100u);
     sim_flush_events();
     (void)lock_integ_user_add_with_id(4242u, "User4242");
     chk("S11-B 登记 7 字节卡成功", lock_integ_card_add_uid(CARD_UID7, 7u, 4242u) == 0);

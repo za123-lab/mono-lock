@@ -26,6 +26,19 @@
  *   [16..29] 保留 0
  *   [30..31] CRC16-CCITT (0x1021, init 0xFFFF) over 固定字段区 [4..29]，LE
  *           （不含 [0..3] 魔数/版本/提交标记，故最后单字节提交有效标记不改变 CRC）
+ *
+ * 【新增字段 / 命令扩展方法（批量添加）】
+ *   本记录只持久化“网关 IPv4 + 端口 + network_configured + version/seq/CRC”，路由器 WiFi 口令
+ *   一律不落 STM32（只存 ESP Flash 的 CWJAP_DEF）。如需新增持久化字段（例如网关主机名、
+ *   SSID 指纹、备用端口、策略位），按以下步骤批量扩展、保持向后兼容：
+ *     1) 在预留区 [15..29] 内分配新字段的固定偏移与长度，并在 encode_rec()/decode_rec()
+ *        同步加入写入/读回（decode 侧对旧记录缺失字段给默认值）；
+ *     2) 升级 version([2]) 并保留旧版本读取分支（旧记录 version != 新→按迁移或视为无效）；
+ *     3) CRC 覆盖区间 [4..29] 保持不变则新字段自动纳入校验；若字段需越过 [29]，须同步调整
+ *        WIFI_SETUP_SLOT_SIZE 与 CRC 区间，但 A 槽(0x80)/B 槽(0xA0)/提交位 [3] 语义不变；
+ *     4) 配网页表单（wifi_setup_page.h 的 host/port/ssid/password/keepMode 控件）、
+ *        wifi_setup_http.c 的字段解析（form_get("host"/"port"/…)）、wifi_setup.c 的
+ *        pending_* 与 do_save_and_finish 提交参数，三处一并批量添加；并同步 docs/04 附录。
  */
 #ifndef WIFI_SETUP_STORE_H
 #define WIFI_SETUP_STORE_H

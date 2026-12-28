@@ -40,7 +40,8 @@ typedef enum
     TTS_ID_UNLOCKED = 6,      /* 门已打开 */
     TTS_ID_ERROR = 7,         /* 系统故障 */
     TTS_ID_WELCOME = 8,       /* 欢迎使用 */
-    TTS_ID_COUNT = 9          /* 有效 ID 个数统计（非提示） */
+    TTS_ID_DOOR_AJAR = 9,     /* 门未关，请关门（门久开主动语音提示） */
+    TTS_ID_COUNT = 10         /* 有效 ID 个数统计（非提示） */
 } tts_id_t;
 
 /* 一条固定提示：GBK 字节 + 长度 + 建议播报间隔（毫秒）。 */

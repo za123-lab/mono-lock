@@ -44,4 +44,31 @@ int net_auth_verify_pbkdf2_sha256(const net_auth_cfg_t *cfg,
     return (diff == 0u) ? 1 : 0;
 }
 
+int net_auth_derive_pbkdf2_sha256(const uint8_t *salt, uint8_t salt_len, uint32_t iterations,
+                                  const char *password, size_t len,
+                                  uint8_t out[NET_AUTH_HASH_MAX])
+{
+    int rc;
+
+    if ((salt == NULL) || (password == NULL) || (out == NULL) ||
+        (salt_len == 0u) || (salt_len > NET_AUTH_SALT_MAX) ||
+        (iterations == 0u) || (iterations > 1000000u))
+    {
+        if (out != NULL) { memset(out, 0, NET_AUTH_HASH_MAX); }
+        return NET_AUTH_ERR_ARG;
+    }
+    memset(out, 0, NET_AUTH_HASH_MAX);
+    rc = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256,
+                                       (const unsigned char *)password, len,
+                                       salt, (size_t)salt_len,
+                                       (unsigned int)iterations,
+                                       (uint32_t)NET_AUTH_HASH_MAX, out);
+    if (rc != 0)
+    {
+        memset(out, 0, NET_AUTH_HASH_MAX);
+        return NET_AUTH_ERR_ARG;
+    }
+    return 1;
+}
+
 #endif /* LOCK_INTEG || NET_HOST_TEST */

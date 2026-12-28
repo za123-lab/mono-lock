@@ -461,6 +461,17 @@ lock_access_rc_t lock_access_serialize(const lock_access_t *acc, char *buf,
                  (unsigned)acc->pin_set, (unsigned long)acc->pin_bound_user,
                  (unsigned)acc->peek_enabled, (unsigned)plen);
     if (n > 0) { p = ap_str(buf, cap, p, tmp); }
+    /* 管理员摘要（独立于普通 PIN；ASET=0 表示未持久化，回退编译期配对配置）。
+     * 固定写出 4 行，使新快照始终携带摘要；旧固件不识别这些行 → 判格式错误 fail-closed，防止降级回默认口令。 */
+    hex_to_str(acc->admin_salt, LOCK_ACCESS_ADMIN_SALT_LEN, hex);
+    n = snprintf(tmp, sizeof(tmp), "AS %s\n", hex);
+    if (n > 0) { p = ap_str(buf, cap, p, tmp); }
+    hex_to_str(acc->admin_hash, LOCK_ACCESS_ADMIN_HASH_LEN, hex);
+    n = snprintf(tmp, sizeof(tmp), "AH %s\n", hex);
+    if (n > 0) { p = ap_str(buf, cap, p, tmp); }
+    n = snprintf(tmp, sizeof(tmp), "AI %lu\nASET %u\n",
+                 (unsigned long)acc->admin_iter, (unsigned)((acc->admin_set != 0u) ? 1u : 0u));
+    if (n > 0) { p = ap_str(buf, cap, p, tmp); }
 
     for (i = 0u; i < acc->used_count; i++)
     {
@@ -610,6 +621,29 @@ static int parse_line(lock_access_t *acc, const char *line, int legacy)
             return -1;
         }
         acc->pin_len = (uint8_t)plen;
+        return 0;
+    }
+    /* 管理员摘要（LA2 起可选；旧快照无这些行 → admin_set 保持 0，回退编译期默认）。 */
+    if (strncmp(line, "ASET ", 5u) == 0)
+    {
+        q = line + 5;
+        acc->admin_set = (uint8_t)((parse_u32_field(&q) != 0u) ? 1u : 0u);
+        return 0;
+    }
+    if (strncmp(line, "AS ", 3u) == 0)
+    {
+        parse_hex_bytes(line + 3, acc->admin_salt, LOCK_ACCESS_ADMIN_SALT_LEN);
+        return 0;
+    }
+    if (strncmp(line, "AH ", 3u) == 0)
+    {
+        parse_hex_bytes(line + 3, acc->admin_hash, LOCK_ACCESS_ADMIN_HASH_LEN);
+        return 0;
+    }
+    if (strncmp(line, "AI ", 3u) == 0)
+    {
+        q = line + 3;
+        acc->admin_iter = parse_u32_field(&q);
         return 0;
     }
 
@@ -834,6 +868,51 @@ void lock_access_admin_set_online(lock_access_t *acc, int online)
 int lock_access_admin_is_online(const lock_access_t *acc)
 {
     return (acc != NULL) && (acc->admin_online != 0u);
+}
+
+lock_access_rc_t lock_access_admin_cred_get(const lock_access_t *acc,
+    uint8_t salt[LOCK_ACCESS_ADMIN_SALT_LEN], uint8_t *salt_len,
+    uint8_t hash[LOCK_ACCESS_ADMIN_HASH_LEN], uint8_t *hash_len,
+    uint32_t *iterations, int *is_set)
+{
+    if (acc == NULL)
+    {
+        return LOCK_ACCESS_ERR_ARG;
+    }
+    if (acc->admin_set == 0u)
+    {
+        if (is_set != NULL) { *is_set = 0; }
+        return LOCK_ACCESS_OK; /* 未持久化：不改写输出，由上层回退编译期默认 */
+    }
+    if (salt != NULL) { memcpy(salt, acc->admin_salt, LOCK_ACCESS_ADMIN_SALT_LEN); }
+    if (salt_len != NULL) { *salt_len = (uint8_t)LOCK_ACCESS_ADMIN_SALT_LEN; }
+    if (hash != NULL) { memcpy(hash, acc->admin_hash, LOCK_ACCESS_ADMIN_HASH_LEN); }
+    if (hash_len != NULL) { *hash_len = (uint8_t)LOCK_ACCESS_ADMIN_HASH_LEN; }
+    if (iterations != NULL) { *iterations = acc->admin_iter; }
+    if (is_set != NULL) { *is_set = 1; }
+    return LOCK_ACCESS_OK;
+}
+
+lock_access_rc_t lock_access_admin_cred_set(lock_access_t *acc,
+    const uint8_t *salt, uint8_t salt_len,
+    const uint8_t *hash, uint8_t hash_len, uint32_t iterations)
+{
+    if ((acc == NULL) || (salt == NULL) || (hash == NULL))
+    {
+        return LOCK_ACCESS_ERR_ARG;
+    }
+    if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
+    if ((salt_len != (uint8_t)LOCK_ACCESS_ADMIN_SALT_LEN) ||
+        (hash_len != (uint8_t)LOCK_ACCESS_ADMIN_HASH_LEN) ||
+        (iterations == 0u) || (iterations > 1000000u))
+    {
+        return LOCK_ACCESS_ERR_ARG;
+    }
+    memcpy(acc->admin_salt, salt, LOCK_ACCESS_ADMIN_SALT_LEN);
+    memcpy(acc->admin_hash, hash, LOCK_ACCESS_ADMIN_HASH_LEN);
+    acc->admin_iter = iterations;
+    acc->admin_set = 1u;
+    return LOCK_ACCESS_OK;
 }
 
 /* ------------------------------------------------------------------ */

@@ -26,7 +26,8 @@
 #define WIFI_SETUP_KEY_DEBOUNCE_MS 20u
 #define WIFI_SETUP_WINDOW_MS      300000u
 #define WIFI_SETUP_TOKEN_HEX_LEN  32u     /* 16 字节随机 → 32 hex */
-#define WIFI_SETUP_RESP_MAX       14000u  /* HTTP 响应缓冲（含页面正文） */
+#define WIFI_SETUP_RESP_HEAD_MAX  384u    /* 响应头/简单响应缓冲（固定小缓冲，不再整页缓存） */
+#define WIFI_SETUP_SEND_CHUNK     512u    /* 流式发送分块（须在 AT 异步发送期间保持有效；兼顾 RAM 余量） */
 
 typedef enum
 {
@@ -156,9 +157,15 @@ typedef struct
     uint8_t  have_client;
     uint8_t  busy_client;         /* 已有活动表单连接 */
     uint32_t conn_start_ms;       /* 当前请求开始时间（用于 5 s 超时） */
-    char     resp_buf[WIFI_SETUP_RESP_MAX];
+    /*
+     * 响应流式发送（RAM 预算）：resp_head 仅存响应头（简单响应时头+正文同处此缓冲，resp_head_len=0）；
+     * 页面正文不整页缓存，发送时按 resp_off 用 wifi_setup_page_render_range() 渲染进 resp_chunk_buf。
+     */
+    char     resp_head[WIFI_SETUP_RESP_HEAD_MAX];
+    size_t   resp_head_len;       /* >0：头部长度，其后为页面流；0：resp_len 全部在 resp_head 内 */
     size_t   resp_len;
     size_t   resp_off;
+    char     resp_chunk_buf[WIFI_SETUP_SEND_CHUNK];
     uint8_t  resp_link;
     uint8_t  resp_active;
     uint8_t  pending_action;      /* 0=none,1=configure,2=cancel */

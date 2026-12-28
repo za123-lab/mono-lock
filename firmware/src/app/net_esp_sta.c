@@ -92,23 +92,40 @@ static int cfg_valid(const net_esp_sta_cfg_t *cfg)
 {
     size_t n;
 
-    if ((cfg == NULL) || (cfg->ssid == NULL) || (cfg->gateway_host == NULL))
+    if ((cfg == NULL) || (cfg->gateway_host == NULL))
     {
         return 0;
     }
-    n = strlen(cfg->ssid);
-    if ((n == 0u) || (n > 31u))
+    if (cfg->use_esp_cred != 0u)
     {
-        return 0;
+        /* 凭据仅存 ESP Flash：不下发 CWJAP，ssid/password 允许 NULL 或 ""，仅要求不超长。 */
+        n = (cfg->ssid != NULL) ? strlen(cfg->ssid) : 0u;
+        if (n > 31u)
+        {
+            return 0;
+        }
+        n = (cfg->password != NULL) ? strlen(cfg->password) : 0u;
+        if (n > 64u)
+        {
+            return 0;
+        }
     }
-    if (cfg->password == NULL)
+    else
     {
-        return 0;
-    }
-    n = strlen(cfg->password);
-    if ((n != 0u) && ((n < 8u) || (n > 64u)))
-    {
-        return 0;
+        if ((cfg->ssid == NULL) || (cfg->password == NULL))
+        {
+            return 0;
+        }
+        n = strlen(cfg->ssid);
+        if ((n == 0u) || (n > 31u))
+        {
+            return 0;
+        }
+        n = strlen(cfg->password);
+        if ((n != 0u) && ((n < 8u) || (n > 64u)))
+        {
+            return 0;
+        }
     }
     n = strlen(cfg->gateway_host);
     if ((n == 0u) || (n > 63u))
@@ -174,6 +191,28 @@ static void schedule_backoff(net_esp_sta_t *sta, uint32_t now_ms)
     sta->link_lost = 0u;
     esp_at_abort_cmd(&sta->esp);
     esp_at_reset_parser(&sta->esp);
+    set_state(sta, NET_ESP_STA_BACKOFF);
+}
+
+/*
+ * ESP 自身凭据模式（配网后）：ESP 已 CWAUTOCONN 自动入网，STA 尚未拿到 IP 时按 retry_min_ms
+ * 周期回到 PROBING 重新 CIFSR，绝不发送 CWJAP（STM32 无路由器口令），也不把未拿到 IP 当成功。
+ */
+static void wait_esp_join(net_esp_sta_t *sta, uint32_t now_ms)
+{
+    uint32_t delay = (sta->cfg.retry_min_ms != 0u) ? sta->cfg.retry_min_ms : 1000u;
+
+    sta->next_retry_ms = now_ms + delay;
+    sta->step = 0u;
+    sta->waiting = 0u;
+    sta->cmd_done = 0u;
+    sta->link_lost = 0u;
+    esp_at_abort_cmd(&sta->esp);
+    esp_at_reset_parser(&sta->esp);
+    if ((sta->state == NET_ESP_STA_ONLINE) && (sta->cb.on_tcp != NULL))
+    {
+        sta->cb.on_tcp(sta->cb.user, 0);
+    }
     set_state(sta, NET_ESP_STA_BACKOFF);
 }
 
@@ -310,16 +349,34 @@ static void on_step_ok(net_esp_sta_t *sta, uint32_t now_ms)
             notify_ip(sta);
             sta->state = NET_ESP_STA_TCP;
             sta->step = 0u;
+            start_step(sta, now_ms);
+        }
+        else if (sta->cfg.use_esp_cred != 0u)
+        {
+            /* 凭据在 ESP Flash：等待 ESP 自身自动入网，不进入 JOINING、不下发 CWJAP。 */
+            wait_esp_join(sta, now_ms);
+        }
+        else if (sta->grace_left > 0u)
+        {
+            /* 换网后断电重启：先给 ESP Flash 已存凭据自动入网的机会，用完宽限再回退本地 CWJAP。 */
+            sta->grace_left--;
+            wait_esp_join(sta, now_ms);
         }
         else
         {
             sta->state = NET_ESP_STA_JOINING;
             sta->step = 0u;
+            start_step(sta, now_ms);
         }
-        start_step(sta, now_ms);
         break;
 
     case NET_ESP_STA_JOINING:
+        if (sta->cfg.use_esp_cred != 0u)
+        {
+            /* 防御性：ESP 凭据模式不得发送 CWJAP。 */
+            wait_esp_join(sta, now_ms);
+            break;
+        }
         sta->state = NET_ESP_STA_GETTING_IP;
         sta->step = 0u;
         start_step(sta, now_ms);
@@ -368,6 +425,7 @@ int net_esp_sta_init(net_esp_sta_t *sta, const net_esp_sta_cfg_t *cfg, const net
     sta->cb = *cb;
     sta->state = NET_ESP_STA_PROBING;
     sta->retry_ms = cfg->retry_min_ms;
+    sta->grace_left = (cfg->use_esp_cred != 0u) ? 0u : cfg->esp_grace_retries;
 
     memset(&io, 0, sizeof(io));
     io.write = sta_write;

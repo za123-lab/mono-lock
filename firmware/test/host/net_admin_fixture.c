@@ -100,6 +100,29 @@ static int parse_hex_uid(const char *hex, uint8_t *out, uint8_t *len)
     return 1;
 }
 
+static int hexval_c(char c)
+{
+    if ((c >= '0') && (c <= '9')) { return c - '0'; }
+    if ((c >= 'A') && (c <= 'F')) { return c - 'A' + 10; }
+    if ((c >= 'a') && (c <= 'f')) { return c - 'a' + 10; }
+    return -1;
+}
+
+static int parse_hex_fixed(const char *hex, uint8_t *out, size_t n)
+{
+    size_t i;
+
+    if ((hex == NULL) || (strlen(hex) != n * 2u)) { return 0; }
+    for (i = 0u; i < n; i++)
+    {
+        int hi = hexval_c(hex[i * 2u]);
+        int lo = hexval_c(hex[i * 2u + 1u]);
+        if ((hi < 0) || (lo < 0)) { return 0; }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
 static void emit_event(const lock_event_t *ev)
 {
     char json[420];
@@ -198,7 +221,7 @@ static void handle_line(char *line)
             {
                 g_session_id++;
             }
-            sim_admin_bind_stub_mask(g_session_id, 0x7FFEu); /* op1..14 全部管理操作 */
+            sim_admin_bind_stub_mask(g_session_id, 0xFFFEu); /* op1..15 全部管理操作（含 op15 改密） */
             printf("#C {\"ok\":1,\"session\":%" PRIu32 "}\n", g_session_id);
         }
     }
@@ -355,6 +378,53 @@ static void handle_line(char *line)
         else
         {
             puts("#C {\"rc\":-1}");
+        }
+    }
+    else if (strcmp(cmd, "SETAPW") == 0)
+    {
+        unsigned long sid = 0ul;
+        unsigned long iter = 0ul;
+        char salt_hex[64];
+        char hash_hex[128];
+        uint8_t salt[LOCK_ACCESS_ADMIN_SALT_LEN];
+        uint8_t hash[LOCK_ACCESS_ADMIN_HASH_LEN];
+
+        if ((sscanf(line, "%*s %lu %63s %127s %lu", &sid, salt_hex, hash_hex, &iter) == 4) &&
+            parse_hex_fixed(salt_hex, salt, LOCK_ACCESS_ADMIN_SALT_LEN) &&
+            parse_hex_fixed(hash_hex, hash, LOCK_ACCESS_ADMIN_HASH_LEN) &&
+            (iter >= 1ul) && (iter <= 1000000ul))
+        {
+            /* 走真实管理入口：会话守卫 + 落盘（失败回滚）。夹具用预置摘要，不涉及 mbedtls。 */
+            int rc = lock_integ_admin_cred_store((uint32_t)sid, salt,
+                        (uint8_t)LOCK_ACCESS_ADMIN_SALT_LEN, hash,
+                        (uint8_t)LOCK_ACCESS_ADMIN_HASH_LEN, (uint32_t)iter);
+            printf("#C {\"rc\":%d}\n", rc);
+        }
+        else
+        {
+            puts("#C {\"rc\":-1}");
+        }
+    }
+    else if (strcmp(cmd, "ADMIN_CRED") == 0)
+    {
+        uint8_t s[LOCK_ACCESS_ADMIN_SALT_LEN];
+        uint8_t h[LOCK_ACCESS_ADMIN_HASH_LEN];
+        uint8_t sl = 0u;
+        uint8_t hl = 0u;
+        uint32_t it = 0u;
+        int set = 0;
+
+        memset(s, 0, sizeof(s));
+        memset(h, 0, sizeof(h));
+        (void)lock_access_admin_cred_get(&s_access, s, &sl, h, &hl, &it, &set);
+        if (set != 0)
+        {
+            printf("#C {\"set\":1,\"iter\":%lu,\"hash\":\"%02X%02X%02X%02X\"}\n",
+                   (unsigned long)it, h[0], h[1], h[2], h[3]);
+        }
+        else
+        {
+            puts("#C {\"set\":0,\"iter\":0,\"hash\":\"\"}");
         }
     }
     else if (strcmp(cmd, "USER_ADD") == 0)

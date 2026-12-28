@@ -244,6 +244,7 @@ int lock_alert_port_events_label(uint16_t events, char *buf, size_t cap)
     } while (0)
 
     if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECORD) != 0u) { LA_PORT_APPEND("DOOR_LONG_RECORD"); }
+    if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER) != 0u) { LA_PORT_APPEND("DOOR_LONG_RECOVER"); }
     if ((events & (uint16_t)LOCK_ALERT_EV_DOOR_REMIND) != 0u)      { LA_PORT_APPEND("REMIND"); }
     if ((events & (uint16_t)LOCK_ALERT_EV_LOCKOUT_ALARM) != 0u)    { LA_PORT_APPEND("LOCKOUT_ALARM"); }
 

@@ -67,8 +67,11 @@ int main(void)
 
     sim_store_set_enabled(1);
 
-    /* 1) 冷启动未校时：PIN 成功事件时间为未知，不写单调毫秒。 */
+    /* 1) 冷启动未校时：PIN 成功事件时间为未知，不写单调毫秒。
+     * 先关门并等去抖稳定：整机门久开 5 s 阈值会在 5.1 s 等待期写入 ALERT 事件，干扰本组事件索引。 */
     sim_reset();
+    sim_door_raw(1u);
+    sim_advance_ms(100u);
     sim_flush_events();
     type_pin_hash("123456");
     sim_flush_events();

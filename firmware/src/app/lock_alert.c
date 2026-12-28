@@ -265,7 +265,12 @@ void lock_alert_tick(lock_alert_t *a, const lock_alert_in_t *in, lock_alert_out_
     }
     else
     {
-        /* 关门：清除久开提醒与黄灯，停止久开蜂鸣；不触碰锁定状态。 */
+        /* 关门：本次久开若已产生记录，则本拍产生一次恢复边沿（每次开门至多一次，见 docs/04 §4.2
+         * ALERT）；再清除久开提醒、黄灯与蜂鸣。锁定状态不受影响。 */
+        if (a->long_open_recorded != 0u)
+        {
+            events |= (uint16_t)LOCK_ALERT_EV_DOOR_LONG_RECOVER;
+        }
         if (a->beep_owner == (uint8_t)LOCK_ALERT_BEEP_DOOR_LONG)
         {
             la_beep_stop(a);

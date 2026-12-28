@@ -1,0 +1,114 @@
+/* door-alert.css —— 门久开告警列表（门序 MONO · 细线行，非卡片）
+ * 对齐 docs/40 §3：取消嵌套卡片 / 彩色图标底座 / 重复状态胶囊；
+ * 告警为「一行原因、细线分隔」，与现有 .alert / .issue-line 同风格。
+ * 全部走项目 design token（web/styles.css :root），不写魔法值。 */
+
+.door-alert-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.door-alert-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line, #e0ded8);
+}
+
+.door-alert-row:first-child {
+  padding-top: 0;
+}
+
+.door-alert-row:last-child {
+  border-bottom: 0;
+}
+
+/* 状态点：仅作辅助标识，状态另有文字，不单靠颜色传意 */
+.door-alert-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  align-self: center;
+  transform: translateY(1px);
+  background: var(--ink-3, #6b6d6a);
+}
+
+.door-alert-row--active .door-alert-dot {
+  background: var(--danger, #c94238);
+}
+
+.door-alert-row--recovered .door-alert-dot {
+  background: var(--ok, #27836a);
+}
+
+.door-alert-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.door-alert-kind {
+  font-weight: 600;
+  color: var(--ink, #202220);
+}
+
+.door-alert-row--active .door-alert-kind {
+  color: var(--danger-ink, #a8352c);
+}
+
+.door-alert-row--recovered .door-alert-kind {
+  color: var(--ink-2, #4a4c4a);
+}
+
+.door-alert-status {
+  color: var(--ink-2, #4a4c4a);
+}
+
+.door-alert-row--active .door-alert-status {
+  color: var(--danger-ink, #a8352c);
+}
+
+.door-alert-row--recovered .door-alert-status {
+  color: var(--ok-ink, #1f6b57);
+}
+
+.door-alert-time {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-sm, 14px);
+  color: var(--ink-3, #6b6d6a);
+  white-space: nowrap;
+}
+
+.door-alert-pending {
+  color: var(--ink-3, #6b6d6a);
+  font-size: var(--type-xs, 13px);
+}
+
+.door-alert-empty {
+  color: var(--ink-3, #6b6d6a);
+  padding: 4px 0;
+  font-size: var(--type-sm, 14px);
+}
+
+/* 窄屏：时间换到第二行，只读无按钮 */
+@media (max-width: 560px) {
+  .door-alert-row {
+    grid-template-columns: 14px minmax(0, 1fr);
+  }
+
+  .door-alert-time {
+    grid-column: 2;
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .door-alert-dot {
+    transition: none;
+  }
+}

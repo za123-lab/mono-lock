@@ -82,7 +82,9 @@ function fpList(args) {
 const events = {
   STATE:[[state]], CARDADD:[["OK",uid],["FAIL",/^(?:[1-9]|1[0-5])$/]], FPADD:[["OK",page],["FAIL",/^(?:[1-9]|1[0-5])$/]],
   UNLOCK:[[/^[PUT]$/],[/^[PUT]$/,person],["R",uid],["R",uid,person],["F",page],["F",page,person]],
-  DENY:[[/^[PRFUT]$/,person]]
+  DENY:[[/^[PRFUT]$/,person]],
+  // ALERT（docs/04 §4.2）：type,status[,refId]；active 无 refId，recovered 必带触发事件号
+  ALERT:[[/^door_long$/,/^active$/],[/^door_long$/,/^recovered$/,safeDecimal]]
 };
 const results = {
   HELLO:[[seconds]], STAT:[[state,num(256),num(1000)]], CARDS:[[num(256)]], CARD:[[uid],[uid,person]],

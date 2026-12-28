@@ -4,6 +4,7 @@ import { adminPassword, lockPinValid, LOCK_PIN_DEFAULT_LEN } from "./contract.mj
 import { Link, bindReplies } from "./ws.js";
 import { CHAPTERS, els, $, $$, icon, escapeHtml } from "./ui.js";
 import { enhanceControls, refreshControls, closeControlLayer } from "./controls.js";
+import { mountDoorAlerts } from "./door-alert.mjs";
 
 /* ── 全局状态 ──────────────────────────────────────────────────────────── */
 const state = {
@@ -503,6 +504,17 @@ function updateSessionDisplay() {
   for (const t of targets) t.textContent = text;
 }
 
+/** CONFLICT 缺口诊断后缀（docs/42 §3.C）：失败起点/时间/下一动作，未知显示「未知」。 */
+function conflictSuffix() {
+  const c = state.device.conflict;
+  const after = c && Number.isInteger(c.afterId) ? c.afterId : "未知";
+  let when = "未知";
+  if (c && c.at) {
+    try { when = new Date(c.at).toLocaleString("zh-CN", { hour12: false }); } catch { when = "未知"; }
+  }
+  return `（缺口起点 afterId=${after}，时间 ${when}；下一动作：核对来源后从 0 重拉保留窗口）`;
+}
+
 function gateStatus() {
   if (state.conn === "closed") return { dot: "0", tone: "danger", text: "网关连接已断开，正在重连…" };
   if (state.conn !== "open") return { dot: "pending", tone: "pending", text: "正在连接网关…" };
@@ -535,7 +547,7 @@ function showGateHint(message = "") {
     if (state.conn === "closed") hint = "网关连接已断开，正在重连……";
     else if (state.conn !== "open") hint = "正在连接网关……";
     else if (!state.device.online) hint = "门锁当前不在线：登录需要门锁校验口令，请确认设备已上电并连上服务端。";
-    else if (!state.device.ready && state.device.syncError === "CONFLICT") hint = "事件补传缺口（CONFLICT）：需人工核对后从 0 重新拉取事件，当前不可登录。";
+    else if (!state.device.ready && state.device.syncError === "CONFLICT") hint = "事件补传缺口（CONFLICT）" + conflictSuffix() + "，当前不可登录。";
     else if (!state.device.ready) hint = "门锁正在握手，稍候可登录……";
     else hint = "请输入管理员口令。";
   }
@@ -700,6 +712,7 @@ async function enterApp() {
   requestRecords();
   link.send({ type: "logs" });
   link.send({ type: "labels" });
+  link.send({ type: "alerts", kind: "door_long", limit: 200 });
   render();
 }
 
@@ -975,7 +988,7 @@ function currentWord() {
   if (state.conn !== "open") return { word: "连接中", sub: "正在连接网关……", state: "busy", tone: "warn", dot: "pending" };
   if (!state.device.online) return { word: "离线", sub: "门锁当前不在线，远程操作暂不可用。", state: "offline", tone: "danger", dot: "0" };
   if (!state.device.ready && state.device.syncError === "CONFLICT") {
-    return { word: "待核对", sub: "事件补传缺口（CONFLICT）：需人工核对后从 0 重新拉取事件，目前不就绪。", state: "denied", tone: "danger", dot: "0" };
+    return { word: "待核对", sub: "事件补传缺口（CONFLICT）" + conflictSuffix() + "。", state: "denied", tone: "danger", dot: "0" };
   }
   if (!state.device.ready) return { word: "握手中", sub: "设备正在握手 / 同步事件 / 校准状态……", state: "busy", tone: "warn", dot: "pending" };
   switch (state.device.state) {
@@ -1045,7 +1058,7 @@ function renderCover() {
     if (state.conn === "closed") { show = true; text = "网关连接已断开，正在自动重连……"; }
     else if (state.conn === "connecting") { show = true; text = "正在连接网关……"; }
     else if (!state.device.online) { show = true; text = "设备离线"; }
-    else if (!state.device.ready && state.device.syncError === "CONFLICT") { show = true; text = "事件补传缺口（CONFLICT）：需人工核对后重新拉取事件"; }
+    else if (!state.device.ready && state.device.syncError === "CONFLICT") { show = true; text = "事件补传缺口（CONFLICT）" + conflictSuffix(); }
     else if (!state.device.ready) { show = true; text = "设备握手中……"; }
     else if (state.reauth || !state.authed) {
       show = true;
@@ -1262,7 +1275,7 @@ function liveIssues() {
     if (!state.device.online) list.push({ tone: "danger", title: "设备离线", desc: "门锁未连接服务端，远程操作不可用。", icon: "wifiOff" });
     else {
       if (!state.device.ready && state.device.syncError === "CONFLICT") {
-        list.push({ tone: "danger", title: "事件补传缺口（CONFLICT）", desc: "需人工核对后从 0 重新拉取事件，当前不就绪。", icon: "alert" });
+        list.push({ tone: "danger", title: "事件补传缺口（CONFLICT）", desc: "核对来源后从 0 重拉保留窗口（不清历史），当前不就绪" + conflictSuffix() + "。", icon: "alert" });
       } else if (!state.device.ready) {
         list.push({ tone: "warn", title: "设备尚未就绪", desc: "正在握手 / 同步事件 / 校准状态。", icon: "loader" });
       }
@@ -2350,22 +2363,48 @@ function bindEvents() {
     if (denyIfOffline()) return;
     clearFormErrors(els.formSetapw);
     setFormMsg(els.setapwMsg, "");
+    const curEl = document.getElementById("inp-setapw-cur");
+    const confEl = document.getElementById("inp-setapw-confirm");
     const pwd = els.inpSetapw.value;
+    const cur = curEl ? curEl.value : "";
+    const conf = confEl ? confEl.value : "";
+    if (!cur) {
+      setFieldError(curEl, "请输入当前管理员口令");
+      if (curEl) curEl.focus();
+      return;
+    }
     if (!adminPassword(pwd)) {
       setFieldError(els.inpSetapw, "管理员口令需为 15～64 个字符");
       els.inpSetapw.focus();
       return;
     }
-    const epoch = sessionEpoch;
+    if (conf !== pwd) {
+      setFieldError(confEl, "两次输入的新口令不一致");
+      if (confEl) confEl.focus();
+      return;
+    }
     const btn = els.formSetapw.querySelector('button[type="submit"]');
     setBusy(btn, true, "更新中…");
+    // 旧口令复核：以当前口令向门锁重新 AUTH 取得一次性改密授权；失败即拒绝，避免未复核直发改密。
+    const rv = await link.reauthPassword(cur);
+    if (!rv.ok) {
+      setBusy(btn, false);
+      setFieldError(curEl, "当前口令不正确");
+      toast("当前口令不正确", "err");
+      return;
+    }
     const res = await link.cmd("SETAPW", [pwd]);
-    if (epoch !== sessionEpoch) return;
     setBusy(btn, false);
     els.inpSetapw.value = "";
+    if (curEl) curEl.value = "";
+    if (confEl) confEl.value = "";
     resetReveal(els.inpSetapw, els.setapwReveal, false);
     if (res.ok) {
       dropAuth("管理员口令已更新，请用新口令重新登录");
+      showGateHint();
+      toast("管理员口令已更新，请用新口令重新登录", "ok");
+    } else if (res.unknown) {
+      dropAuth("改密结果未知，请用新口令尝试重新登录核对");
       showGateHint();
     } else {
       setFieldError(els.inpSetapw, errText(res));
@@ -2969,6 +3008,7 @@ function boot() {
 
   render();
   showGateHint();
+  mountDoorAlerts(link, document.getElementById("door-alert-panel"));
   link.connect();
 }
 

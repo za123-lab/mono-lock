@@ -148,6 +148,10 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v6 流程", asyn
     assert.equal(c2.msgs.some((m) => ["event", "records", "users", "logs", "labels"].includes(m.type)), false);
     assert.equal(c2.msgs.some((m) => m.type === "state" && Object.hasOwn(m, "cards")), false);
 
+    // 管理员改密（04 §7）：必须先在当前连接复核旧口令取得一次性授权，禁止直发绕过。
+    c1.send({ type: "reauthPassword", password: "test-admin-passphrase" });
+    assert.equal((await c1.waitFor((m) => m.type === "auth" && m.reauth === true && m.ok === true)).ok, true);
+
     const nBeforeSetapw = c1.msgs.length;
     c1.send({ type: "cmd", id: 9, cmd: "SETAPW", args: ["changed-test-passphrase"] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 9, 4000, nBeforeSetapw)).ok, true);

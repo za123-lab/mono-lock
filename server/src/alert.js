@@ -51,6 +51,60 @@ export class AlertManager {
     if (!frame || frame.kind !== "event") return;
     const op = frame.cmd ?? frame.name;
     if (op === "STATE") this._onState(frame);
+    else if (op === "ALERT") this._onAlert(frame);
+  }
+
+  /**
+   * ALERT 事件（docs/04 §4.2）：首版 type=door_long。
+   * active：按 deviceId+事件号生成稳定 alertId 并新增；recovered：用 refId 关联同一 alertId 就地更新。
+   * 去重：deviceId+alertId（store.addAlert），重复回放不重复推送；晚到的旧恢复只命中旧 alertId，
+   * 不关闭新告警；仅有恢复帧（找不到 active）标待核，occurredAt=0，不虚构开始时间。
+   * @param {{args?:string[], seq?:number, ts?:number, cmd?:string, name?:string}} frame
+   */
+  _onAlert(frame) {
+    const deviceId = this._deviceId(frame);
+    const [type, status, refRaw] = Array.isArray(frame.args) ? frame.args : [];
+    if (type !== ALERT_KIND.DOOR_LONG) return; // 首版仅门久开
+    const eventId = Number.isSafeInteger(frame.seq) ? frame.seq : null;
+    const ts = Number.isSafeInteger(frame.ts) && frame.ts > 0 ? frame.ts : 0;
+
+    if (status === ALERT_STATUS.ACTIVE) {
+      const alertId = `door_long:${deviceId}:${eventId ?? "na"}`;
+      const alert = {
+        deviceId, alertId, kind: ALERT_KIND.DOOR_LONG, status: ALERT_STATUS.ACTIVE,
+        triggerEventId: eventId, occurredAt: ts, receivedAt: Date.now(),
+        recoveredAt: null, recoveredEventId: null,
+      };
+      if (this.store.addAlert(alert)) this.broadcast({ type: "alert", alert });
+      return;
+    }
+
+    if (status === ALERT_STATUS.RECOVERED) {
+      const refId = Number.parseInt(refRaw, 10);
+      const alertId = `door_long:${deviceId}:${Number.isSafeInteger(refId) ? refId : "na"}`;
+      const existing = this.store.alerts.find(a => a.deviceId === deviceId && a.alertId === alertId);
+      if (existing) {
+        if (existing.status === ALERT_STATUS.RECOVERED) return; // 重复回放不重复推送
+        const patch = {
+          status: ALERT_STATUS.RECOVERED,
+          recoveredAt: ts > 0 ? ts : Date.now(),
+          recoveredEventId: eventId ?? null,
+        };
+        if (this.store.updateAlert(deviceId, alertId, patch)) {
+          const updated = this.store.alerts.find(a => a.deviceId === deviceId && a.alertId === alertId);
+          this.broadcast({ type: "alert", alert: { ...updated }, recovered: true });
+        }
+        return;
+      }
+      // 仅有恢复帧/丢失关联：标待核，不虚构开始时间，不误关其他告警
+      const alert = {
+        deviceId, alertId, kind: ALERT_KIND.DOOR_LONG, status: ALERT_STATUS.RECOVERED,
+        triggerEventId: Number.isSafeInteger(refId) ? refId : null, occurredAt: 0,
+        receivedAt: Date.now(), recoveredAt: ts > 0 ? ts : Date.now(),
+        recoveredEventId: eventId ?? null, pending: true,
+      };
+      if (this.store.addAlert(alert)) this.broadcast({ type: "alert", alert });
+    }
   }
 
   _onState(frame) {

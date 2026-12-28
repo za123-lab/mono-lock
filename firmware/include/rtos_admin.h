@@ -26,7 +26,7 @@
 /* bit n = 允许操作号 n；bit1..bit14 = PIN_SET/USER_UNBIND/CARD_ENROLL/CARD_REVOKE/FP_ENROLL/
  * FP_DELETE/REMOTE_UNLOCK（1..7）+ MODE_PEEK_GET/MODE_PEEK_SET/TEMP_ADD/TEMP_LIST/TEMP_GET/
  * TEMP_DEL/TEMP_CLR（8..14，docs/43 §3）。 */
-#define RTOS_ADMIN_OP_MASK_ALL    0x00007FFEu
+#define RTOS_ADMIN_OP_MASK_ALL    0x0000FFFEu
 
 /* rtos_admin_submit() 返回值（仅表示入队结果，不是管理操作结果）。 */
 #define RTOS_ADMIN_LINK_ERR_ARG   (-1)
@@ -53,6 +53,12 @@ typedef struct
     uint8_t  index;        /* TEMP_GET：0..31 */
     uint8_t  flag;         /* MODE_PEEK_SET：0=关闭，1=开启 */
     char     ref[RTOS_ADMIN_TEMP_REF_CAP]; /* TEMP_DEL：'t' + 16 位十六进制 */
+    /* PASSWORD_SET（op15 改密）：新管理员摘要（非明文），由 lock_integ 串行落盘。 */
+    uint8_t  salt[16];
+    uint8_t  salt_len;
+    uint8_t  hash[32];
+    uint8_t  hash_len;
+    uint32_t iterations;
 } rtos_admin_req_t;
 
 typedef struct

@@ -206,6 +206,11 @@ export class Link {
     return this._authRequest({ type: "login", password }, 10000).then((res) => this._applyAuth(res));
   }
 
+  /** 改密前旧口令复核：向网关请求一次性改密授权；不换本地会话令牌（04 §7）。 */
+  reauthPassword(password) {
+    return this._authRequest({ type: "reauthPassword", password }, 10000);
+  }
+
   /** 用本地保存的令牌恢复会话（刷新页面或重连后调用）。 */
   resume() {
     if (!this.hasSession()) {
@@ -237,7 +242,7 @@ export class Link {
         resolve({ ok: false, msg: "尚未连接到服务端" });
         return;
       }
-      const type = msg.type === "login" || msg.type === "resume" ? "auth" : "reply";
+      const type = msg.type === "login" || msg.type === "resume" || msg.type === "reauthPassword" ? "auth" : "reply";
       if (type === "auth") {
         // 登录/恢复应答走 auth 类型，单独挂一次性监听
         const off = this.on("auth", (m) => {

@@ -38,12 +38,26 @@ typedef enum
 
 typedef struct
 {
-    const char *ssid;              /* 1..31 字节，非空 */
-    const char *password;          /* 8..64 字节（WPA2）或 ""（开放网络） */
+    const char *ssid;              /* 1..31 字节，非空（use_esp_cred=1 时可为 "" 占位） */
+    const char *password;          /* 8..64 字节（WPA2）或 ""（开放网络；use_esp_cred=1 时可为 ""） */
     const char *gateway_host;      /* 1..63 字节，网关 IPv4/主机名（由本地受控配置注入） */
     uint16_t    gateway_port;      /* 1..65535 */
     uint32_t    retry_min_ms;      /* >= 1000，例如 3000 */
     uint32_t    retry_max_ms;      /* >= retry_min_ms，例如 30000 */
+    /*
+     * 1=v0.5.0 手机配网后模式：路由器 WiFi 凭据只存于 ESP 自身 Flash（CWJAP_DEF+CWAUTOCONN），
+     *   STM32 不再持有/下发 CWJAP；状态机只等 ESP 自动入网（CIFSR 取到非零 STA IP）后直连网关 TCP。
+     *   此模式下 CHECKING_IP 无 IP 时按 retry_min_ms 周期重查，不进入 JOINING、不下发口令。
+     * 0=传统本地注入凭据模式（v0.4.0 行为，保持不变）。
+     */
+    uint8_t     use_esp_cred;
+    /*
+     * 仅传统模式（use_esp_cred=0）有效：首次 CIFSR 无 IP 时先按 retry_min_ms 周期等待
+     * ESP 自身 Flash 凭据自动入网（null..）的宽限次数（0=旧行为立即 CWJAP）。
+     * 用于“换网后断电重启”：ESP Flash 已存新 WiFi，先等其自动连上；宽限用完仍无 IP
+     * 才回退下发本地编译配置的 SSID/口令（原有网络恢复）。
+     */
+    uint8_t     esp_grace_retries;
 } net_esp_sta_cfg_t;
 
 typedef struct
@@ -76,6 +90,7 @@ typedef struct
     uint8_t            cmd_done;     /* 本轮命令已结束 */
     esp_cmd_res_t      last_res;
     uint8_t            link_lost;    /* 收到 TCP CLOSED / WIFI DISCONNECT */
+    uint8_t            grace_left;   /* 传统模式 ESP 自动入网宽限剩余次数 */
     uint32_t           retry_ms;
     uint32_t           next_retry_ms;
 } net_esp_sta_t;
