@@ -75,10 +75,10 @@ test("改名/启停/删除只影响当前人员，历史考勤按编号保留", 
     store.setUserEnabled(id, false);
     assert.equal(store.findUser(id).name, "张 乙");
     assert.equal(store.findUser(id).enabled, false);
-    store.markAttendance("2026-12-28", id, 1000);
+    store.recordPunch(fingerprint(id, 1, 9));
     store.removeUser(id);
     assert.equal(store.findUser(id), null);
-    assert.deepEqual(store.attendance["2026-12-28"][id], { in: 1000, out: 1000 });
+    assert.equal(store.attendance["2020-12-28"][id].out, null);
     assert.equal(await store.reserveUserId(), id + 1, "删除后编号不复用");
     await store.flush();
   } finally {
@@ -91,24 +91,24 @@ test("考勤按人员编号关联：改名后显示新名，删除后仍保留�
     const store = await new Store(dir, { maxRecords: 100 }).init();
     const id = await store.reserveUserId();
     store.upsertUser(id, "张 三", true);
-    store.markAttendance("2026-12-28", id, Date.parse("2026-12-28T01:00:00Z"));
-    store.markAttendance("2026-12-28", id, Date.parse("2026-12-28T09:00:00Z"));
+    store.recordPunch(fingerprint(id, 1, 9));
+    store.recordPunch(fingerprint(id, 2, 17));
     const hub = new BrowserHub(
       { webPort: 1, host: "127.0.0.1", sessionMs: 1000 },
       { device: { on() {} }, protocol: {}, store },
     );
-    let rows = hub.attendanceFor("2026-12-28");
+    let rows = hub.attendanceFor("2020-12-28");
     assert.equal(rows.length, 1);
     assert.equal(rows[0].userId, id);
     assert.equal(rows[0].name, "张 三");
     assert.equal(rows[0].deleted, false);
 
     store.renameUser(id, "张 乙");
-    rows = hub.attendanceFor("2026-12-28");
+    rows = hub.attendanceFor("2020-12-28");
     assert.equal(rows[0].name, "张 乙", "改名后按编号显示新名");
 
     store.removeUser(id);
-    rows = hub.attendanceFor("2026-12-28");
+    rows = hub.attendanceFor("2020-12-28");
     assert.equal(rows[0].userId, id, "删除后历史仍按编号保留");
     assert.equal(rows[0].name, null);
     assert.equal(rows[0].deleted, true);
@@ -117,3 +117,7 @@ test("考勤按人员编号关联：改名后显示新名，删除后仍保留�
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+function fingerprint(user, eventId, hour) {
+  return { kind: "UNLOCK", method: "F", result: "ok", timeStatus: "ok", deviceId: "test",
+    ts: new Date(2020, 11, 28, hour).getTime(), user, eventId };
+}

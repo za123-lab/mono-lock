@@ -148,7 +148,6 @@ test("人员全生命周期：同名发号、改名、停用保护、解绑、�
     for (const [name, args] of [
       ["CARDBIND", ["1A2B3C4D", "1"]],
       ["FPBIND", ["3", "1"]],
-      ["PINBIND", ["1"]],
     ]) {
       r = await cmd(name, args);
       assert.equal(r.ok, true, `${name} 应成功`);
@@ -158,7 +157,8 @@ test("人员全生命周期：同名发号、改名、停用保护、解绑、�
     r = await cmd("FPLIST");
     assert.deepEqual(r.payload.items[0], { page: 3, userId: 1 });
     r = await cmd("PWINFO");
-    assert.deepEqual(r.payload, { userId: 1 });
+    assert.deepEqual(r.payload, { userId: null });
+    assert.equal((await cmd("PINBIND", ["1"])).code, 7);
 
     // 停用：设备拒绝其全部关联凭据的删除/解绑/改绑；网关透传 10。
     r = await cmd("USER", ["SET_ENABLED", "1", "0"]);
@@ -169,7 +169,6 @@ test("人员全生命周期：同名发号、改名、停用保护、解绑、�
       ["USER", ["DEL", "1"]],
       ["CARDBIND", ["1A2B3C4D", "--"]],
       ["FPBIND", ["3", "--"]],
-      ["PINBIND", ["--"]],
       ["CARDBIND", ["1A2B3C4D", "2"]],
     ]) {
       r = await cmd(name, args);
@@ -190,7 +189,7 @@ test("人员全生命周期：同名发号、改名、停用保护、解绑、�
     r = await cmd("FPBIND", ["3", "--"]);
     assert.equal(r.ok, true);
     r = await cmd("PINBIND", ["--"]);
-    assert.equal(r.ok, true);
+    assert.equal(r.code, 7);
     r = await cmd("USER", ["DEL", "1"]);
     assert.equal(r.ok, true);
 
@@ -199,7 +198,7 @@ test("人员全生命周期：同名发号、改名、停用保护、解绑、�
     assert.equal(r.ok, true);
     assert.equal(r.userId, 3);
 
-    // 只读回查：卡片/指纹/PIN 均已解绑，删除的历史仍按编号保留在操作日志中。
+    // 只读回查：卡片和指纹均已解绑，共享密码无归属，删除的历史仍按编号保留在操作日志中。
     r = await cmd("CARDLIST", ["0"]);
     assert.deepEqual(r.payload.items[0], { uid: "1A2B3C4D", userId: null });
     r = await cmd("PWINFO");

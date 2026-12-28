@@ -1,3 +1,4 @@
+import { dateKey, validDay, validRule, isPunch } from "./attendance.js";
 // 数据持久化：data/*.json（01 §7.1、02 §3.3）。
 // 写文件一律「临时文件 + rename」，避免进程被杀时留下半截 JSON。
 // 所有文件都是服务器侧数据，不进 git（.gitignore 已排除 server/data/）。
@@ -57,7 +58,8 @@ export class Store {
     this.files = {
       records: path.join(dataDir, "records.json"),
       users: path.join(dataDir, "users.json"),
-      attendance: path.join(dataDir, "attendance.json"),
+      attendance: path.join(dataDir, "fingerprint-attendance.json"),
+
       labels: path.join(dataDir, "labels.json"),
       alerts: path.join(dataDir, "alerts.json"),
       operations: path.join(dataDir, "operations.json"),
@@ -69,6 +71,8 @@ export class Store {
     this.users = [];
     /** 考勤：{ [date]: { [userId]: { in, out } } }，由服务端按自然日计算。 */
     this.attendance = {};
+    this.rules = {};
+    this.ruleFile = path.join(dataDir, "attendance-rules.json");
     /** 备注名：{ cards: {"1A2B3C4D": "门禁卡"}, fps: {"3": "右手食指"}, users: {"7": "张三"} }。 */
     this.labels = { cards: {}, fps: {}, users: {} };
     /** 告警记录（环形，新的在后）：{ deviceId, alertId, kind, status, ... }[]。 */
@@ -95,12 +99,18 @@ export class Store {
       readJson(this.files.operations, []),
     ]);
     this.records = Array.isArray(records) ? records : [];
+    this.rules = await readJson(this.ruleFile, {});
+    if (!this.rules || Array.isArray(this.rules) || typeof this.rules !== "object" ||
+        Object.entries(this.rules).some(([date, rule]) => !validDay(date) || !validRule(rule))) {
+      throw new Error("考勤规则无效，请恢复配置");
+    }
     this.counterFile = path.join(this.dir, "last-user-id.json");
     this.allocations = Promise.resolve();
     try {
       this.lastId = JSON.parse(await fs.readFile(this.counterFile, "utf8"));
     } catch (err) {
-      if (err.code !== "ENOENT" || users.length || records.length || Object.keys(attendance).length) {
+      if (err.code !== "ENOENT" || users.length || records.length || Object.keys(attendance).length ||
+          Object.keys(await readJson(path.join(this.dir, "attendance.json"), {})).length) {
         throw new Error("用户序列缺失或损坏，请恢复完整备份或指定全新数据目录", { cause: err });
       }
       this.lastId = 0;
@@ -131,6 +141,10 @@ export class Store {
       }
     }
     this.attendance = attendance && typeof attendance === "object" ? attendance : {};
+    // 旧 attendance.json 混入刷卡等事件，保留原件，只按可核实的原始事件补建。
+    let changed = false;
+    for (const rec of this.records) if (this.recordPunch(rec, false)) changed = true;
+    if (changed && !(await this.save("attendance"))) throw new Error("指纹考勤重建保存失败");
     this.labels = {
       cards: labels?.cards ?? {},
       fps: labels?.fps ?? {},
@@ -259,14 +273,33 @@ export class Store {
     return null;
   }
 
-  /** 某天某用户的打卡统计；打卡 = 每次认证成功的记录（01 §3.1 F15）。 */
-  markAttendance(dateKey, userId, ts) {
-    if (!userId || userId === "--") return;
-    const day = (this.attendance[dateKey] ??= {});
-    const entry = (day[userId] ??= { in: null, out: null });
-    if (!entry.in || ts < entry.in) entry.in = ts;
-    if (!entry.out || ts > entry.out) entry.out = ts;
-    this.save("attendance");
+  recordPunch(rec, persist = true) {
+    if (!isPunch(rec) || !validUser(String(rec.user))) return false;
+    const day = (this.attendance[dateKey(rec.ts)] ??= {});
+    const key = JSON.stringify([rec.deviceId, rec.eventId]);
+    const entry = day[rec.user];
+    if (!entry) {
+      day[rec.user] = { in: rec.ts, out: null, firstKey: key };
+    } else if (entry.firstKey === key) {
+      return false;
+    } else if (rec.ts < entry.in) {
+      entry.out ??= entry.in;
+      entry.in = rec.ts;
+      entry.firstKey = key;
+    } else if (entry.out == null || rec.ts > entry.out) {
+      entry.out = rec.ts;
+    } else {
+      return false;
+    }
+    if (persist) this.save("attendance");
+    return true;
+  }
+
+  async setAttendanceRule(day, rule) {
+    if (!validDay(day) || !validRule(rule)) throw new Error("上下班时段无效");
+    const next = { ...this.rules, [day]: { ...rule } };
+    await writeJsonAtomic(this.ruleFile, next);
+    this.rules = next;
   }
 
   // ── 告警 ────────────────────────────────────────────────

@@ -337,16 +337,16 @@ test("卡片、指纹与用户密码可关联用户并回读", async () => {
     r = await cmd(6, "PWINFO");
     assert.deepEqual(r.payload, {userId:null});
     r = await cmd(7, "SETPW", ["222222", "1"]);
-    assert.equal(r.ok, true);
+    assert.equal(r.code, 7);
     r = await cmd(8, "PWINFO");
-    assert.deepEqual(r.payload, {userId:1});
+    assert.deepEqual(r.payload, {userId:null});
 
     r = await cmd(9, "FPBIND", ["3", "2"]);
     assert.equal(r.ok, true);
     r = await cmd(10, "FPLIST");
     assert.deepEqual(r.payload, {items:[{page:3,userId:2}]});
 
-    // 删除用户 2：卡片与指纹原子解绑，用户密码绑定用户 1 不受影响
+    // 删除用户 2：卡片与指纹原子解绑，共享密码无归属
     r = await cmd(11, "USER", ["DEL", "2"]);
     assert.equal(r.ok, true);
     r = await cmd(12, "CARD", ["0"]);
@@ -354,7 +354,7 @@ test("卡片、指纹与用户密码可关联用户并回读", async () => {
     r = await cmd(13, "FPLIST");
     assert.deepEqual(r.payload, {items:[{page:3,userId:null}]});
     r = await cmd(14, "PWINFO");
-    assert.deepEqual(r.payload, {userId:1});
+    assert.deepEqual(r.payload, {userId:null});
 
     r = await cmd(15, "USER", ["DEL", "1"]);
     assert.equal(r.ok, true);

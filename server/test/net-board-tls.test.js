@@ -253,20 +253,20 @@ test("板端 C 链路（net_tls + net_board + net_auth）：真实 TLS1.3 双向
     assert.equal(login.ok, true);
     assert.match(dev.stdout(), /SESSION_OPEN/);
 
-    // 6. SETPW：真实终态后才回包；PWINFO 反映绑定用户；失败错误码映射。
+    // 6. SETPW：真实终态后才回包；拒绝附带归属；失败错误码映射。
     assert.equal((await link.cmd("SETPW", ["123456"])).ok, true);
     assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
-    assert.equal((await link.cmd("SETPW", ["654321", "7"])).ok, true);
-    assert.deepEqual((await link.cmd("PWINFO")).args, ["7"]);
+    assert.equal((await link.cmd("SETPW", ["654321", "7"])).code, 7);
+    assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
     const badPin = await link.cmd("SETPW", ["000000"]);
     assert.equal(badPin.ok, false);
     assert.equal(badPin.code, 7);
     const badUser = await link.cmd("SETPW", ["111111", "999"]);
     assert.equal(badUser.ok, false);
-    assert.equal(badUser.code, 13);
-    const failedSave = await link.cmd("SETPW", ["111111", "998"]);
-    assert.equal(failedSave.code, 14);
-    assert.deepEqual((await link.cmd("PWINFO")).args, ["7"]);
+    assert.equal(badUser.code, 7);
+    const legacyOwner = await link.cmd("SETPW", ["111111", "998"]);
+    assert.equal(legacyOwner.code, 7);
+    assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
     assert.equal((await link.cmd("CARDCLR")).code, 15);
 
     // 7. CARDADD：先 WAIT，终态事件到达；期间其他管理指令 BUSY。

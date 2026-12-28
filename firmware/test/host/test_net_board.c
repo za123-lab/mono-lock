@@ -399,14 +399,21 @@ int main(void)
     HAS(&f, "\"v\":6");
     CHECK(nb.stat_admin_ok == 1u);
 
-    /* 11. SETPW 绑定用户 + 终态失败 -3 → code 13。 */
+    /* 11. 拒绝带归属的旧请求，普通 SETPW 仍保留终态失败映射。 */
     seq++;
     snprintf(line, sizeof(line),
              "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"654321\",\"userId\":7}}\n",
              (unsigned)seq);
     feed(&nb, &f, line, now);
+    HAS(&f, "\"code\":7");
+    CHECK(f.submit_count == 1);
+    seq++;
+    snprintf(line, sizeof(line),
+             "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"654321\"}}\n",
+             (unsigned)seq);
+    feed(&nb, &f, line, now);
     EXPECT(&f, "");
-    CHECK(f.last_req.user_id == 7u);
+    CHECK(f.last_req.user_id == 0u);
     f.poll_res.req_id = f.last_req.req_id;
     f.poll_res.op = NET_BOARD_OP_PIN_SET;
     f.poll_res.rc = -3;
@@ -423,13 +430,13 @@ int main(void)
 
         seq++;
         snprintf(line, sizeof(line),
-                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"001234567890\",\"userId\":9}}\n",
+                 "\x1e{\"v\":6,\"id\":%u,\"kind\":\"request\",\"op\":\"SETPW\",\"payload\":{\"pin\":\"001234567890\"}}\n",
                  (unsigned)seq);
         feed(&nb, &f, line, now);
         EXPECT(&f, "");
         CHECK(f.submit_count == submits_before + 1);
         CHECK(strcmp(f.last_req.pin, "001234567890") == 0);
-        CHECK(f.last_req.user_id == 9u);
+        CHECK(f.last_req.user_id == 0u);
         memset(&f.poll_res, 0, sizeof(f.poll_res));
         f.poll_res.req_id = f.last_req.req_id;
         f.poll_res.op = NET_BOARD_OP_PIN_SET;

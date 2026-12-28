@@ -15,14 +15,7 @@ export const METHOD_TEXT = Object.freeze({
   T: "临时密码",
 });
 
-/** 本地自然日键（YYYY-MM-DD），考勤按自然日切分（01 §3.1 F15）。 */
-export function dateKey(ts) {
-  const d = new Date(ts);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
+export { dateKey } from "./attendance.js";
 
 /** 绑定用户归一：`--`、空、越界都当成「未绑定」。 */
 function normUser(v) {
@@ -102,8 +95,8 @@ export class Protocol {
     const added = this.store.addRecord(rec);
     if (!added) return; // 重复回放：不再计考勤、不重复推送
 
-    // 只有时间可信且已绑定用户的成功开锁计入考勤
-    if (status === "ok" && user !== "--") this.store.markAttendance(dateKey(ts), user, ts);
+    // 实时与重启补录统一走同一条指纹过滤逻辑。
+    if (this.store.recordPunch(rec)) this.broadcast({ type: "attendanceChanged" });
     if (status !== "ok") log.warn("PROTO", `开锁事件时间${status === "unknown" ? "未知" : "异常"}（事件 ${seq}），已标记待核`);
     log.info("PROTO", "开锁方式 " + (METHOD_TEXT[method] ?? method));
 

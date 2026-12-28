@@ -432,15 +432,13 @@ int main(void)
     expect_error(out, 41u, "FPBIND", 10u, __LINE__);
     f.rc = 0;
 
-    /* ---- 7. PINBIND ---- */
+    /* 原 PINBIND 接口包括解绑均不得进入写队列。 */
     out = frame(&nb, &f, 42u, "PINBIND", "{\"userId\":100}");
-    CHECK(f.submit_calls == 1 && f.last_req.op == NET_BOARD_OP_PINBIND &&
-          f.last_req.user_id == 100u);
-    expect_reply(out, 42u, "PINBIND", "{}", __LINE__);
-
+    CHECK(f.submit_calls == 0);
+    expect_error(out, 42u, "PINBIND", 7u, __LINE__);
     out = frame(&nb, &f, 43u, "PINBIND", "{\"userId\":null}");
-    CHECK(f.submit_calls == 1 && f.last_req.user_id == 0u);
-    expect_reply(out, 43u, "PINBIND", "{}", __LINE__);
+    CHECK(f.submit_calls == 0);
+    expect_error(out, 43u, "PINBIND", 7u, __LINE__);
 
     f.submit_calls = 0;
     out = frame(&nb, &f, 44u, "PINBIND", "{\"userId\":0}");
@@ -453,7 +451,7 @@ int main(void)
 
     f.rc = -4;
     out = frame(&nb, &f, 46u, "PINBIND", "{\"userId\":null}");
-    expect_error(out, 46u, "PINBIND", 10u, __LINE__);
+    expect_error(out, 46u, "PINBIND", 7u, __LINE__);
     f.rc = 0;
 
     /* ---- 8. 未登录：合法参数 → 8，且不入队 ---- */

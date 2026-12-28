@@ -436,7 +436,7 @@
             <section class="enroll">
               <div class="enroll__main">
                 <h3 class="enroll__title">登记新卡</h3>
-                <p class="enroll__text">点击开始录入后，请在 30 秒内贴卡。</p>
+                <p class="enroll__text">开始录入后请在 30 秒内贴卡。门禁卡只用于通行，不计考勤。</p>
               </div>
               <div class="enroll__act">
                 <label class="field">
@@ -475,6 +475,7 @@
             <section class="enroll">
               <div class="enroll__main">
                 <h3 class="enroll__title">录入新指纹</h3>
+                <p class="enroll__text">录入后请关联人员。此后该指纹验证成功才计入考勤。</p>
                 <ol class="steps">
                   <li class="steps__i"><span class="steps__no mono">1</span><span class="steps__t">在传感器上按压一次</span></li>
                   <li class="steps__i"><span class="steps__no mono">2</span><span class="steps__t">移开后用同一枚手指再按一次</span></li>
@@ -512,20 +513,16 @@
             <ul class="settings">
               <li class="settings__i">
                 <div class="settings__meta">
-                  <h3 class="settings__title">用户密码</h3>
+                  <h3 class="settings__title">共享用户密码</h3>
                   <p class="settings__desc" id="pw-binding">
                     <span class="dot" id="pw-binding-dot" data-on="pending"></span>
-                    <span id="pw-bind-note">正在读取密码绑定…</span>
+                    <span id="pw-bind-note">全锁共用一个用户密码，密码通行不计考勤。</span>
                   </p>
                 </div>
                 <form class="settings__ctl" id="form-setpw" novalidate>
                   <label class="field">
                     <span class="field__label">新密码（6～12 位数字）</span>
                     <input class="input mono" id="inp-setpw" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="6～12 位数字" />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">关联人员</span>
-                    <select class="input" id="inp-setpw-user"></select>
                   </label>
                   <button class="btn btn--primary" type="submit">保存</button>
                 </form>
@@ -653,15 +650,37 @@
               <h2 class="head__title">考勤</h2>
             </header>
 
+            <div class="att-intro">
+              <h3>指纹打卡</h3>
+              <p>只统计已关联人员的指纹通行。首次记上班，最后一次记下班。刷卡和密码仅用于通行。</p>
+            </div>
+            <details class="att-rules" id="att-rules">
+              <summary><span>上下班时段</span><span class="mono" id="att-current">待读取</span></summary>
+              <form id="att-rule-form">
+                <fieldset><legend>上班</legend>
+                  <label>开始<input type="time" name="inStart" class="input mono" required></label>
+                  <label>结束<input type="time" name="inEnd" class="input mono" required></label>
+                </fieldset>
+                <fieldset><legend>下班</legend>
+                  <label>开始<input type="time" name="outStart" class="input mono" required></label>
+                  <label>结束<input type="time" name="outEnd" class="input mono" required></label>
+                </fieldset>
+                <p class="scope">按网关本地时间，含起止分钟。上班时段前后分别算早到、迟到，下班时段前后分别算早退、加班。保存后从今天起生效。</p>
+                <p id="att-rule-msg" role="status" class="form-msg"></p>
+                <button type="submit" class="btn btn--primary">保存时段</button>
+                <button type="reset" class="btn btn--quiet">取消修改</button>
+              </form>
+            </details>
             <div class="pick">
               <label class="field">
                 <span class="field__label">日期</span>
                 <input class="input mono" id="inp-att-date" type="date" />
               </label>
-              <button class="btn btn--primary" id="att-load" type="button">查询</button>
+              <button class="btn btn--primary" id="att-load" type="button">今天</button>
               <button class="btn btn--quiet" id="att-export" type="button">导出 CSV</button>
             </div>
 
+            <p class="scope" id="att-day-rule"></p>
             <ul class="tally tally--3" id="att-summary"></ul>
 
             <section class="block">

@@ -1,3 +1,4 @@
+import { dateKey, describeDay, ruleFor, validDay, validRule } from "./attendance.js";
 import { WS_PATH, adminPassword, pack, unpack } from "../../web/contract.mjs";
 // 浏览器 ↔ 服务端：WebSocket JSON 消息（协议 v6 §7）。
 //
@@ -364,6 +365,8 @@ export class BrowserHub {
         return this._onCmd(ws, msg);
       case "records":
         return this._onRecords(ws, msg);
+      case "attendanceRule":
+        return this._enqueueWrite(() => this._setAttendanceRule(ws, msg));
       case "attendance":
         return this._onAttendance(ws, msg);
       case "users":
@@ -649,14 +652,12 @@ export class BrowserHub {
       const capErr = await this._peopleCapabilityError();
       if (capErr) return this._send(ws, { type: "reply", id, ok: false, code: capErr.code, msg: capErr.msg });
     }
-    if (cmd === "CARDBIND" || cmd === "FPBIND" || cmd === "PINBIND") {
+    if (cmd === "PINBIND" || (cmd === "SETPW" && args.length !== 1)) {
+      return this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "共享密码不能绑定人员" });
+    }
+    if (cmd === "CARDBIND" || cmd === "FPBIND") {
       const capErr = await this._peopleCapabilityError();
       if (capErr) return this._send(ws, { type: "reply", id, ok: false, code: capErr.code, msg: capErr.msg });
-      const target = cmd === "PINBIND" ? args[0] : args[1];
-      const userErr = this._checkBindUser(target);
-      if (userErr) return this._send(ws, { type: "reply", id, ok: false, ...userErr });
-    }
-    if (cmd === "SETPW" && args.length === 2) {
       const userErr = this._checkBindUser(args[1]);
       if (userErr) return this._send(ws, { type: "reply", id, ok: false, ...userErr });
     }
@@ -776,7 +777,6 @@ export class BrowserHub {
     }
     if (cmd === "CARDBIND") return { kind: "CARDBIND", key: args[0], target: args[1] === "--" ? null : args[1] };
     if (cmd === "FPBIND") return { kind: "FPBIND", key: args[0], target: args[1] === "--" ? null : args[1] };
-    if (cmd === "PINBIND") return { kind: "PINBIND", target: args[0] === "--" ? null : args[0] };
     return null;
   }
 
@@ -998,8 +998,24 @@ export class BrowserHub {
   }
 
   _onAttendance(ws, msg) {
-    const date = String(msg.date ?? "").slice(0, 10);
-    this._send(ws, { type: "attendance", date, items: this.attendanceFor(date) });
+    const today = dateKey();
+    const date = validDay(msg.date) ? msg.date : today;
+    const rule = ruleFor(this.store.rules, date);
+    this._send(ws, { type: "attendance", date, today, rule,
+      currentRule: ruleFor(this.store.rules, today), items: this.attendanceFor(date, today) });
+  }
+
+  async _setAttendanceRule(ws, msg) {
+    const reply = (ok, text) => this._send(ws, { type: "attendanceRuleResult", ok, msg: text });
+    if (!this._isSessionValid(ws)) return reply(false, "登录已失效");
+    if (!validRule(msg.rule)) return reply(false, "请检查起止顺序，上班时段须早于下班时段");
+    try {
+      await this.store.setAttendanceRule(dateKey(), msg.rule);
+    } catch {
+      return reply(false, "保存失败，原时段仍有效");
+    }
+    reply(true, "已保存，今天的打卡已按新时段计算");
+    this.broadcast({ type: "attendanceChanged" });
   }
 
   _onLabels(ws, msg) {
@@ -1029,7 +1045,8 @@ export class BrowserHub {
   }
 
   /** 某天考勤：用户 × 上班/下班。人员已删除时保留编号并标注，历史仍可按编号查到。 */
-  attendanceFor(date) {
+  attendanceFor(date, today = dateKey()) {
+    const rule = ruleFor(this.store.rules, date);
     const day = this.store.attendance[date];
     if (!day) return [];
     return Object.entries(day)
@@ -1039,9 +1056,7 @@ export class BrowserHub {
           userId: Number(userId),
           name: u?.name ?? null,
           deleted: !u,
-          in: v.in,
-          out: v.out,
-          minutes: v.in && v.out ? Math.round((v.out - v.in) / 60000) : v.in ? 0 : null,
+          ...describeDay(v, rule, date, today),
         };
       })
       .sort((a, b) => (a.in ?? 0) - (b.in ?? 0));

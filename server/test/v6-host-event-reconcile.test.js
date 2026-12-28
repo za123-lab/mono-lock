@@ -250,11 +250,11 @@ test("v0.4.0 N2 主机：真实事件窗口入库、补传、去重与管理台�
     const login = await ui.link.login(adminPass);
     assert.equal(login.ok, true);
     assert.equal((await fixture.userAdd(1, "HostUser")).rc, 0);
-    const setpw = await ui.link.cmd("SETPW", ["654321", "1"]);
+    const setpw = await ui.link.cmd("SETPW", ["654321"]);
     assert.equal(setpw.ok, true);
-    assert.deepEqual((await ui.link.cmd("PWINFO")).args, ["1"]);
+    assert.deepEqual((await ui.link.cmd("PWINFO")).args, ["--"]);
 
-    // 1) 密码成功（P，用户 1）
+    // 1) 共享密码成功（P，无归属）
     await fixture.type("654321");
     await fixture.advance(800);
     await waitFor(() => ui.records.some((m) => m.items.some((r) => r.kind === "UNLOCK" && r.method === "P")), 4000);

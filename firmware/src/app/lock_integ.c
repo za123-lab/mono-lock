@@ -683,6 +683,7 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t
     {
         return (int)LOCK_ACCESS_ERR_AUTH;
     }
+    if (user_id != 0u) { return (int)LOCK_ACCESS_ERR_CONFLICT; }
     if (pin_text == NULL)
     {
         return (int)LOCK_ACCESS_ERR_ARG;
@@ -723,7 +724,13 @@ int lock_integ_admin_pin_set(uint32_t session_id, const char *pin_text, uint32_t
     }
 
     lock_access_admin_set_online(&s_access, 1);
-    rc = lock_access_pin_set(&s_access, digits, (uint8_t)len, user_id);
+    /* 历史绑定必须换不同新码，不能通过重设原值把个人凭据变为共享。 */
+    if ((lock_access_pin_bound_user(&s_access) != 0u) &&
+        (lock_access_pin_verify(&s_access, digits, (uint8_t)len, NULL) != 0))
+    {
+        rc = LOCK_ACCESS_ERR_CONFLICT;
+    }
+    else { rc = lock_access_pin_set(&s_access, digits, (uint8_t)len, 0u); }
     if (rc == LOCK_ACCESS_OK)
     {
         rc = lock_access_flush(&s_access);
@@ -960,6 +967,10 @@ int lock_integ_admin_user_delete(uint32_t session_id, uint32_t user_id)
     if (user_id == 0u) { return (int)LOCK_ACCESS_ERR_ARG; }
     ready = integ_admin_ready();
     if (ready != 0) { return ready; }
+    if ((user_id != 0u) && (lock_access_pin_bound_user(&s_access) == user_id))
+    {
+        return (int)LOCK_ACCESS_ERR_CONFLICT; /* 先轮换历史绑定密码 */
+    }
     lock_access_admin_set_online(&s_access, 1);
     rc = lock_access_user_delete(&s_access, user_id);
     if (rc == LOCK_ACCESS_OK)
@@ -1026,25 +1037,12 @@ int lock_integ_admin_fp_bind(uint32_t session_id, uint16_t page, uint32_t user_i
 
 int lock_integ_admin_pin_bind(uint32_t session_id, uint32_t user_id)
 {
-    lock_access_rc_t rc;
-    int ready;
-
+    (void)user_id;
     if (integ_admin_authorized(session_id, (uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND) == 0)
     {
         return (int)LOCK_ACCESS_ERR_AUTH;
     }
-    ready = integ_admin_ready();
-    if (ready != 0) { return ready; }
-    lock_access_admin_set_online(&s_access, 1);
-    rc = lock_access_pin_bind(&s_access, user_id);
-    if (rc == LOCK_ACCESS_OK)
-    {
-        rc = lock_access_flush(&s_access);
-        if (rc != LOCK_ACCESS_OK) { integ_rollback_from_store(); }
-    }
-    lock_access_admin_set_online(&s_access, 0);
-    integ_report_mgmt((uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND, (int)rc);
-    return (int)rc;
+    return (int)LOCK_ACCESS_ERR_CONFLICT;
 }
 
 int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id)
@@ -1071,6 +1069,10 @@ int lock_integ_admin_user_unbind(uint32_t session_id, uint32_t user_id)
         }
     }
 
+    if ((user_id != 0u) && (lock_access_pin_bound_user(&s_access) == user_id))
+    {
+        return (int)LOCK_ACCESS_ERR_CONFLICT; /* 先轮换历史绑定密码 */
+    }
     lock_access_admin_set_online(&s_access, 1);
     rc = lock_access_user_delete(&s_access, user_id); /* 仅解绑：卡/指纹/PIN 本体保留 */
     if (rc == LOCK_ACCESS_OK)
@@ -1441,8 +1443,8 @@ static void integ_keypad(uint32_t now)
 
             if (dec == LOCK_PIN_AUTH_NORMAL)
             {
-                uint32_t person = lock_access_pin_bound_user(&s_access);
-                int pok = integ_person_ok(person);
+                uint32_t person = 0u;
+                int pok = (lock_access_pin_bound_user(&s_access) == 0u);
 
                 s_last_person = person;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, 'P', LOCK_EVENT_METHOD_PIN, pok, now,
@@ -1494,8 +1496,8 @@ static void integ_keypad(uint32_t now)
             }
             else if (res.granted != 0u)
             {
-                uint32_t person = (is_temp != 0) ? 0u : lock_access_pin_bound_user(&s_access);
-                int pok = (is_temp != 0) ? 1 : integ_person_ok(person);
+                uint32_t person = 0u;
+                int pok = (is_temp != 0) || (lock_access_pin_bound_user(&s_access) == 0u);
 
                 s_last_person = person;
                 integ_attempt(LOCK_AUTH_METHOD_PIN, (is_temp != 0) ? 'T' : 'P',

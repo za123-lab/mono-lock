@@ -18,13 +18,13 @@ test("记录按设备与事件号去重并持久化", async () => {
     const rec = { ts: Date.now(), deviceId: "mock-01", eventId: 1, kind: "UNLOCK", method: "R", id: "1A2B3C4D", user: "1", result: "ok", source: "event" };
     assert.equal(store.addRecord(rec), true);
     assert.equal(store.addRecord({ ...rec }), false);
-    store.markAttendance("2026-12-23", "1", rec.ts);
+    assert.equal(store.recordPunch({ ...rec, timeStatus: "ok" }), false);
     await store.flush();
 
     const loaded = await new Store(dir, { maxRecords: 2000 }).init();
     assert.equal(loaded.records.length, 1);
     assert.equal(loaded.records[0].eventId, 1);
-    assert.ok(loaded.attendance["2026-12-23"]?.["1"]);
+    assert.deepEqual(loaded.attendance, {});
     assert.deepEqual(loaded.labels.users, {});
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -53,6 +53,8 @@ test("事件去重不重复广播，未知时间不计考勤并标记待核", as
     protocol.handleEvent({ name: "UNLOCK", args: ["R", "1A2B3C4D", "4294967295"], ts: now, seq: 2 });
     assert.equal(store.records.length, 2);
     assert.equal(store.records[1].timeStatus, "ok");
+    assert.deepEqual(store.attendance, {});
+    protocol.handleEvent({ name: "UNLOCK", args: ["F", "5", "4294967295"], ts: now, seq: 3 });
     const day = Object.keys(store.attendance)[0];
     assert.ok(day);
     assert.ok(store.attendance[day]["4294967295"].in);

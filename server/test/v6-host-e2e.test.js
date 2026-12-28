@@ -212,20 +212,20 @@ test("v0.4.0 N1/N3 主机互通：真实 TLS 网关 + 真实 C lock_integ 管理
     const login = await link.login(adminPass);
     assert.equal(login.ok, true);
 
-    // 5. SETPW：真实 C 改密 + 绑定用户 + 真实本地 PIN 认证验证。
+    // 5. SETPW：真实 C 修改共享密码 + 真实本地 PIN 认证验证。
     const setpw1 = await link.cmd("SETPW", ["123456"]);
     assert.equal(setpw1.ok, true);
     assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
 
     assert.equal((await fixture.userAdd(1, "HostUser")).rc, 0);
-    const setpw2 = await link.cmd("SETPW", ["654321", "1"]);
+    const setpw2 = await link.cmd("SETPW", ["654321"]);
     assert.equal(setpw2.ok, true);
-    assert.deepEqual((await link.cmd("PWINFO")).args, ["1"]);
+    assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
 
     await fixture.type("654321");
     await fixture.advance(800);
     const pinUnlock = await waitFor(() => events.find((e) => e.name === "UNLOCK" && e.args[0] === "P"), 3000);
-    assert.equal(pinUnlock.args[1], "1", "新 PIN 开锁事件应携带绑定用户 1");
+    assert.equal(pinUnlock.args[1] ?? "--", "--", "共享 PIN 不应携带人员编号");
     await fixture.advance(6500);
 
     // 6. CARDADD：先 WAIT（受理≠完成），录入期间 BUSY，贴卡后真实终态事件。
@@ -327,7 +327,7 @@ test("v0.4.0 N1/N3 主机互通：真实 TLS 网关 + 真实 C lock_integ 管理
     assert.equal((await fixture.stat()).cards, 4, "旧 CARDADD 不得在重连后误执行");
     const login3 = await link.login(adminPass);
     assert.equal(login3.ok, true);
-    assert.deepEqual((await link.cmd("PWINFO")).args, ["1"]);
+    assert.deepEqual((await link.cmd("PWINFO")).args, ["--"]);
 
     // 网关日志不得泄漏管理口令。
     assert.equal(gw.output().includes(adminPass), false);

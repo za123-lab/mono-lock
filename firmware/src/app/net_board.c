@@ -1688,6 +1688,11 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
 
     if (strcmp(fr->op, "SETPW") == 0)
     {
+        if (fr->nfields != 1u)
+        {
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
+            return;
+        }
         req.op = NET_BOARD_OP_PIN_SET;
         if ((fr->str_len < (uint16_t)LOCK_PIN_MIN_LEN) ||
             (fr->str_len > (uint16_t)LOCK_PIN_MAX_LEN) ||
@@ -1699,10 +1704,7 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         }
         memcpy(req.pin, fr->str, (size_t)fr->str_len);
         req.pin[fr->str_len] = '\0';
-        if (fr->nfields >= 2u)
-        {
-            req.user_id = (uint32_t)fr->f[1].num;
-        }
+        req.user_id = 0u;
         rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
         memset(req.pin, 0, sizeof(req.pin));
         if (start_pending(nb, fr, now_ms, NET_BOARD_OP_PIN_SET, 0u, rc,
@@ -1939,10 +1941,7 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
     }
     if (strcmp(fr->op, "PINBIND") == 0)
     {
-        req.op = NET_BOARD_OP_PINBIND;
-        req.user_id = (fr->f[0].type == VAL_NULL) ? 0u : (uint32_t)fr->f[0].num;
-        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
-        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
         return;
     }
     respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);

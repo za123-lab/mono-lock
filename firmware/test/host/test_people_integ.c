@@ -220,7 +220,8 @@ int main(void)
     CHECK(seed_card(C4, 0u) == 0);
     CHECK(seed_fp(3u, 100u) == 0);
     CHECK(seed_fp(4u, 101u) == 0);
-    CHECK(lock_integ_admin_pin_set(SID, "654321", 100u) == 0);
+    CHECK(lock_integ_admin_pin_set(SID, "654321", 100u) == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_integ_admin_pin_set(SID, "654321", 0u) == 0);
 
     /* 绑定接口：改绑/显式解绑/错误码 */
     CHECK(lock_integ_admin_card_bind(SID, C3, 4u, 100u) == 0);
@@ -233,11 +234,11 @@ int main(void)
     CHECK(lock_integ_admin_fp_bind(SID, 3u, 0u) == 0);
     CHECK(lock_integ_admin_fp_bind(SID, 3u, 100u) == 0);
     CHECK(lock_integ_admin_fp_bind(SID, 99u, 100u) == LOCK_ACCESS_ERR_FP_NF);
-    CHECK(lock_integ_admin_pin_bind(SID, 0u) == 0);
-    CHECK(lock_integ_admin_pin_bind(SID, 100u) == 0);
-    CHECK(lock_integ_admin_pin_bind(SID, 999u) == LOCK_ACCESS_ERR_NOTFOUND);
+    CHECK(lock_integ_admin_pin_bind(SID, 0u) == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_integ_admin_pin_bind(SID, 100u) == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_integ_admin_pin_bind(SID, 999u) == LOCK_ACCESS_ERR_CONFLICT);
 
-    /* ---- 4) 启用状态本地认证：卡/指纹/PIN 均开锁且事件携带人员号 ---- */
+    /* ---- 4) 启用状态本地认证：卡/指纹携带人员号，普通密码不关联人员 ---- */
     CHECK(swipe_card(C1, &ev) == 1);
     CHECK(ev.method == LOCK_EVENT_METHOD_CARD && ev.result == LOCK_EVENT_RESULT_OK);
     CHECK(ev.person_id == 100u && ev.uid_len == 4u && memcmp(ev.uid, C1, 4u) == 0);
@@ -250,7 +251,14 @@ int main(void)
 
     CHECK(use_pin("654321", &ev) == 1);
     CHECK(ev.method == LOCK_EVENT_METHOD_PIN && ev.result == LOCK_EVENT_RESULT_OK);
-    CHECK(ev.person_id == 100u);
+    CHECK(ev.person_id == 0u);
+    wait_idle();
+    /* 直接构造旧版已绑定快照；不得通过原码、删人、解绑绕过轮换。 */
+    s_access.pin_bound_user = 100u;
+    CHECK(lock_access_flush(&s_access) == LOCK_ACCESS_OK);
+    CHECK(lock_integ_admin_user_delete(SID, 100u) == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(lock_integ_admin_pin_set(SID, "654321", 0u) == LOCK_ACCESS_ERR_CONFLICT);
+    CHECK(use_pin("654321", &ev) == 0);
     wait_idle();
 
     /* ---- 5) 停用甲：全部关联凭据禁止开锁，DENY 事件携带人员号 100 ---- */
@@ -273,7 +281,7 @@ int main(void)
 
     CHECK(use_pin("654321", &ev) == 0);
     CHECK(ev.method == LOCK_EVENT_METHOD_PIN && ev.result == LOCK_EVENT_RESULT_DENY);
-    CHECK(ev.person_id == 100u);
+    CHECK(ev.person_id == 0u);
 
     /* 乙(101) 与未绑定 C3 不受影响，人员号正确 */
     CHECK(swipe_card(C2, &ev) == 1);
@@ -388,7 +396,7 @@ int main(void)
     rc = lock_integ_admin_fp_bind(SID, 4u, 0u);
     CHECK(rc == LOCK_ACCESS_ERR_STORE);
     rc = lock_integ_admin_pin_bind(SID, 101u);
-    CHECK(rc == LOCK_ACCESS_ERR_STORE);
+    CHECK(rc == LOCK_ACCESS_ERR_CONFLICT);
     sim_store_fail_writes(0);
     CHECK(lock_integ_admin_user_get(SID, 300u, name, sizeof(name)) == LOCK_ACCESS_ERR_NOTFOUND);
     CHECK(lock_integ_admin_user_get(SID, 101u, name, sizeof(name)) == 0 &&

@@ -3398,3 +3398,37 @@ details[open] > .filter__summary::before {
   .issued__pin { font-size: clamp(20px, 5.8vw, 32px); letter-spacing: .1em; }
   .main :is(input, button, select) { scroll-margin-block: 80px 105px; }
 }
+
+/* 指纹考勤 · 与管理台共用纸面、文字、分隔线与状态色 */
+.att-intro h3 { font-size: var(--type-lg); }
+.att-intro p, .att-rules .scope { margin: 6px 0 0; color: var(--ink-2); font-size: var(--type-sm); }
+.att-rules { border-block: 1px solid var(--line); margin: 20px 0 24px; }
+.att-rules summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 54px; padding-block: 12px; cursor: pointer; }
+.att-rules summary::-webkit-details-marker { display: none; }
+.att-rules summary::after { content: ""; width: 7px; height: 7px; margin-left: auto; margin-right: 4px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(45deg); }
+.att-rules[open] summary::after { transform: rotate(225deg); }
+#att-current { font-size: var(--type-xs); color: var(--ink-2); }
+#att-rule-form { display: grid; gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); max-width: 700px; padding: 10px 0 20px; }
+#att-rule-form fieldset { border: 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; min-width: 0; margin: 0; padding: 0; }
+#att-rule-form legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+#att-rule-form label { min-width: 0; color: var(--ink-2); font-size: var(--type-sm); }
+#att-rule-form input { margin-top: 4px; min-width: 0; width: 100%; padding-inline: 8px; font-size: 16px; }
+#att-rule-form p { grid-column: 1/-1; margin: 0; }
+#att-rule-msg:empty { display: none; }
+#att-day-rule { margin-top: 14px; font-variant-numeric: tabular-nums; }
+.att-row { display: grid; gap: 16px; grid-template-columns: 1.3fr 1fr 1fr 1fr; padding-block: 18px; border-bottom: 1px solid var(--line); align-items: center; overflow-wrap: anywhere; }
+.att-row div .mono, .att-span, .att-punch small { color: var(--ink-3); font-size: var(--type-xs); }
+.att-punch { display: grid; gap: 4px 8px; grid-template-columns: auto 1fr; font-size: var(--type-sm); align-items: baseline; }
+.att-punch small { grid-column: 1/-1; }
+.att-punch [data-tone=ok] { color: var(--ok-ink); }
+.att-punch [data-tone=err] { color: var(--danger-ink); }
+.att-span { text-align: right; }
+@media(max-width:860px) {
+  #att-rule-form fieldset { grid-column: 1/-1; }
+  .att-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .att-span { grid-area: 1/2; }
+  .att-punch { grid-template-columns: 1fr; gap: 2px; }
+}
+@media(max-width:400px) {
+  #att-current { order: 3; width: 100%; }
+}

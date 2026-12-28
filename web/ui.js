@@ -170,7 +170,6 @@ export const els = {
   // 密码
   formSetpw: id("form-setpw"),
   inpSetpw: id("inp-setpw"),
-  inpSetpwUser: id("inp-setpw-user"),
   pwBindNote: id("pw-bind-note"),
   pwBinding: id("pw-binding"),
   pwBindingDot: id("pw-binding-dot"),
