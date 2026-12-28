@@ -23,10 +23,13 @@
 #define RTOS_ADMIN_UID_MAX        10u
 #define RTOS_ADMIN_PIN_CHARS      LOCK_PIN_MAX_LEN
 #define RTOS_ADMIN_TEMP_REF_CAP   (LOCK_PIN_POLICY_REF_CHARS + 1u) /* 't' + 16 位十六进制 + NUL */
+#define RTOS_ADMIN_NAME_MAX       96u /* docs/04 §3.1 姓名 UTF-8 字节上限（24 码点最宽 96 B） */
+#define RTOS_ADMIN_NAME_CAP       (RTOS_ADMIN_NAME_MAX + 1u)
 /* bit n = 允许操作号 n；bit1..bit14 = PIN_SET/USER_UNBIND/CARD_ENROLL/CARD_REVOKE/FP_ENROLL/
  * FP_DELETE/REMOTE_UNLOCK（1..7）+ MODE_PEEK_GET/MODE_PEEK_SET/TEMP_ADD/TEMP_LIST/TEMP_GET/
- * TEMP_DEL/TEMP_CLR（8..14，docs/43 §3）。 */
-#define RTOS_ADMIN_OP_MASK_ALL    0x0000FFFEu
+ * TEMP_DEL/TEMP_CLR（8..14，docs/43 §3）+ PASSWORD_SET（15）+ v0.6.0 人员管理
+ * USER_ADD..PINBIND（16..25，docs/04 §3.1）。限有效位，禁止直接开放全部位。 */
+#define RTOS_ADMIN_OP_MASK_ALL    0x03FFFFFEu
 
 /* rtos_admin_submit() 返回值（仅表示入队结果，不是管理操作结果）。 */
 #define RTOS_ADMIN_LINK_ERR_ARG   (-1)
@@ -59,6 +62,9 @@ typedef struct
     uint8_t  hash[32];
     uint8_t  hash_len;
     uint32_t iterations;
+    /* v0.6.0 人员管理（op16..25）：User NEXT 游标与人员姓名（≤96 字节 UTF-8 + NUL）。 */
+    uint32_t after_user_id;   /* USER_NEXT：0=从头 */
+    char     name[RTOS_ADMIN_NAME_CAP]; /* USER_ADD / USER_RENAME */
 } rtos_admin_req_t;
 
 typedef struct
@@ -77,6 +83,11 @@ typedef struct
     uint16_t max_uses;     /* TEMP_GET：0=不限 */
     uint8_t  left;         /* TEMP_GET：剩余次数（0=不限或已耗尽） */
     char     ref[RTOS_ADMIN_TEMP_REF_CAP]; /* TEMP_GET：ref（脱敏，仅引用） */
+    /* v0.6.0 人员管理查询结果（写操作或无数据时保持 0/空）。 */
+    uint32_t user_id;      /* USER_NEXT：找到的编号（0=末尾无后继） */
+    uint8_t  found;        /* USER_NEXT：1=找到 */
+    uint8_t  enabled;      /* USER_NEXT：0=停用，1=启用 */
+    char     name[RTOS_ADMIN_NAME_CAP]; /* USER_GET / USER_NEXT：姓名 */
 } rtos_admin_result_t;
 
 /* 观测计数（J-Link/串口/测试）。 */

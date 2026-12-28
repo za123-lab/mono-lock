@@ -577,6 +577,10 @@ static int port_admin_submit(void *user, const net_board_admin_req_t *req)
     r.iterations = req->iterations;
     memcpy(r.salt, req->salt, sizeof(r.salt));
     memcpy(r.hash, req->hash, sizeof(r.hash));
+    /* v0.6.0 人员管理：游标与姓名原样透传（姓名在 net_board 已按 ≤96 B 校验并以 NUL 结尾）。 */
+    r.after_user_id = req->after_user_id;
+    memcpy(r.name, req->name, sizeof(r.name));
+    r.name[sizeof(r.name) - 1u] = '\0';
     rc = rtos_admin_submit(&r);
     memset(r.pin, 0, sizeof(r.pin));
     memset(r.hash, 0, sizeof(r.hash));
@@ -611,6 +615,11 @@ static int port_admin_poll(void *user, net_board_admin_result_t *res)
     res->max_uses = rr.max_uses;
     res->left = rr.left;
     memcpy(res->ref, rr.ref, sizeof(res->ref));
+    /* v0.6.0 人员管理查询结果透传。 */
+    res->user_id = rr.user_id;
+    res->found = rr.found;
+    res->enabled = rr.enabled;
+    memcpy(res->name, rr.name, sizeof(res->name));
     return 1;
 }
 

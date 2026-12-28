@@ -75,7 +75,9 @@ typedef enum
     LOCK_ACCESS_ERR_STATE = -6,     /* 状态不允许（= lock_iface STATE） */
     LOCK_ACCESS_ERR_TIME = -7,      /* 时间不可信 / 过期（= lock_iface TIME） */
     LOCK_ACCESS_ERR_AUTH = -8,      /* 未登录管理（本模块扩展） */
-    LOCK_ACCESS_ERR_FORMAT = -9     /* 快照版本/完整性/记录非法（本模块扩展） */
+    LOCK_ACCESS_ERR_FORMAT = -9,    /* 快照版本/完整性/记录非法（本模块扩展） */
+    LOCK_ACCESS_ERR_CARD_NF = -10,  /* 卡片不存在（CARDBIND 协议码 4） */
+    LOCK_ACCESS_ERR_FP_NF = -11     /* 指纹页不存在（FPBIND 协议码 5） */
 } lock_access_rc_t;
 
 /* ---- 存储后端接口（由 sim_store 或板端实现注入）---- */
@@ -99,8 +101,9 @@ typedef struct lock_access_store
 
 typedef enum
 {
-    LOCK_ACCESS_PERSON_ACTIVE = 0,
-    LOCK_ACCESS_PERSON_DELETED = 1   /* 预留；删除时直接回收槽位，一般不再出现 */
+    LOCK_ACCESS_PERSON_ACTIVE = 0,   /* 启用：唯一可授权状态 */
+    LOCK_ACCESS_PERSON_DELETED = 1,  /* 预留；删除时直接回收槽位，一般不再出现 */
+    LOCK_ACCESS_PERSON_DISABLED = 2  /* 停用（v0.6.0）：保留绑定，全部关联凭据禁止开锁 */
 } lock_access_person_status_t;
 
 typedef struct
@@ -222,8 +225,13 @@ lock_access_rc_t lock_access_user_add(lock_access_t *acc, const char *name, uint
 lock_access_rc_t lock_access_user_add_with_id(lock_access_t *acc, uint32_t user_id,
                                               const char *name);
 
-/* 删除人员（USER DEL）：仅解绑 + 回收存储槽位；编号进入历史不可复用。需已登录。 */
+/* 删除人员（USER DEL）：仅解绑 + 回收存储槽位；编号进入历史不可复用。需已登录。
+ * 停用人员禁止删除/解绑其凭据，返回 CONFLICT（协议码 10）。 */
 lock_access_rc_t lock_access_user_delete(lock_access_t *acc, uint32_t user_id);
+/* 改名（需已登录；启用/停用人员可改，不存在或已删除返回 NOTFOUND）。 */
+lock_access_rc_t lock_access_user_rename(lock_access_t *acc, uint32_t user_id, const char *name);
+/* 停用/重新启用（需已登录；enabled 非 0 置 ACTIVE，0 置 DISABLED）。同值也返回 OK。 */
+lock_access_rc_t lock_access_user_set_enabled(lock_access_t *acc, uint32_t user_id, int enabled);
 /* lock_iface 别名。 */
 lock_access_rc_t lock_access_user_del(lock_access_t *acc, uint32_t user_id);
 
@@ -242,6 +250,8 @@ lock_access_rc_t lock_access_user_name(const lock_access_t *acc, uint32_t user_i
 /* ---- 卡片凭据 ---- */
 lock_access_rc_t lock_access_card_add(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
                                       uint32_t user_id);
+/* 改绑/解绑卡片（v0.6.0）：user_id=0 为显式解绑；卡片不存在返回 CARD_NF；
+ * 目标人员不存在返回 NOTFOUND、停用返回 CONFLICT；当前归属为停用人员时禁止解绑/改绑（CONFLICT）。 */
 lock_access_rc_t lock_access_card_bind(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
                                        uint32_t user_id);
 lock_access_rc_t lock_access_card_remove(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len);
@@ -261,6 +271,8 @@ lock_access_rc_t lock_access_user_by_card(const lock_access_t *acc, const uint8_
 
 /* ---- 指纹页号凭据 ---- */
 lock_access_rc_t lock_access_fp_add(lock_access_t *acc, uint16_t page, uint32_t user_id);
+/* 改绑/解绑指纹页（v0.6.0）：user_id=0 为显式解绑；页不存在返回 FP_NF；
+ * 目标人员不存在返回 NOTFOUND、停用返回 CONFLICT；当前归属为停用人员时禁止解绑/改绑（CONFLICT）。 */
 lock_access_rc_t lock_access_fp_bind(lock_access_t *acc, uint16_t page, uint32_t user_id);
 lock_access_rc_t lock_access_fp_remove(lock_access_t *acc, uint16_t page);
 lock_access_rc_t lock_access_fp_clear(lock_access_t *acc);
@@ -276,6 +288,9 @@ lock_access_rc_t lock_access_user_by_fp(const lock_access_t *acc, uint16_t page,
 /* ---- 普通 PIN（单一全局凭据）---- */
 lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, uint8_t len,
                                      uint32_t user_id);
+/* 普通 PIN 归属改绑/解绑（user_id=0 解绑）：仅改归属不改密码；
+ * 未设置 PIN 返回 STATE；当前归属为停用人员时禁止改绑/解绑（CONFLICT）；
+ * 目标人员不存在 NOTFOUND、停用 CONFLICT。 */
 lock_access_rc_t lock_access_pin_bind(lock_access_t *acc, uint32_t user_id);
 uint32_t lock_access_pin_bound_user(const lock_access_t *acc);
 int      lock_access_pin_is_set(const lock_access_t *acc);

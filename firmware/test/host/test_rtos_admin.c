@@ -1024,6 +1024,252 @@ static void test_password_set_op15(void)
     CHECK(rtos_admin_take_result(&res) == 1 && res.rc == LOCK_ACCESS_ERR_STORE);
 }
 
+/* ---------------- v0.6.0 人员管理 op16..25 替身 ---------------- */
+static int g_people_rc;
+static uint8_t g_people_calls;
+static uint8_t g_people_op;
+static uint32_t g_people_user;
+static uint32_t g_people_after;
+static uint16_t g_people_page;
+static uint8_t g_people_uid[10];
+static uint8_t g_people_uid_len;
+static int g_people_enabled;
+static char g_people_name[RTOS_ADMIN_NAME_CAP];
+
+static int people_fake_ret(uint8_t op)
+{
+    g_people_calls++;
+    g_people_op = op;
+    return g_people_rc;
+}
+
+int lock_integ_admin_user_add(uint32_t session_id, uint32_t user_id, const char *name)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    memset(g_people_name, 0, sizeof(g_people_name));
+    if (name != NULL) { strncpy(g_people_name, name, sizeof(g_people_name) - 1u); }
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD);
+}
+
+int lock_integ_admin_user_count(uint32_t session_id, uint16_t *count)
+{
+    int rc;
+    (void)session_id;
+    rc = people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_LIST);
+    if ((rc == 0) && (count != NULL)) { *count = 3u; }
+    return rc;
+}
+
+int lock_integ_admin_user_get(uint32_t session_id, uint32_t user_id, char *name_out, uint32_t cap)
+{
+    int rc;
+    (void)session_id;
+    g_people_user = user_id;
+    rc = people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_GET);
+    if ((rc == 0) && (name_out != NULL) && (cap > 0u))
+    {
+        strncpy(name_out, "张三", cap - 1u);
+        name_out[cap - 1u] = '\0';
+    }
+    return rc;
+}
+
+int lock_integ_admin_user_next(uint32_t session_id, uint32_t after_user_id,
+                               uint32_t *out_user_id, char *name_out, uint32_t cap,
+                               int *out_enabled)
+{
+    int rc;
+    (void)session_id;
+    g_people_after = after_user_id;
+    rc = people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_NEXT);
+    if ((rc == 0) && (out_user_id != NULL) && (name_out != NULL) && (cap > 0u) &&
+        (out_enabled != NULL))
+    {
+        if (after_user_id < 101u)
+        {
+            *out_user_id = 101u;
+            *out_enabled = 0;
+            strncpy(name_out, "李四", cap - 1u);
+            name_out[cap - 1u] = '\0';
+        }
+        else
+        {
+            *out_user_id = 0u;
+            *out_enabled = 0;
+            name_out[0] = '\0';
+        }
+    }
+    return rc;
+}
+
+int lock_integ_admin_user_rename(uint32_t session_id, uint32_t user_id, const char *name)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    memset(g_people_name, 0, sizeof(g_people_name));
+    if (name != NULL) { strncpy(g_people_name, name, sizeof(g_people_name) - 1u); }
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_RENAME);
+}
+
+int lock_integ_admin_user_set_enabled(uint32_t session_id, uint32_t user_id, int enabled)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    g_people_enabled = enabled;
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_SET_ENABLED);
+}
+
+int lock_integ_admin_user_delete(uint32_t session_id, uint32_t user_id)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_USER_DEL);
+}
+
+int lock_integ_admin_card_bind(uint32_t session_id, const uint8_t *uid, uint8_t uid_len,
+                               uint32_t user_id)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    memcpy(g_people_uid, uid, sizeof(g_people_uid));
+    g_people_uid_len = uid_len;
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_CARDBIND);
+}
+
+int lock_integ_admin_fp_bind(uint32_t session_id, uint16_t page, uint32_t user_id)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    g_people_page = page;
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_FPBIND);
+}
+
+int lock_integ_admin_pin_bind(uint32_t session_id, uint32_t user_id)
+{
+    (void)session_id;
+    g_people_user = user_id;
+    return people_fake_ret((uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND);
+}
+
+static void test_people_admin_ops(void)
+{
+    rtos_admin_req_t req;
+    rtos_admin_result_t res;
+    uint8_t uid[4] = { 0x1Au, 0x2Bu, 0x3Cu, 0x4Du };
+
+    reset_fakes();
+    g_people_rc = 0;
+    g_people_calls = 0u;
+    memset(&req, 0, sizeof(req));
+    /* 姓名超过 96 字节或空，submit 直接拒绝入队，不执行。 */
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD;
+    req.user_id = 100u;
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    memset(req.name, 'a', 97);
+    CHECK(rtos_admin_submit(&req) == RTOS_ADMIN_LINK_ERR_ARG);
+    memset(req.name, 0, sizeof(req.name));
+    strcpy(req.name, "张 三-1_a.b");
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(10u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0);
+    CHECK((res.op == (uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD) && (g_people_op == res.op));
+    CHECK((res.user_id == 0u) && (g_people_user == 100u) && (strcmp(g_people_name, "张 三-1_a.b") == 0));
+
+    /* USER LIST → count=3 */
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_USER_LIST;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(20u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0 && res.count == 3u);
+
+    /* USER {id} → name */
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_USER_GET;
+    req.user_id = 100u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(30u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0 && strcmp(res.name, "张三") == 0);
+
+    /* USER NEXT：游标透传，结果 found/userId/enabled/name；末尾 found=0 */
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_USER_NEXT;
+    req.after_user_id = 100u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(40u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0 && res.found == 1u);
+    CHECK((g_people_after == 100u) && (res.user_id == 101u) && (res.enabled == 0u));
+    CHECK(strcmp(res.name, "李四") == 0);
+    req.after_user_id = 101u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(50u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0 && res.found == 0u && res.user_id == 0u);
+
+    /* SET_ENABLED 透传 flag */
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_USER_SET_ENABLED;
+    req.user_id = 100u;
+    req.flag = 0u;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(60u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == 0 && g_people_enabled == 0);
+
+    /* CARDBIND / FPBIND / PINBIND 透传（userId=0 表示显式 null 解绑） */
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_CARDBIND;
+    memcpy(req.uid, uid, sizeof(uid));
+    req.uid_len = 4u;
+    req.user_id = 0u;
+    g_people_rc = (int)LOCK_ACCESS_ERR_CARD_NF;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(70u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == (int)LOCK_ACCESS_ERR_CARD_NF);
+    CHECK((g_people_user == 0u) && (g_people_uid_len == 4u));
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_FPBIND;
+    req.page = 3u;
+    req.user_id = 100u;
+    g_people_rc = (int)LOCK_ACCESS_ERR_CONFLICT;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(80u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == (int)LOCK_ACCESS_ERR_CONFLICT && g_people_page == 3u);
+    CHECK(rtos_admin_rc_to_code(res.op, res.rc) == 10);
+    memset(&req, 0, sizeof(req));
+    req.session_id = 7u;
+    req.op = (uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND;
+    req.user_id = 0u;
+    g_people_rc = (int)LOCK_ACCESS_ERR_NOTFOUND;
+    CHECK(rtos_admin_submit(&req) == 0);
+    rtos_admin_input_poll(90u);
+    CHECK(rtos_admin_take_result(&res) == 1 && res.rc == (int)LOCK_ACCESS_ERR_NOTFOUND);
+    CHECK(rtos_admin_rc_to_code(res.op, res.rc) == 13);
+
+    /* 错误码映射边界：FP_NF→5，FULL(人员)→13，ARG→7，AUTH→8，STORE→14 */
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_FPBIND,
+                                (int)LOCK_ACCESS_ERR_FP_NF) == 5u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD,
+                                (int)LOCK_ACCESS_ERR_FULL) == 13u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_USER_RENAME,
+                                (int)LOCK_ACCESS_ERR_ARG) == 7u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_USER_DEL,
+                                (int)LOCK_ACCESS_ERR_CONFLICT) == 10u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND,
+                                (int)LOCK_ACCESS_ERR_STORE) == 14u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_USER_LIST,
+                                (int)LOCK_ACCESS_ERR_AUTH) == 8u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_CARDBIND,
+                                (int)LOCK_ACCESS_ERR_NOTFOUND) == 13u);
+    CHECK(rtos_admin_rc_to_code((uint8_t)LOCK_INTEG_ADMIN_OP_CARDBIND,
+                                (int)LOCK_ACCESS_ERR_CARD_NF) == 4u);
+}
+
 int main(void)
 {
     test_unauthorized_and_guard();
@@ -1035,6 +1281,7 @@ int main(void)
     test_temp_mode_admin();
     test_password_set_op15();
     test_rc_to_code();
+    test_people_admin_ops();
     printf("test_rtos_admin: %d checks, %d passed, %d failed\n",
            g_checks, g_checks - g_failures, g_failures);
     return (g_failures == 0) ? 0 : 1;

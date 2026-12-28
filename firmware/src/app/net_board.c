@@ -44,7 +44,7 @@ typedef struct
     char     str[288];     /* 第 1 个字符串字段值（长字符串：HELLO/AUTH/SETPW/uid 等） */
     uint16_t str_len;
     uint8_t  str_present;
-    char     str2[40];     /* 第 2 个字符串字段值（TEMPPW ADD 的 pin / DEL 的 ref / USER 的 name） */
+    char     str2[100];    /* 第 2 个字符串字段值（TEMPPW pin/ref、USER 的 name：≤96 B + NUL） */
     uint16_t str2_len;
     int8_t   str_idx1;     /* 承载 str 的字段下标；-1=无 */
     int8_t   str_idx2;     /* 承载 str2 的字段下标；-1=无 */
@@ -601,8 +601,7 @@ static int uid_hex_parse(const char *s, uint8_t *out, uint8_t *len)
 static int op_is_unimplemented(const char *op)
 {
     static const char *const list[] = {
-        "CARDBIND", "CARDCLR", "FPBIND", "FPCLR",
-        "USER", "CARD"
+        "CARDCLR", "FPCLR", "CARD"
     };
     size_t i;
     for (i = 0u; i < (sizeof(list) / sizeof(list[0])); i++)
@@ -610,6 +609,116 @@ static int op_is_unimplemented(const char *op)
         if (strcmp(op, list[i]) == 0) { return 1; }
     }
     return 0;
+}
+
+/* 人员编号字段：1..4294967295 的 JSON 整数（0/负数/字符串均非法）。 */
+static int user_id_ok(const frame_t *fr, uint8_t idx, const char *key)
+{
+    return field_is(fr, idx, key, VAL_UINT) && (fr->f[idx].num >= 1u) &&
+           (fr->f[idx].num <= 0xFFFFFFFFULL);
+}
+
+/* 可空人员编号字段：显式 JSON null 或 1..4294967295 整数；缺失/0/字符串/空串不代替 null。 */
+static int nullable_user_id_ok(const frame_t *fr, uint8_t idx)
+{
+    if (field_is(fr, idx, "userId", VAL_NULL)) { return 1; }
+    return user_id_ok(fr, idx, "userId");
+}
+
+/* USER 动作字符串比较（str 承载第一个字符串字段 action）。 */
+static int action_is(const frame_t *fr, const char *name, size_t nlen)
+{
+    return (fr->str_idx1 == 0) && field_is(fr, 0u, "action", VAL_STR) &&
+           ((size_t)fr->str_len == nlen) && (memcmp(fr->str, name, nlen) == 0);
+}
+
+/* 姓名：UTF-8 1..96 字节（24 码点最宽 96 B），不截断；字符集由 lock_access 复核（失败回 7）。 */
+static int name_field_ok(const frame_t *fr, uint8_t idx)
+{
+    uint16_t nl = 0u;
+    const char *nv;
+
+    if (!field_is(fr, idx, "name", VAL_STR)) { return 0; }
+    nv = field_str(fr, idx, &nl);
+    if ((nv == NULL) || (nl == 0u) || (nl > (uint16_t)NET_BOARD_NAME_MAX)) { return 0; }
+    return 1;
+}
+
+/* v0.6.0 人员管理与绑定帧校验：合法返回 0；业务参数非法返回 7（已登录回 7，未登录回 8）；
+ * 结构/类型非法则返回 7 同样走参数错误路径（不执行、不改状态）。 */
+static int validate_people_request(const frame_t *fr)
+{
+    const char *op = fr->op;
+    uint8_t n = fr->nfields;
+
+    if (strcmp(op, "USER") == 0)
+    {
+        if (n == 0u) { return 7; }
+        /* 旧按号查询：{"userId":100} */
+        if (field_is(fr, 0u, "userId", VAL_UINT) || field_is(fr, 0u, "userId", VAL_NULL) ||
+            field_is(fr, 0u, "userId", VAL_STR))
+        {
+            return user_id_ok(fr, 0u, "userId") ? 0 : 7;
+        }
+        if (!field_is(fr, 0u, "action", VAL_STR) || (fr->str_idx1 != 0)) { return 7; }
+        if (action_is(fr, "LIST", 4u))
+        {
+            return (n == 1u) ? 0 : 7;
+        }
+        if (action_is(fr, "ADD", 3u) || action_is(fr, "RENAME", 6u))
+        {
+            if ((n == 3u) && user_id_ok(fr, 1u, "userId") && name_field_ok(fr, 2u)) { return 0; }
+            return 7;
+        }
+        if (action_is(fr, "NEXT", 4u))
+        {
+            if (n == 1u) { return 0; }
+            if ((n == 2u) && user_id_ok(fr, 1u, "afterUserId")) { return 0; }
+            return 7;
+        }
+        if (action_is(fr, "SET_ENABLED", 11u))
+        {
+            if ((n == 3u) && user_id_ok(fr, 1u, "userId") &&
+                field_is(fr, 2u, "enabled", VAL_BOOL))
+            {
+                return 0;
+            }
+            return 7;
+        }
+        if (action_is(fr, "DEL", 3u))
+        {
+            if ((n == 2u) && user_id_ok(fr, 1u, "userId")) { return 0; }
+            return 7;
+        }
+        return 7;
+    }
+    if (strcmp(op, "CARDBIND") == 0)
+    {
+        if ((n == 2u) && field_is(fr, 0u, "uid", VAL_STR) &&
+            uid_hex_valid(fr->str, (size_t)fr->str_len) && nullable_user_id_ok(fr, 1u))
+        {
+            return 0;
+        }
+        return 7;
+    }
+    if (strcmp(op, "FPBIND") == 0)
+    {
+        if ((n == 2u) && field_is(fr, 0u, "page", VAL_UINT) && (fr->f[0].num <= 999u) &&
+            nullable_user_id_ok(fr, 1u))
+        {
+            return 0;
+        }
+        return 7;
+    }
+    if (strcmp(op, "PINBIND") == 0)
+    {
+        if ((n == 1u) && (field_is(fr, 0u, "userId", VAL_NULL) || user_id_ok(fr, 0u, "userId")))
+        {
+            return 0;
+        }
+        return 7;
+    }
+    return -1;
 }
 
 /* 校验并返回 0=合法可处理；-1=结构非法（丢弃不回显）；1=已知未实现；7=游标越界。 */
@@ -752,6 +861,11 @@ static int validate_request(const frame_t *fr)
     if (op_is_unimplemented(op))
     {
         return 1;
+    }
+    if ((strcmp(op, "USER") == 0) || (strcmp(op, "CARDBIND") == 0) ||
+        (strcmp(op, "FPBIND") == 0) || (strcmp(op, "PINBIND") == 0))
+    {
+        return validate_people_request(fr);
     }
     return -1;
 }
@@ -1755,6 +1869,82 @@ static void handle_admin(net_board_t *nb, const frame_t *fr, uint32_t now_ms,
         (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
         return;
     }
+    if (strcmp(fr->op, "USER") == 0)
+    {
+        if ((fr->nfields == 1u) && field_is(fr, 0u, "userId", VAL_UINT))
+        {
+            req.op = NET_BOARD_OP_USER_GET;
+            req.user_id = (uint32_t)fr->f[0].num;
+        }
+        else if (action_is(fr, "ADD", 3u) || action_is(fr, "RENAME", 6u))
+        {
+            uint16_t nl = 0u;
+            const char *nv = field_str(fr, 2u, &nl);
+
+            if ((nv == NULL) || (nl == 0u) || (nl > (uint16_t)NET_BOARD_NAME_MAX))
+            {
+                respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
+                return;
+            }
+            req.op = action_is(fr, "ADD", 3u) ? NET_BOARD_OP_USER_ADD : NET_BOARD_OP_USER_RENAME;
+            req.user_id = (uint32_t)fr->f[1].num;
+            memcpy(req.name, nv, (size_t)nl);
+            req.name[nl] = '\0';
+        }
+        else if (action_is(fr, "LIST", 4u))
+        {
+            req.op = NET_BOARD_OP_USER_LIST;
+        }
+        else if (action_is(fr, "NEXT", 4u))
+        {
+            req.op = NET_BOARD_OP_USER_NEXT;
+            req.after_user_id = (fr->nfields >= 2u) ? (uint32_t)fr->f[1].num : 0u;
+        }
+        else if (action_is(fr, "SET_ENABLED", 11u))
+        {
+            req.op = NET_BOARD_OP_USER_SET_ENABLED;
+            req.user_id = (uint32_t)fr->f[1].num;
+            req.flag = (fr->f[2].num != 0u) ? 1u : 0u;
+        }
+        else /* DEL */
+        {
+            req.op = NET_BOARD_OP_USER_DEL;
+            req.user_id = (uint32_t)fr->f[1].num;
+        }
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        return;
+    }
+    if (strcmp(fr->op, "CARDBIND") == 0)
+    {
+        req.op = NET_BOARD_OP_CARDBIND;
+        if (uid_hex_parse(fr->str, req.uid, &req.uid_len) != 0)
+        {
+            respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
+            return;
+        }
+        req.user_id = (fr->f[1].type == VAL_NULL) ? 0u : (uint32_t)fr->f[1].num;
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        return;
+    }
+    if (strcmp(fr->op, "FPBIND") == 0)
+    {
+        req.op = NET_BOARD_OP_FPBIND;
+        req.page = (uint16_t)fr->f[0].num;
+        req.user_id = (fr->f[1].type == VAL_NULL) ? 0u : (uint32_t)fr->f[1].num;
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        return;
+    }
+    if (strcmp(fr->op, "PINBIND") == 0)
+    {
+        req.op = NET_BOARD_OP_PINBIND;
+        req.user_id = (fr->f[0].type == VAL_NULL) ? 0u : (uint32_t)fr->f[0].num;
+        rc = (nb->ops.admin_submit != NULL) ? nb->ops.admin_submit(nb->ops.user, &req) : -1;
+        (void)start_pending(nb, fr, now_ms, req.op, 0u, rc, req_payload, req_payload_len);
+        return;
+    }
     respond_error(nb, fr->id, fr->op, req_payload, req_payload_len, 7u);
 }
 
@@ -2072,7 +2262,26 @@ static const char *pending_op_name(uint8_t op)
         (op == NET_BOARD_OP_TEMP_GET) || (op == NET_BOARD_OP_TEMP_DEL) ||
         (op == NET_BOARD_OP_TEMP_CLR)) { return "TEMPPW"; }
     if (op == NET_BOARD_OP_PASSWORD_SET) { return "SETAPW"; }
+    if ((op >= NET_BOARD_OP_USER_ADD) && (op <= NET_BOARD_OP_USER_DEL)) { return "USER"; }
+    if (op == NET_BOARD_OP_CARDBIND) { return "CARDBIND"; }
+    if (op == NET_BOARD_OP_FPBIND) { return "FPBIND"; }
+    if (op == NET_BOARD_OP_PINBIND) { return "PINBIND"; }
     return "";
+}
+
+/* v0.6.0 人员管理/绑定操作：设备 rc → docs/04 §5 协议码（失败绝不回成功）。 */
+static unsigned map_people_rc(int32_t rc)
+{
+    if (rc == 0) { return 0u; }
+    if (rc == -8) { return 8u; }   /* AUTH */
+    if (rc == -1) { return 7u; }   /* ARG */
+    if (rc == -4) { return 10u; }  /* CONFLICT（重号/停用/已用/状态冲突） */
+    if (rc == -2) { return 13u; }  /* FULL（人员名额/编号历史耗尽） */
+    if (rc == -3) { return 13u; }  /* NOTFOUND（人员不存在） */
+    if (rc == -10) { return 4u; }  /* CARD_NF */
+    if (rc == -11) { return 5u; }  /* FP_NF */
+    if ((rc == -5) || (rc == -9)) { return 14u; } /* STORE / FORMAT */
+    return 1u;                     /* 其他状态冲突/BUSY */
 }
 
 static void finish_pending_response(net_board_t *nb, int ok, unsigned code, uint32_t now_ms)
@@ -2242,6 +2451,89 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
                           nb->pending_payload, nb->pending_payload_len, p);
             return;
         }
+        if (nb->pending_op == NET_BOARD_OP_USER_LIST)
+        {
+            char p[32];
+            sb_t q;
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"value\":\"");
+            sb_u64(&q, (uint64_t)res->count);
+            sb_str(&q, "\"}");
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "USER",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
+        if (nb->pending_op == NET_BOARD_OP_USER_GET)
+        {
+            char nm[NET_BOARD_NAME_CAP];
+            char p[NET_BOARD_NAME_MAX + 24u];
+            size_t nl = 0u;
+            sb_t q;
+            memcpy(nm, res->name, sizeof(nm));
+            nm[NET_BOARD_NAME_MAX] = '\0';
+            while ((nl < (size_t)NET_BOARD_NAME_MAX) && (nm[nl] != '\0')) { nl++; }
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"value\":");
+            sb_json_str(&q, nm, nl);
+            sb_ch(&q, '}');
+            if (q.err != 0u)
+            {
+                nb->pending_valid = 0u;
+                respond_error(nb, (uint64_t)nb->pending_seq, "USER",
+                              nb->pending_payload, nb->pending_payload_len, 14u);
+                return;
+            }
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "USER",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
+        if (nb->pending_op == NET_BOARD_OP_USER_NEXT)
+        {
+            char nm[NET_BOARD_NAME_CAP];
+            char p[NET_BOARD_NAME_MAX + 48u];
+            size_t nl = 0u;
+            sb_t q;
+            if (res->found == 0u)
+            {
+                /* 末尾：空对象结束（不携带残留字段）。 */
+                nb->pending_valid = 0u;
+                touch_admin(nb, now_ms);
+                nb->stat_admin_ok++;
+                respond_reply(nb, (uint64_t)nb->pending_seq, "USER",
+                              nb->pending_payload, nb->pending_payload_len, "{}");
+                return;
+            }
+            memcpy(nm, res->name, sizeof(nm));
+            nm[NET_BOARD_NAME_MAX] = '\0';
+            while ((nl < (size_t)NET_BOARD_NAME_MAX) && (nm[nl] != '\0')) { nl++; }
+            sb_init(&q, p, sizeof(p));
+            sb_str(&q, "{\"userId\":");
+            sb_u64(&q, (uint64_t)res->user_id);
+            sb_str(&q, ",\"name\":");
+            sb_json_str(&q, nm, nl);
+            sb_str(&q, ",\"enabled\":");
+            sb_str(&q, (res->enabled != 0u) ? "true" : "false");
+            sb_ch(&q, '}');
+            if (q.err != 0u)
+            {
+                nb->pending_valid = 0u;
+                respond_error(nb, (uint64_t)nb->pending_seq, "USER",
+                              nb->pending_payload, nb->pending_payload_len, 14u);
+                return;
+            }
+            nb->pending_valid = 0u;
+            touch_admin(nb, now_ms);
+            nb->stat_admin_ok++;
+            respond_reply(nb, (uint64_t)nb->pending_seq, "USER",
+                          nb->pending_payload, nb->pending_payload_len, p);
+            return;
+        }
     }
 
     if (nb->pending_op == NET_BOARD_OP_PIN_SET)
@@ -2269,6 +2561,11 @@ static void handle_admin_result(net_board_t *nb, const net_board_admin_result_t 
              (nb->pending_op <= NET_BOARD_OP_TEMP_CLR))
     {
         code = map_temp_rc(res->rc);
+    }
+    else if ((nb->pending_op >= NET_BOARD_OP_USER_ADD) &&
+             (nb->pending_op <= NET_BOARD_OP_PINBIND))
+    {
+        code = map_people_rc(res->rc);
     }
     else if (nb->pending_op == NET_BOARD_OP_CARD_ENROLL)
     {

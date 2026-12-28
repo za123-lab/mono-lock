@@ -134,9 +134,19 @@ typedef enum
     LOCK_INTEG_ADMIN_OP_TEMP_LIST = 11,    /* TEMPPW LIST：结果 count（有效项数量） */
     LOCK_INTEG_ADMIN_OP_TEMP_GET = 12,     /* TEMPPW 按索引详情：ref/expireSec/maxUses/left */
     LOCK_INTEG_ADMIN_OP_TEMP_DEL = 13,     /* TEMPPW DEL：按 ref 删除 */
-    LOCK_INTEG_ADMIN_OP_TEMP_CLR = 14      /* TEMPPW CLR：清空全部临时码 */
-    ,
-    LOCK_INTEG_ADMIN_OP_PASSWORD_SET = 15  /* 管理员改密：落盘新 PBKDF2 摘要（salt/hash/iter） */
+    LOCK_INTEG_ADMIN_OP_TEMP_CLR = 14,     /* TEMPPW CLR：清空全部临时码 */
+    LOCK_INTEG_ADMIN_OP_PASSWORD_SET = 15, /* 管理员改密：落盘新 PBKDF2 摘要（salt/hash/iter） */
+    /* ---- v0.6.0 人员管理（docs/04 §3.1；op16..25，与 rtos_admin.h/net_board.h 一一对应）---- */
+    LOCK_INTEG_ADMIN_OP_USER_ADD = 16,        /* USER ADD：userId 由网关分配，name */
+    LOCK_INTEG_ADMIN_OP_USER_LIST = 17,       /* USER LIST：结果 count（含停用） */
+    LOCK_INTEG_ADMIN_OP_USER_GET = 18,        /* USER {userId}：结果 name */
+    LOCK_INTEG_ADMIN_OP_USER_NEXT = 19,       /* USER NEXT [afterUserId]：最小后继 */
+    LOCK_INTEG_ADMIN_OP_USER_RENAME = 20,     /* USER RENAME：改名 */
+    LOCK_INTEG_ADMIN_OP_USER_SET_ENABLED = 21,/* USER SET_ENABLED：flag=0/1 */
+    LOCK_INTEG_ADMIN_OP_USER_DEL = 22,        /* USER DEL：停用人员拒绝 */
+    LOCK_INTEG_ADMIN_OP_CARDBIND = 23,        /* CARDBIND：userId=0 表示 null 解绑 */
+    LOCK_INTEG_ADMIN_OP_FPBIND = 24,          /* FPBIND：userId=0 表示 null 解绑 */
+    LOCK_INTEG_ADMIN_OP_PINBIND = 25          /* PINBIND：userId=0 表示 null 解绑 */
 } lock_integ_admin_op_t;
 
 /* 授权守卫：返回 1=该会话已认证且允许执行 op；0=拒绝。ctx 由绑定方提供。 */
@@ -248,5 +258,32 @@ int lock_integ_admin_temp_clear(uint32_t session_id);
 int lock_integ_admin_cred_store(uint32_t session_id,
     const uint8_t *salt, uint8_t salt_len,
     const uint8_t *hash, uint8_t hash_len, uint32_t iterations);
+
+/* ---- v0.6.0 人员管理（op16..25；docs/04 §3.1）----
+ * 授权/返回约定同前：session_id 经守卫校验；写操作立即整份落盘，失败回滚旧快照并返回负值。
+ * 返回 0=成功；<0=lock_access_rc_t / LOCK_INTEG_ADMIN_ERR_*（CARD_NF=-10→4，FP_NF=-11→5，
+ * NOTFOUND→13，CONFLICT→10，STORE→14，AUTH→8，ARG→7）。 */
+#define LOCK_INTEG_ADMIN_NAME_CAP 97u /* 姓名 96 字节 UTF-8 + NUL */
+
+/* USER ADD：user_id 非零且从未分配；初始启用。 */
+int lock_integ_admin_user_add(uint32_t session_id, uint32_t user_id, const char *name);
+/* USER LIST：写入现存人员总数（含停用，不含已删除）。 */
+int lock_integ_admin_user_count(uint32_t session_id, uint16_t *count);
+/* USER {userId}：拷贝姓名到 name_out（cap≥97）；不存在返回 NOTFOUND。 */
+int lock_integ_admin_user_get(uint32_t session_id, uint32_t user_id,
+                              char *name_out, uint32_t cap);
+/* USER NEXT：找数值上严格大于 after_user_id 的最小现存编号（0=从头），
+ * found 写入 1/0，*out_user_id=0 表示末尾；enabled 0/1。 */
+int lock_integ_admin_user_next(uint32_t session_id, uint32_t after_user_id,
+                               uint32_t *out_user_id, char *name_out, uint32_t cap,
+                               int *out_enabled);
+int lock_integ_admin_user_rename(uint32_t session_id, uint32_t user_id, const char *name);
+int lock_integ_admin_user_set_enabled(uint32_t session_id, uint32_t user_id, int enabled);
+int lock_integ_admin_user_delete(uint32_t session_id, uint32_t user_id);
+/* 凭据改绑/显式解绑（user_id=0 表示协议 null）：停用人员绑定保护与落盘失败回滚。 */
+int lock_integ_admin_card_bind(uint32_t session_id, const uint8_t *uid, uint8_t uid_len,
+                               uint32_t user_id);
+int lock_integ_admin_fp_bind(uint32_t session_id, uint16_t page, uint32_t user_id);
+int lock_integ_admin_pin_bind(uint32_t session_id, uint32_t user_id);
 
 #endif /* LOCK_INTEG_H */

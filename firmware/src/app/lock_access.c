@@ -86,22 +86,27 @@ void lock_access_pin_digest(const uint8_t salt[LOCK_ACCESS_PIN_SALT_LEN],
 static int name_valid(const char *name)
 {
     const uint8_t *p;
+    size_t len;
     uint32_t cps = 0u;
 
     if (name == NULL) { return 0; }
-    if (strlen(name) > (size_t)LOCK_ACCESS_NAME_BYTES) { return 0; }
+    len = strlen(name);
+    if ((len == 0u) || (len > (size_t)LOCK_ACCESS_NAME_BYTES)) { return 0; }
+    /* 不允许首尾空格（docs/04 §3.1：1～24 码点，不允许首尾空格，不截断）。 */
+    if ((name[0] == ' ') || (name[len - 1u] == ' ')) { return 0; }
     p = (const uint8_t *)name;
     while (*p != 0u)
     {
         uint8_t c = *p;
         uint32_t cp;
+        uint32_t min_cp;
         int extra;
         int k;
 
-        if (c < 0x80u) { cp = c; extra = 0; }
-        else if ((c & 0xE0u) == 0xC0u) { cp = c & 0x1Fu; extra = 1; }
-        else if ((c & 0xF0u) == 0xE0u) { cp = c & 0x0Fu; extra = 2; }
-        else if ((c & 0xF8u) == 0xF0u) { cp = c & 0x07u; extra = 3; }
+        if (c < 0x80u) { cp = c; extra = 0; min_cp = 0u; }
+        else if ((c & 0xE0u) == 0xC0u) { cp = c & 0x1Fu; extra = 1; min_cp = 0x80u; }
+        else if ((c & 0xF0u) == 0xE0u) { cp = c & 0x0Fu; extra = 2; min_cp = 0x800u; }
+        else if ((c & 0xF8u) == 0xF0u) { cp = c & 0x07u; extra = 3; min_cp = 0x10000u; }
         else { return 0; }
 
         for (k = 0; k < extra; k++)
@@ -109,6 +114,10 @@ static int name_valid(const char *name)
             p++;
             if ((*p & 0xC0u) != 0x80u) { return 0; }
             cp = (cp << 6) | (uint32_t)(*p & 0x3Fu);
+        }
+        if ((cp < min_cp) || (cp > 0x10FFFFu) || ((cp >= 0xD800u) && (cp <= 0xDFFFu)))
+        {
+            return 0; /* 非法 UTF-8（超长编码/代理区/越界） */
         }
         if (cp < 0x80u)
         {
@@ -222,6 +231,48 @@ static int fp_index(const lock_access_t *acc, uint16_t page)
         if (acc->fps[i].page == page) { return (int)i; }
     }
     return -1;
+}
+
+/* 绑定目标检查（v0.6.0）：0=未绑定（由调用方决定是否允许）；仅 ACTIVE 人员可被绑定；
+ * 不存在/已删除返回 NOTFOUND（协议 13），停用返回 CONFLICT（协议 10）。 */
+static lock_access_rc_t bind_target_check(const lock_access_t *acc, uint32_t user_id)
+{
+    int idx;
+
+    if (user_id == 0u) { return LOCK_ACCESS_OK; }
+    idx = person_index(acc, user_id);
+    if ((idx < 0) || (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_DELETED))
+    {
+        return LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    if (acc->persons[idx].status != (uint8_t)LOCK_ACCESS_PERSON_ACTIVE)
+    {
+        return LOCK_ACCESS_ERR_CONFLICT; /* 停用人员禁止绑定 */
+    }
+    return LOCK_ACCESS_OK;
+}
+
+/* 当前归属是否停用人员：停用人员的凭据禁止 DEL、解绑或改绑（返回 10）。 */
+static int owner_is_disabled(const lock_access_t *acc, uint32_t user_id)
+{
+    int idx;
+
+    if (user_id == 0u) { return 0; }
+    idx = person_index(acc, user_id);
+    return ((idx >= 0) &&
+            (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_DISABLED)) ? 1 : 0;
+}
+
+/* 认证裁决用：0=未绑定允许；非零必须有该人员记录且状态为 ACTIVE。
+ * 非零归属查无此人、已删除、停用或未知状态一律拒绝，绝不回退为未绑定。 */
+static int person_authorized(const lock_access_t *acc, uint32_t user_id)
+{
+    int idx;
+
+    if (user_id == 0u) { return 1; }
+    idx = person_index(acc, user_id);
+    if (idx < 0) { return 0; }
+    return (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_ACTIVE) ? 1 : 0;
 }
 
 static int policy_index(const lock_access_t *acc, const char *ref)
@@ -680,7 +731,7 @@ static int parse_line(parse_ctx_t *ctx, const char *line, int legacy)
         user_id = parse_u32_field(&q);
         status = parse_u32_field(&q);
         while (*q == ' ') { q++; }
-        if ((user_id == 0u) || (status > 1u)) { return -1; }
+        if ((user_id == 0u) || (status > (uint32_t)LOCK_ACCESS_PERSON_DISABLED)) { return -1; }
         if (!name_valid(q)) { return -1; }
         if (ctx->person_count >= (uint16_t)LOCK_ACCESS_MAX_PERSONS) { return -1; }
         if (acc != NULL)
@@ -1016,6 +1067,12 @@ static lock_access_rc_t user_create(lock_access_t *acc, uint32_t user_id, const 
     lock_access_person_t *per;
 
     if (acc->person_count >= (uint16_t)LOCK_ACCESS_MAX_PERSONS) { return LOCK_ACCESS_ERR_FULL; }
+    /* used_ids 满时不得丢弃旧编号后继续发号：容量不足直接拒绝新增。 */
+    if (!used_contains(acc, user_id) &&
+        (acc->used_count >= (uint16_t)LOCK_ACCESS_MAX_USED_IDS))
+    {
+        return LOCK_ACCESS_ERR_FULL;
+    }
     per = &acc->persons[acc->person_count];
     memset(per, 0, sizeof(*per));
     per->user_id = user_id;
@@ -1075,6 +1132,14 @@ lock_access_rc_t lock_access_user_delete(lock_access_t *acc, uint32_t user_id)
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     idx = person_index(acc, user_id);
     if (idx < 0) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    if (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_DISABLED)
+    {
+        return LOCK_ACCESS_ERR_CONFLICT; /* 停用人员禁止 DEL：避免把被禁凭据解绑成可用 */
+    }
+    if (acc->persons[idx].status != (uint8_t)LOCK_ACCESS_PERSON_ACTIVE)
+    {
+        return LOCK_ACCESS_ERR_NOTFOUND; /* 已删除/非法状态不可作为有效人员删除 */
+    }
 
     /* 仅解绑：卡/指纹/PIN 归属清空、本体保留。 */
     for (i = 0u; i < acc->card_count; i++)
@@ -1095,6 +1160,45 @@ lock_access_rc_t lock_access_user_delete(lock_access_t *acc, uint32_t user_id)
 lock_access_rc_t lock_access_user_del(lock_access_t *acc, uint32_t user_id)
 {
     return lock_access_user_delete(acc, user_id);
+}
+
+lock_access_rc_t lock_access_user_rename(lock_access_t *acc, uint32_t user_id, const char *name)
+{
+    int idx;
+
+    if ((acc == NULL) || (name == NULL) || (user_id == 0u)) { return LOCK_ACCESS_ERR_ARG; }
+    if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
+    if (!name_valid(name)) { return LOCK_ACCESS_ERR_ARG; }
+    idx = person_index(acc, user_id);
+    if ((idx < 0) ||
+        (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_DELETED))
+    {
+        return LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    (void)snprintf(acc->persons[idx].name, sizeof(acc->persons[idx].name), "%s", name);
+    return LOCK_ACCESS_OK;
+}
+
+lock_access_rc_t lock_access_user_set_enabled(lock_access_t *acc, uint32_t user_id, int enabled)
+{
+    int idx;
+    uint8_t want;
+
+    if ((acc == NULL) || (user_id == 0u)) { return LOCK_ACCESS_ERR_ARG; }
+    if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
+    idx = person_index(acc, user_id);
+    if ((idx < 0) ||
+        (acc->persons[idx].status == (uint8_t)LOCK_ACCESS_PERSON_DELETED))
+    {
+        return LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    if (acc->persons[idx].status > (uint8_t)LOCK_ACCESS_PERSON_DISABLED)
+    {
+        return LOCK_ACCESS_ERR_NOTFOUND;
+    }
+    want = (uint8_t)((enabled != 0) ? LOCK_ACCESS_PERSON_ACTIVE : LOCK_ACCESS_PERSON_DISABLED);
+    acc->persons[idx].status = want;
+    return LOCK_ACCESS_OK;
 }
 
 lock_access_rc_t lock_access_user_revoke(lock_access_t *acc, uint32_t user_id,
@@ -1141,11 +1245,14 @@ lock_access_rc_t lock_access_user_revoke(lock_access_t *acc, uint32_t user_id,
 lock_access_rc_t lock_access_card_add(lock_access_t *acc, const uint8_t *uid, uint8_t uid_len,
                                       uint32_t user_id)
 {
+    lock_access_rc_t trc;
+
     if ((acc == NULL) || (uid == NULL)) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     if (!uid_len_valid(uid_len)) { return LOCK_ACCESS_ERR_ARG; }
     if (card_index(acc, uid, uid_len) >= 0) { return LOCK_ACCESS_ERR_CONFLICT; }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     if (card_insert(acc, uid, uid_len, user_id) != 0) { return LOCK_ACCESS_ERR_FULL; }
     return LOCK_ACCESS_OK;
 }
@@ -1154,12 +1261,16 @@ lock_access_rc_t lock_access_card_bind(lock_access_t *acc, const uint8_t *uid, u
                                        uint32_t user_id)
 {
     int idx;
+    lock_access_rc_t trc;
 
     if ((acc == NULL) || (uid == NULL)) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
+    if (!uid_len_valid(uid_len)) { return LOCK_ACCESS_ERR_ARG; }
     idx = card_index(acc, uid, uid_len);
-    if (idx < 0) { return LOCK_ACCESS_ERR_NOTFOUND; }
-    if (!lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    if (idx < 0) { return LOCK_ACCESS_ERR_CARD_NF; }
+    if (owner_is_disabled(acc, acc->cards[idx].user_id)) { return LOCK_ACCESS_ERR_CONFLICT; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     acc->cards[idx].user_id = user_id;
     return LOCK_ACCESS_OK;
 }
@@ -1197,7 +1308,13 @@ int lock_access_card_lookup(const lock_access_t *acc, const uint8_t *uid, uint8_
 
 int lock_access_card_authorize(const lock_access_t *acc, const uint8_t *uid, uint8_t uid_len)
 {
-    return ((acc != NULL) && (card_index(acc, uid, uid_len) >= 0)) ? 1 : 0;
+    int idx;
+
+    if (acc == NULL) { return 0; }
+    idx = card_index(acc, uid, uid_len);
+    if (idx < 0) { return 0; }
+    /* 绑定人员必须存在且为启用状态；未绑定（user_id=0）的合法存量卡保持原能力。 */
+    return person_authorized(acc, acc->cards[idx].user_id);
 }
 
 uint16_t lock_access_card_count(const lock_access_t *acc)
@@ -1215,13 +1332,22 @@ lock_access_rc_t lock_access_bind_card(lock_access_t *acc, const uint8_t *uid, u
                                        uint32_t user_id)
 {
     int idx;
+    lock_access_rc_t trc;
 
     if ((acc == NULL) || (uid == NULL)) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     if (!uid_len_valid(uid_len)) { return LOCK_ACCESS_ERR_ARG; }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
     idx = card_index(acc, uid, uid_len);
-    if (idx >= 0) { acc->cards[idx].user_id = user_id; return LOCK_ACCESS_OK; }
+    if (idx >= 0)
+    {
+        if (owner_is_disabled(acc, acc->cards[idx].user_id)) { return LOCK_ACCESS_ERR_CONFLICT; }
+        trc = bind_target_check(acc, user_id);
+        if (trc != LOCK_ACCESS_OK) { return trc; }
+        acc->cards[idx].user_id = user_id;
+        return LOCK_ACCESS_OK;
+    }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     if (card_insert(acc, uid, uid_len, user_id) != 0) { return LOCK_ACCESS_ERR_FULL; }
     return LOCK_ACCESS_OK;
 }
@@ -1247,11 +1373,14 @@ lock_access_rc_t lock_access_user_by_card(const lock_access_t *acc, const uint8_
 
 lock_access_rc_t lock_access_fp_add(lock_access_t *acc, uint16_t page, uint32_t user_id)
 {
+    lock_access_rc_t trc;
+
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     if (page > 999u) { return LOCK_ACCESS_ERR_ARG; }
     if (fp_index(acc, page) >= 0) { return LOCK_ACCESS_ERR_CONFLICT; }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     if (fp_insert(acc, page, user_id) != 0) { return LOCK_ACCESS_ERR_FULL; }
     return LOCK_ACCESS_OK;
 }
@@ -1259,12 +1388,16 @@ lock_access_rc_t lock_access_fp_add(lock_access_t *acc, uint16_t page, uint32_t 
 lock_access_rc_t lock_access_fp_bind(lock_access_t *acc, uint16_t page, uint32_t user_id)
 {
     int idx;
+    lock_access_rc_t trc;
 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
+    if (page > 999u) { return LOCK_ACCESS_ERR_ARG; }
     idx = fp_index(acc, page);
-    if (idx < 0) { return LOCK_ACCESS_ERR_NOTFOUND; }
-    if (!lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    if (idx < 0) { return LOCK_ACCESS_ERR_FP_NF; }
+    if (owner_is_disabled(acc, acc->fps[idx].user_id)) { return LOCK_ACCESS_ERR_CONFLICT; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     acc->fps[idx].user_id = user_id;
     return LOCK_ACCESS_OK;
 }
@@ -1313,13 +1446,22 @@ const lock_access_fp_t *lock_access_fp_at(const lock_access_t *acc, uint16_t ind
 lock_access_rc_t lock_access_bind_fp(lock_access_t *acc, uint16_t page, uint32_t user_id)
 {
     int idx;
+    lock_access_rc_t trc;
 
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
     if (page > 999u) { return LOCK_ACCESS_ERR_ARG; }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
     idx = fp_index(acc, page);
-    if (idx >= 0) { acc->fps[idx].user_id = user_id; return LOCK_ACCESS_OK; }
+    if (idx >= 0)
+    {
+        if (owner_is_disabled(acc, acc->fps[idx].user_id)) { return LOCK_ACCESS_ERR_CONFLICT; }
+        trc = bind_target_check(acc, user_id);
+        if (trc != LOCK_ACCESS_OK) { return trc; }
+        acc->fps[idx].user_id = user_id;
+        return LOCK_ACCESS_OK;
+    }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     if (fp_insert(acc, page, user_id) != 0) { return LOCK_ACCESS_ERR_FULL; }
     return LOCK_ACCESS_OK;
 }
@@ -1346,7 +1488,9 @@ lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, 
                                      uint32_t user_id)
 {
     uint8_t i;
+    uint8_t d[LOCK_ACCESS_PIN_DIGEST_LEN];
     static const uint8_t zero_salt[LOCK_ACCESS_PIN_SALT_LEN] = { 0u, 0u, 0u, 0u };
+    lock_access_rc_t trc;
 
     if ((acc == NULL) || (digits == NULL)) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
@@ -1355,7 +1499,29 @@ lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, 
         return LOCK_ACCESS_ERR_ARG;
     }
     for (i = 0u; i < len; i++) { if (digits[i] > 9u) { return LOCK_ACCESS_ERR_ARG; } }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
+
+    /* 停用归属保护（docs/04 §3.1）：当前普通 PIN 归属为停用人员时，禁止用同码重设
+     *（无论是否清除/更换归属）来恢复旧码；更换有效新码允许并按其归属规则落盘。 */
+    if ((acc->pin_set != 0u) && owner_is_disabled(acc, acc->pin_bound_user))
+    {
+        uint8_t salt[LOCK_ACCESS_PIN_SALT_LEN];
+        if (memcmp(acc->pin_salt, zero_salt, LOCK_ACCESS_PIN_SALT_LEN) == 0)
+        {
+            memcpy(salt, s_demo_salt, LOCK_ACCESS_PIN_SALT_LEN);
+        }
+        else
+        {
+            memcpy(salt, acc->pin_salt, LOCK_ACCESS_PIN_SALT_LEN);
+        }
+        lock_access_pin_digest(salt, digits, len, d);
+        if ((len == acc->pin_len) &&
+            (memcmp(d, acc->pin_digest, LOCK_ACCESS_PIN_DIGEST_LEN) == 0))
+        {
+            return LOCK_ACCESS_ERR_CONFLICT;
+        }
+    }
 
     if (memcmp(acc->pin_salt, zero_salt, LOCK_ACCESS_PIN_SALT_LEN) == 0)
     {
@@ -1370,9 +1536,14 @@ lock_access_rc_t lock_access_pin_set(lock_access_t *acc, const uint8_t *digits, 
 
 lock_access_rc_t lock_access_pin_bind(lock_access_t *acc, uint32_t user_id)
 {
+    lock_access_rc_t trc;
+
     if (acc == NULL) { return LOCK_ACCESS_ERR_ARG; }
     if (!require_admin(acc)) { return LOCK_ACCESS_ERR_AUTH; }
-    if ((user_id != 0u) && !lock_access_user_exists(acc, user_id)) { return LOCK_ACCESS_ERR_NOTFOUND; }
+    if (acc->pin_set == 0u) { return LOCK_ACCESS_ERR_STATE; } /* 只改既有普通 PIN 归属 */
+    if (owner_is_disabled(acc, acc->pin_bound_user)) { return LOCK_ACCESS_ERR_CONFLICT; }
+    trc = bind_target_check(acc, user_id);
+    if (trc != LOCK_ACCESS_OK) { return trc; }
     acc->pin_bound_user = user_id;
     return LOCK_ACCESS_OK;
 }

@@ -178,6 +178,10 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
     case (int32_t)LOCK_ACCESS_ERR_ARG:
     case (int32_t)LOCK_ACCESS_ERR_TIME:
         return 7;
+    case (int32_t)LOCK_ACCESS_ERR_CARD_NF:
+        return 4; /* CARDBIND：卡片不存在 */
+    case (int32_t)LOCK_ACCESS_ERR_FP_NF:
+        return 5; /* FPBIND：指纹页不存在 */
     case (int32_t)LOCK_ACCESS_ERR_FULL:
         if ((op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL) ||
             (op == (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_REVOKE))
@@ -188,6 +192,10 @@ int rtos_admin_rc_to_code(uint8_t op, int32_t rc)
             (op == (uint8_t)LOCK_INTEG_ADMIN_OP_FP_DELETE))
         {
             return 5;
+        }
+        if (op >= (uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD)
+        {
+            return 13; /* 人员名额/编号历史耗尽 */
         }
         return 1;
     case (int32_t)LOCK_ACCESS_ERR_NOTFOUND:
@@ -282,11 +290,26 @@ int rtos_admin_submit(const rtos_admin_req_t *req)
         return RTOS_ADMIN_LINK_ERR_ARG;
     }
     if ((req->op < (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) ||
-        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_PASSWORD_SET) ||
+        (req->op > (uint8_t)LOCK_INTEG_ADMIN_OP_PINBIND) ||
         (req->session_id == 0u))
     {
         g_rtos_admin_req_reject++;
         return RTOS_ADMIN_LINK_ERR_ARG;
+    }
+    if ((req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_USER_ADD) ||
+        (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_USER_RENAME))
+    {
+        /* 姓名须在 96 字节内以 NUL 结束且非空，禁止截断或脏缓冲入队。 */
+        uint8_t n = 0u;
+        while ((n <= (uint8_t)RTOS_ADMIN_NAME_MAX) && (req->name[n] != '\0'))
+        {
+            n++;
+        }
+        if ((n == 0u) || (n > (uint8_t)RTOS_ADMIN_NAME_MAX))
+        {
+            g_rtos_admin_req_reject++;
+            return RTOS_ADMIN_LINK_ERR_ARG;
+        }
     }
     if ((req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_PIN_SET) ||
         (req->op == (uint8_t)LOCK_INTEG_ADMIN_OP_TEMP_ADD))
@@ -430,6 +453,10 @@ static void rtos_admin_post_query_result(const rtos_admin_req_t *req, int rc, ui
         res.max_uses = q->max_uses;
         res.left = q->left;
         memcpy(res.ref, q->ref, sizeof(res.ref));
+        res.user_id = q->user_id;
+        res.found = q->found;
+        res.enabled = q->enabled;
+        memcpy(res.name, q->name, sizeof(res.name));
     }
     rtos_admin_enqueue_result(&res);
 }
@@ -668,6 +695,78 @@ void rtos_admin_input_poll(uint32_t now_ms)
         rc = lock_integ_admin_cred_store(req.session_id, req.salt, req.salt_len,
                                          req.hash, req.hash_len, req.iterations);
         memset(req.hash, 0, sizeof(req.hash));
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_USER_ADD:
+        rc = lock_integ_admin_user_add(req.session_id, req.user_id, req.name);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_USER_LIST:
+    {
+        uint16_t cnt = 0u;
+        rtos_admin_result_t q;
+
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_user_count(req.session_id, &cnt);
+        if (rc == 0) { q.count = cnt; }
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_USER_GET:
+    {
+        rtos_admin_result_t q;
+
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_user_get(req.session_id, req.user_id, q.name, (uint32_t)sizeof(q.name));
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_USER_NEXT:
+    {
+        uint32_t uid = 0u;
+        int en = 0;
+        rtos_admin_result_t q;
+
+        memset(&q, 0, sizeof(q));
+        rc = lock_integ_admin_user_next(req.session_id, req.after_user_id, &uid,
+                                        q.name, (uint32_t)sizeof(q.name), &en);
+        if (rc == 0)
+        {
+            if (uid != 0u) { q.found = 1u; q.user_id = uid; }
+            q.enabled = (en != 0) ? 1u : 0u;
+        }
+        rtos_admin_post_query_result(&req, rc, RTOS_ADMIN_RES_FINAL, &q);
+        break;
+    }
+    case LOCK_INTEG_ADMIN_OP_USER_RENAME:
+        rc = lock_integ_admin_user_rename(req.session_id, req.user_id, req.name);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_USER_SET_ENABLED:
+        rc = lock_integ_admin_user_set_enabled(req.session_id, req.user_id, (int)req.flag);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_USER_DEL:
+        rc = lock_integ_admin_user_delete(req.session_id, req.user_id);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_CARDBIND:
+        rc = lock_integ_admin_card_bind(req.session_id, req.uid, req.uid_len, req.user_id);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_FPBIND:
+        rc = lock_integ_admin_fp_bind(req.session_id, req.page, req.user_id);
+        rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
+                               RTOS_ADMIN_RES_FINAL, NULL, 0u);
+        break;
+    case LOCK_INTEG_ADMIN_OP_PINBIND:
+        rc = lock_integ_admin_pin_bind(req.session_id, req.user_id);
         rtos_admin_post_result(&req, rc, (uint16_t)LOCK_INTEG_ADMIN_PAGE_NONE,
                                RTOS_ADMIN_RES_FINAL, NULL, 0u);
         break;

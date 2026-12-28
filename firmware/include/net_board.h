@@ -35,7 +35,7 @@
 #define NET_BOARD_LOCKOUT_MS      300000u /* AUTH 连续失败 5 次锁定 300 s */
 #define NET_BOARD_HELLO_TIMEOUT_MS 8000u  /* 首帧（HELLO 应答）8 s */
 #define NET_BOARD_ADMIN_TIMEOUT_MS 30000u /* 异步录卡/录指纹/删指纹 30 s */
-#define NET_BOARD_ADMIN_OP_MASK   0xFFFEu  /* bit n = 允许操作号 n；bit1..bit15 覆盖 1..7、8..14 与 op15 改密 */
+#define NET_BOARD_ADMIN_OP_MASK   0x03FFFFFEu  /* bit n = 允许操作号 n；bit1..bit25 覆盖 1..7、8..14、15 与 16..25 人员管理 */
 
 /* HELLO firmware 值末尾附加该能力后缀，声明本固件支持 6～12 位 PIN（docs/04 §2）。
  * 网关仅对带该后缀的已认证固件放开长码；旧固件不带后缀仍只允许六位。 */
@@ -58,6 +58,20 @@
 #define NET_BOARD_OP_TEMP_CLR      14u
 /* 管理员改密：携带新摘要（salt/hash/iter），由 rtos_admin 串行落盘；不改变单参数帧。 */
 #define NET_BOARD_OP_PASSWORD_SET  15u
+/* v0.6.0 人员管理与凭据绑定（docs/04 §3.1；op16..25 与 lock_integ/rtos_admin 一致）。 */
+#define NET_BOARD_OP_USER_ADD        16u
+#define NET_BOARD_OP_USER_LIST       17u
+#define NET_BOARD_OP_USER_GET        18u
+#define NET_BOARD_OP_USER_NEXT       19u
+#define NET_BOARD_OP_USER_RENAME     20u
+#define NET_BOARD_OP_USER_SET_ENABLED 21u
+#define NET_BOARD_OP_USER_DEL        22u
+#define NET_BOARD_OP_CARDBIND        23u
+#define NET_BOARD_OP_FPBIND          24u
+#define NET_BOARD_OP_PINBIND         25u
+/* docs/04 §3.1 姓名 UTF-8 字节上限（24 码点最宽 96 B）+ NUL。 */
+#define NET_BOARD_NAME_MAX           96u
+#define NET_BOARD_NAME_CAP           (NET_BOARD_NAME_MAX + 1u)
 /* 临时码 ref 文本缓冲（'t' + 16 位小写十六进制 + NUL），与 lock_pin_policy 一致。 */
 #define NET_BOARD_TEMP_REF_CAP     18u
 
@@ -108,6 +122,9 @@ typedef struct
     uint8_t  hash[32];    /* PBKDF2-HMAC-SHA256 摘要（固定 32B） */
     uint8_t  hash_len;    /* 必须 32 */
     uint32_t iterations;  /* PBKDF2 迭代次数 */
+    /* v0.6.0 人员管理补充字段（未用字段保持 0/空）。 */
+    uint32_t after_user_id; /* USER NEXT 游标（0=从头） */
+    char     name[NET_BOARD_NAME_CAP]; /* USER ADD/RENAME 姓名（UTF-8，≤96 B + NUL） */
 } net_board_admin_req_t;
 
 typedef struct
@@ -126,6 +143,11 @@ typedef struct
     uint16_t max_uses;   /* TEMP_GET：0=不限 */
     uint8_t  left;       /* TEMP_GET：剩余次数（0=不限或已耗尽） */
     char     ref[NET_BOARD_TEMP_REF_CAP]; /* TEMP_GET：ref（脱敏，仅引用） */
+    /* v0.6.0 人员管理查询结果（写操作或无数据时保持 0/空）。 */
+    uint32_t user_id;    /* USER NEXT：找到的编号（0=末尾） */
+    uint8_t  found;      /* USER NEXT：1=找到 */
+    uint8_t  enabled;    /* USER NEXT：0=停用，1=启用 */
+    char     name[NET_BOARD_NAME_CAP]; /* USER GET / NEXT：姓名 */
 } net_board_admin_result_t;
 
 typedef struct

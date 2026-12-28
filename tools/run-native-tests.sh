@@ -303,6 +303,53 @@ echo "[native] running lock_integ event time tests ..."
     -o "${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"
 "${BUILD_DIR}/test_lock_integ_event_time${EXE_SUFFIX}"
 
+# v0.6.0 人员管理：数据层（lock_access）接口/边界/持久化/故障保护主机测试
+echo "[native] running people management (lock_access) tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -DLOCK_ACCESS_HOST_TEST \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/app/lock_access.c" \
+    "${ROOT}/firmware/test/host/test_people_access.c" \
+    -o "${BUILD_DIR}/test_people_access${EXE_SUFFIX}"
+"${BUILD_DIR}/test_people_access${EXE_SUFFIX}"
+
+# v0.6.0 人员管理：net_board USER/CARDBIND/FPBIND/PINBIND 协议层白盒测试
+echo "[native] running people management (net_board protocol) tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -Wno-unused-function -DLOCK_INTEG \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/test/host/test_net_board_people.c" \
+    -o "${BUILD_DIR}/test_net_board_people${EXE_SUFFIX}"
+"${BUILD_DIR}/test_net_board_people${EXE_SUFFIX}"
+
+# v0.6.0 人员管理：真实 lock_integ 端到端（SIM 内存 store 替身，认证拒绝/重启恢复/写失败回滚）
+echo "[native] running people management (lock_integ) integration tests ..."
+"${CC}" -std=c11 -Wall -Wextra -Werror -DLOCK_INTEG \
+    -I"${ROOT}/firmware/test/sim/stub" \
+    -I"${ROOT}/firmware/test/sim" \
+    -I"${ROOT}/firmware/include" \
+    "${ROOT}/firmware/src/app/lock_auth.c" \
+    "${ROOT}/firmware/src/app/lock_cred.c" \
+    "${ROOT}/firmware/src/app/lock_demo_config.c" \
+    "${ROOT}/firmware/src/app/lock_access.c" \
+    "${ROOT}/firmware/src/app/lock_pin_policy.c" \
+    "${ROOT}/firmware/src/app/lock_pin_bridge.c" \
+    "${ROOT}/firmware/src/app/lock_alert.c" \
+    "${ROOT}/firmware/src/app/lock_alert_port.c" \
+    "${ROOT}/firmware/src/app/rtc_time.c" \
+    "${ROOT}/firmware/src/app/lock_event_window.c" \
+    "${ROOT}/firmware/src/app/key_input.c" \
+    "${ROOT}/firmware/src/app/keypad_matrix.c" \
+    "${ROOT}/firmware/src/app/rfid_card.c" \
+    "${ROOT}/firmware/src/app/hall_sensor.c" \
+    "${ROOT}/firmware/src/app/rgb_indicator.c" \
+    "${ROOT}/firmware/src/app/beep_timer.c" \
+    "${ROOT}/firmware/src/app/tts_catalog.c" \
+    "${ROOT}/firmware/src/app/lock_deadline.c" \
+    "${ROOT}/firmware/test/sim/sim_core.c" \
+    "${ROOT}/firmware/test/host/test_people_integ.c" \
+    -o "${BUILD_DIR}/test_people_integ${EXE_SUFFIX}"
+"${BUILD_DIR}/test_people_integ${EXE_SUFFIX}" > "${BUILD_DIR}/test_people_integ.log" 2>&1 || { tail -60 "${BUILD_DIR}/test_people_integ.log"; exit 1; }
+grep -E "test_people_integ:" "${BUILD_DIR}/test_people_integ.log"
+
 # v0.5.0 P1 手机配网：wifi_setup_at/http/store/page/主状态机 主机测试
 echo "[native] running wifi-setup host tests ..."
 bash "${ROOT}/tools/run-wifi-setup-tests.sh"
