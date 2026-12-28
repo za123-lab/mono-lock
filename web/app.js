@@ -16,6 +16,10 @@ const state = {
     fw: null, proto: null, lastSeen: null, state: 0, cards: null, fps: null,
   },
   serverInfo: { version: null, lineBytes: null },
+  /** 当前入口：local（本机回环）/ lan（受控局域网 HTTPS，04 §7.1）。 */
+  entry: "local",
+  /** 服务端入口能力：局域网不提供原始日志与维护恢复。 */
+  caps: { logs: true, maintenance: true },
   /** 当前连接上的会话已由服务端确认 */
   authed: false,
   /** 本地仍有未过期令牌，断开后等待重连重新确认会话 */
@@ -710,7 +714,7 @@ async function enterApp() {
   loadAttendance(state.attendanceDate);
   if (!alive()) return;
   requestRecords();
-  link.send({ type: "logs" });
+  if (state.caps.logs !== false) link.send({ type: "logs" });
   link.send({ type: "labels" });
   link.send({ type: "alerts", kind: "door_long", limit: 200 });
   render();
@@ -2048,8 +2052,10 @@ function renderSettings() {
     ["事件同步", sync, false],
     ["最后上报", state.device.lastSeen ? `${fmtDateTime(state.device.lastSeen)}（${relTime(state.device.lastSeen)}）` : "待获取", true],
     ["管理台地址", location.host || "—", true],
+    ["管理入口", state.entry === "lan" ? "局域网受控入口（HTTPS）" : "本机回环入口", false],
     ["会话状态", state.authed && gatewayOpen() ? `认证已确认${left != null ? ` · 剩余 ${left} 秒` : ""}` : state.reauth ? "等待重连确认" : "未认证", false],
   ];
+  if (els.logBlock) els.logBlock.hidden = state.caps.logs === false;
   els.settingsInfo.innerHTML = info
     .map(([k, v, mono]) => `<div class="kv-row"><dt>${k}</dt><dd${mono ? ' class="kv-mono"' : ""}>${escapeHtml(v)}</dd></div>`)
     .join("");
@@ -2823,6 +2829,14 @@ function bindServerEvents() {
 
   link.on("hello", (m) => {
     if (m.protocol) state.serverInfo = { version: m.protocol.version ?? null, lineBytes: m.protocol.lineBytes ?? null };
+    if (m.entry === "local" || m.entry === "lan") state.entry = m.entry;
+    if (m.capabilities && typeof m.capabilities === "object") {
+      state.caps = {
+        logs: m.capabilities.logs !== false,
+        maintenance: m.capabilities.maintenance !== false,
+      };
+      if (state.caps.logs === false) state.logs = [];
+    }
     if (m.device) state.device = { ...state.device, ...m.device };
     render();
     if (!state.authed && state.device.online && state.device.ready && link.hasSession() && !state.resuming) tryResume();

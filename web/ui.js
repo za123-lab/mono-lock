@@ -224,6 +224,7 @@ export const els = {
   settingsInfo: id("settings-info"),
   settingsSessionNote: id("settings-session-note"),
   stateList: id("state-list"),
+  logBlock: id("log-block"),
   logLevel: id("log-level"),
   logClear: id("log-clear"),
   logView: id("log-view"),

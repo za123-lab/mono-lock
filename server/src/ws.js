@@ -48,8 +48,11 @@ export class BrowserHub {
     /** 最近一次已发起的 CONFLICT 恢复标识 {gen, conflictAt}：拒绝同连接对同一冲突的重复点击。 */
     this._lastResolve = null;
 
-    /** @type {WebSocketServer|null} */
+    /** @type {WebSocketServer|null} 本机入口（兼容既有引用）。 */
     this.wss = null;
+    /** @type {WebSocketServer[]} 本机 + 局域网全部监听器。 */
+    this.wssList = [];
+    this._inited = false;
     /** @type {Set<import("ws").WebSocket>} */
     this.clients = new Set();
     /**
@@ -63,26 +66,22 @@ export class BrowserHub {
 
     /** 允许的 Origin：默认只允许同源（http(s)://当前 Host）。 */
     this.allowedOrigins = new Set(cfg.allowedOrigins ?? []);
+    /** 局域网入口精确 HTTPS 来源（04 §7.1）。 */
+    this.lanOrigins = new Set(cfg.lan?.origins ?? []);
   }
 
-  /** 挂到既有的 http server 上，共用 8080 端口。 */
-  attach(httpServer) {
-    this.wss = new WebSocketServer({
-      server: httpServer,
-      path: WS_PATH,
-      maxPayload: MAX_WS_BYTES,
-      // 交给 _onConnection 自行校验，便于给出统一的拒绝日志
-      verifyClient: ({ origin, req }, cb) => {
-        if (this._originAllowed(origin, req)) return cb(true);
-        log.error("WS", `拒绝跨源连接 origin=${origin ?? "(空)"}`);
-        cb(false, 403, "origin not allowed");
-      },
-    });
-    this.wss.on("connection", (ws, req) => this._onConnection(ws, req));
+  /**
+   * 一次性初始化：设备事件与日志订阅只注册一次，供多个监听器共用。
+   * 不调用本方法时 attach() 会先补做，保持旧调用方式兼容。
+   */
+  init() {
+    if (this._inited) return this;
+    this._inited = true;
 
-    // 日志只推给「当前已登录且会话仍有效」的连接
+    // 日志只推给「当前已登录且会话仍有效」的本机连接；局域网不提供原始日志。
     this._unsubLog = onLog((entry) => {
       for (const ws of this.clients) {
+        if (ws.entry === "lan") continue;
         if (ws.readyState !== 1 || !ws.authed) continue;
         if (!this._isSessionValid(ws)) {
           this._clearWsSession(ws);
@@ -108,21 +107,65 @@ export class BrowserHub {
     return this;
   }
 
+  /**
+   * 挂到一个 http/https server。可多次调用（本机 + 局域网），
+   * 但设备事件订阅仅由 init() 注册一次，避免一条事件被重复入账。
+   * @param {import("node:http").Server|import("node:https").Server} httpServer
+   * @param {{kind?:"local"|"lan"}} [opts]
+   */
+  attach(httpServer, opts = {}) {
+    this.init();
+    const kind = opts.kind === "lan" ? "lan" : "local";
+    const wss = new WebSocketServer({
+      server: httpServer,
+      path: WS_PATH,
+      maxPayload: MAX_WS_BYTES,
+      // 交给 _originAllowed 自行校验，便于给出统一的拒绝日志
+      verifyClient: ({ origin, req }, cb) => {
+        if (this._originAllowed(origin, req, kind)) return cb(true);
+        log.error("WS", `拒绝${kind === "lan" ? "局域网" : ""}连接 origin=${origin ?? "(空)"}`);
+        cb(false, 403, "origin not allowed");
+      },
+    });
+    wss.on("connection", (ws, req) => this._onConnection(ws, req, kind));
+    this.wssList.push(wss);
+    if (kind === "local") this.wss = wss;
+    return this;
+  }
+
   stop() {
     this._unsubLog?.();
     clearInterval(this._hb);
     this.sessions.clear();
     for (const ws of this.clients) ws.close();
-    this.wss?.close();
+    for (const wss of this.wssList) wss.close();
+    this.wssList = [];
+    this.wss = null;
   }
 
   /**
-   * 源检查：只接受回环/配置主机，且 Origin 同源或显式白名单。
+   * 源检查：本机沿用同源/白名单；局域网仅接受精确 HTTPS Origin 与精确 Host（04 §7.1）。
    * @param {string|undefined} origin
    * @param {import("node:http").IncomingMessage} req
+   * @param {"local"|"lan"} kind
    */
-  _originAllowed(origin, req) {
-    if (!this._hostAllowed(req)) return false;
+  _originAllowed(origin, req, kind = "local") {
+    if (!this._hostAllowed(req, kind)) return false;
+    if (kind === "lan") {
+      if (!this.cfg.lan?.enabled) return false;
+      if (!origin || origin === "null") return false;
+      if (this._hasForwardedHeader(req)) return false;
+      let o;
+      try {
+        o = new URL(origin);
+      } catch {
+        return false;
+      }
+      if (o.protocol !== "https:") return false;
+      if (!this.lanOrigins.has(o.origin) || o.pathname !== "/" || o.search || o.hash) return false;
+      const host = String(req.headers.host ?? "").toLowerCase();
+      return o.host.toLowerCase() === host;
+    }
     // 非浏览器客户端（自动化脚本、curl）不带 Origin，Host 已校验
     if (!origin) return true;
     if (this.allowedOrigins.has(origin)) return true;
@@ -136,10 +179,24 @@ export class BrowserHub {
     }
   }
 
-  /** Host 校验：默认只接受本机回环地址或显式配置的监听主机。 */
-  _hostAllowed(req) {
+  /** 局域网入口拒绝任何不受信任的转发头。 */
+  _hasForwardedHeader(req) {
+    for (const key of Object.keys(req.headers ?? {})) {
+      const k = key.toLowerCase();
+      if (k === "forwarded" || k.startsWith("x-forwarded-")) return true;
+    }
+    return false;
+  }
+
+  /** Host 校验：本机回环/显式主机；局域网精确等于 LAN_BIND:LAN_HTTPS_PORT。 */
+  _hostAllowed(req, kind = "local") {
     const host = String(req.headers.host ?? "").toLowerCase();
     if (!host) return false;
+    if (kind === "lan") {
+      const lan = this.cfg.lan;
+      if (!lan?.enabled || !lan.bind) return false;
+      return host === `${String(lan.bind).toLowerCase()}:${lan.port}`;
+    }
     const port = this.cfg.webPort;
     const allowed = new Set([
       `127.0.0.1:${port}`,
@@ -151,8 +208,13 @@ export class BrowserHub {
     return allowed.has(host);
   }
 
-  /** @param {import("ws").WebSocket} ws */
-  _onConnection(ws, req) {
+  /**
+   * @param {import("ws").WebSocket} ws
+   * @param {import("node:http").IncomingMessage} req
+   * @param {"local"|"lan"} kind
+   */
+  _onConnection(ws, req, kind = "local") {
+    ws.entry = kind;
     ws.authed = false;
     ws.sessionToken = null;
     ws.session = null;
@@ -166,10 +228,12 @@ export class BrowserHub {
       ws.isAlive = true;
     });
     this.clients.add(ws);
-    log.info("WS", `浏览器接入 来自 ${ws.remote}（在线 ${this.clients.size}）`);
+    log.info("WS", `浏览器接入 来自 ${ws.remote} 入口=${kind}（在线 ${this.clients.size}）`);
 
     this._send(ws, {
       type: "hello",
+      entry: kind,
+      capabilities: { logs: kind !== "lan", maintenance: kind !== "lan" },
       device: {
         online: this.device.online,
         ready: this.device.ready,
@@ -232,6 +296,18 @@ export class BrowserHub {
     if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof msg.type !== "string") {
       this._send(ws, { type: "error", code: 7, msg: "缺少 type 字段" });
       return;
+    }
+
+    // 局域网入口不提供原始日志与维护恢复（04 §7.1）：拒绝但不撤销当前会话。
+    if (ws.entry === "lan") {
+      if (msg.type === "logs") {
+        this._send(ws, { type: "error", code: 7, msg: "局域网入口不提供原始日志" });
+        return;
+      }
+      if (msg.type === "resolveConflict") {
+        this._send(ws, { type: "conflictResult", ok: false, code: 8, msg: "维护恢复仅限本机" });
+        return;
+      }
     }
 
     // 4. 会话有效性：过期或设备断开后立即失效；未登录只放行白名单类型
@@ -316,7 +392,7 @@ export class BrowserHub {
       expiresAt: session.expiresAt,
     });
     this._send(ws, { type: "state", ...this.device.state() });
-    this._send(ws, { type: "logs", items: logHistory() });
+    if (ws.entry !== "lan") this._send(ws, { type: "logs", items: logHistory() });
     this._send(ws, { type: "users", items: this.store.users });
   }
 
@@ -391,7 +467,7 @@ export class BrowserHub {
       expiresAt: session.expiresAt,
     });
     this._send(ws, { type: "state", ...this.device.state() });
-    this._send(ws, { type: "logs", items: logHistory() });
+    if (ws.entry !== "lan") this._send(ws, { type: "logs", items: logHistory() });
     this._send(ws, { type: "users", items: this.store.users });
   }
 
@@ -649,6 +725,10 @@ export class BrowserHub {
    * 仅“发起”从 0 重拉；是否就绪由回放完成 + STAT 校准决定（失败/超时/断线不置 ready）。
    */
   _onResolveConflict(ws, msg) {
+    if (ws.entry === "lan") {
+      this._send(ws, { type: "conflictResult", ok: false, code: 8, msg: "维护恢复仅限本机" });
+      return;
+    }
     if (msg.confirm !== true) {
       this._send(ws, { type: "conflictResult", ok: false, code: 7, msg: "缺少 confirm" });
       return;

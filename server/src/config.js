@@ -2,6 +2,8 @@ import { adminPassword } from "../../web/contract.mjs";
 // 全局配置：环境变量优先，其次命令行参数，最后默认值。
 // 不把 WiFi 密码、管理员密码写进仓库；管理员密码由 MCU 侧 AUTH 决定（协议 §7）。
 
+import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +45,58 @@ export function loadConfig(argv = process.argv.slice(2)) {
   };
 
   const mock = Boolean(args.mock) || process.env.MOCK === "1";
+
+  // 受控局域网管理入口（04 §7.1）：默认关闭；启用时必须完整配置并 fail-closed。
+  const lanEnabled = Boolean(args["lan-enable"]) || process.env.LAN_MANAGEMENT === "1";
+  const lanBind = String(args["lan-bind"] ?? process.env.LAN_BIND ?? "").trim();
+  const lanPortRaw = args["lan-port"] ?? process.env.LAN_HTTPS_PORT;
+  const lanPort = lanPortRaw === undefined || lanPortRaw === "" ? 8443 : Number(lanPortRaw);
+  if (lanPortRaw !== undefined && lanPortRaw !== "" &&
+      (!Number.isInteger(lanPort) || lanPort < 1 || lanPort > 65_535)) {
+    throw new Error("LAN_HTTPS_PORT 必须是 1～65535 的整数");
+  }
+  const lanCert = String(args["lan-cert"] ?? process.env.LAN_CERT ?? "").trim();
+  const lanKey = String(args["lan-key"] ?? process.env.LAN_KEY ?? "").trim();
+  const lanOrigins = String(args["lan-origin"] ?? process.env.LAN_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (lanEnabled) {
+    if (net.isIP(lanBind) !== 4 || lanBind === "0.0.0.0") {
+      throw new Error("LAN_BIND 必须是显式指定的局域网 IPv4 单播地址（禁止 0.0.0.0/::）");
+    }
+
+    if (!lanCert || !lanKey) throw new Error("启用局域网管理必须配置 LAN_CERT 与 LAN_KEY");
+    for (const file of [lanCert, lanKey]) {
+      try {
+        fs.accessSync(file, fs.constants.R_OK);
+      } catch {
+        throw new Error(`局域网管理证书或私钥不可读：${file}`);
+      }
+    }
+    if (!lanOrigins.length) throw new Error("启用局域网管理必须配置至少一个精确 LAN_ORIGINS");
+    const expectedOrigin = `https://${lanBind}:${lanPort}`;
+    for (let i = 0; i < lanOrigins.length; i++) {
+      const origin = lanOrigins[i];
+      let parsed;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        throw new Error(`LAN_ORIGINS 不是合法来源：${origin}`);
+      }
+      if (parsed.protocol !== "https:" || parsed.origin !== origin.replace(/\/$/, "")) {
+        throw new Error(`LAN_ORIGINS 必须是精确的 https 来源（不带路径）：${origin}`);
+      }
+      if (parsed.origin !== expectedOrigin) {
+        throw new Error(`LAN_ORIGINS 必须与 LAN_BIND:LAN_HTTPS_PORT 一致：期望 ${expectedOrigin}`);
+      }
+      lanOrigins[i] = parsed.origin;
+    }
+    if (lanPort === num(args.web ?? process.env.PORT_WEB, 8080) ||
+        lanPort === num(args.tcp ?? process.env.PORT_TCP, 4001)) {
+      throw new Error("LAN_HTTPS_PORT 不得与 --web/--tcp 端口重复");
+    }
+  }
 
   if (mock && !adminPassword(process.env.MOCK_ADMIN_PASSWORD)) {
     throw new Error("请在 MOCK_ADMIN_PASSWORD 设置 15～64 个字符的独立演示口令");
@@ -110,5 +164,14 @@ export function loadConfig(argv = process.argv.slice(2)) {
       : (args["log-level"] ?? process.env.LOG_LEVEL) === "error"
         ? "error"
         : "warn",
+    /** 受控局域网管理入口（04 §7.1）：默认关闭，仅绑定显式 IPv4 地址并提供 HTTPS/WSS。 */
+    lan: {
+      enabled: lanEnabled,
+      bind: lanBind || null,
+      port: lanPort,
+      cert: lanCert || null,
+      key: lanKey || null,
+      origins: lanOrigins,
+    },
   };
 }

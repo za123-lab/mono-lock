@@ -14,7 +14,7 @@ import { DeviceLink } from "./src/device.js";
 import { Protocol } from "./src/protocol.js";
 import { AlertManager } from "./src/alert.js";
 import { BrowserHub } from "./src/ws.js";
-import { createHttpServer } from "./src/http.js";
+import { createHttpServer, createLanHttpServer } from "./src/http.js";
 
 async function main() {
   const cfg = loadConfig();
@@ -59,7 +59,14 @@ async function main() {
   await device.start();
 
   const httpServer = createHttpServer(cfg);
-  hub.attach(httpServer).startHeartbeat();
+  hub.attach(httpServer, { kind: "local" }).startHeartbeat();
+
+  // 受控局域网入口默认关闭；启用时独立 HTTPS 监听，与回环入口共用同一 BrowserHub。
+  let lanServer = null;
+  if (cfg.lan?.enabled) {
+    lanServer = createLanHttpServer(cfg);
+    hub.attach(lanServer, { kind: "lan" });
+  }
 
   await new Promise((resolve, reject) => {
     httpServer.once("error", reject);
@@ -69,6 +76,17 @@ async function main() {
       resolve();
     });
   });
+
+  if (lanServer) {
+    await new Promise((resolve, reject) => {
+      lanServer.once("error", reject);
+      lanServer.listen(cfg.lan.port, cfg.lan.bind, () => {
+        log.info("LAN", `受控局域网管理入口 https://${cfg.lan.bind}:${cfg.lan.port}`);
+        log.info("LAN", `仅接受来源 ${cfg.lan.origins.join(", ")}`);
+        resolve();
+      });
+    });
+  }
 
   let mock = null;
   if (cfg.mock) {
@@ -86,6 +104,7 @@ async function main() {
     mock?.stop();
     device.stop();
     httpServer.close();
+    lanServer?.close();
     await store.flush();
     process.exit(0);
   };
