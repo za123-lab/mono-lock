@@ -77,8 +77,8 @@ function rowHtml(v) {
 export function renderAlertRows(alerts) {
   const rows = (Array.isArray(alerts) ? alerts : [])
     .filter((a) => (a?.kind ?? DOOR_LONG) === DOOR_LONG)
-    .map(alertView)
-    .sort((a, b) => (b.occurredText === "时间待核" ? 0 : 1) - (a.occurredText === "时间待核" ? 0 : 1));
+    .sort((a, b) => (Number(b.occurredAt) || 0) - (Number(a.occurredAt) || 0))
+    .map(alertView);
   if (!rows.length) {
     return '<div class="door-alert-empty">暂无门久开告警</div>';
   }
@@ -109,21 +109,32 @@ export function ingestAlert(map, a) {
 export function mountDoorAlerts(link, container, opts = {}) {
   if (!link || !container || typeof container !== "object") return () => {};
   const map = new Map();
-  const render = () => { container.innerHTML = renderAlertRows([...map.values()]); };
-  const offAlert = typeof link.on === "function"
-    ? link.on("alert", (m) => { if (m && m.alert) { ingestAlert(map, m.alert); render(); } })
-    : null;
-  const offAlerts = typeof link.on === "function"
-    ? link.on("alerts", (m) => {
-      const items = Array.isArray(m?.items) ? m.items : [];
-      for (const a of items) ingestAlert(map, a);
-      render();
-    })
-    : null;
+  let loaded = false;
+  const render = () => {
+    const items = [...map.values()];
+    const html = loaded || items.length ? renderAlertRows(items) : '<div class="door-alert-empty">正在核对门久开记录…</div>';
+    if (container.innerHTML !== html) container.innerHTML = html;
+    opts.onChange?.({ loaded, active: items.find((a) => a.status === ACTIVE) ?? null });
+  };
+  const accept = (a) => a?.kind === DOOR_LONG && ingestAlert(map, a);
+  const offAlert = link.on?.("alert", (m) => {
+    if (accept(m?.alert)) render();
+  });
+  const offAlerts = link.on?.("alerts", (m) => {
+    if (!Array.isArray(m?.items)) return;
+    for (const a of m.items) accept(a);
+    loaded = true;
+    render();
+  });
   if (opts.loadHistory !== false && typeof link.send === "function") {
     // 服务端若支持 alerts 查询会回 history；不支持时忽略，不影响实时推送渲染。
     try { link.send({ type: "alerts", kind: DOOR_LONG, limit: 200 }); } catch { /* ignore */ }
   }
   render();
-  return () => { if (offAlert) offAlert(); if (offAlerts) offAlerts(); };
+  return () => {
+    offAlert?.();
+    offAlerts?.();
+    map.clear();
+    container.innerHTML = "";
+  };
 }

@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#F5F5F2" />
+    <meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151818" media="(prefers-color-scheme: dark)" />
     <title>门序 MONO · 联网电子锁管理台</title>
     <meta name="description" content="门序 MONO 联网电子锁管理台：设备总览、远程开锁、人员与凭据、通行记录、告警、考勤与访客通行。" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 28'%3E%3Crect x='4.5' y='2' width='15' height='24' rx='3.6' fill='none' stroke='%23202220' stroke-width='1.8'/%3E%3Ccircle cx='12' cy='16.4' r='2.7' fill='%23F56832'/%3E%3C/svg%3E" />
@@ -164,6 +165,7 @@
         <header class="topbar">
           <span class="wordmark wordmark--compact"><span class="wordmark__cn">门序</span></span>
           <span class="topbar__page" id="page-name">总览</span>
+          <button class="btn btn--quiet btn--sm" id="mobile-refresh" type="button" hidden>刷新状态</button>
         </header>
 
         <main class="main" id="main">
@@ -259,6 +261,7 @@
 
                 <!-- 操作反馈就地显示：登录成功与开锁成功只留这一处可读确认，不弹浮层遮挡内容 -->
                 <p class="ov__fb" id="op-feedback" role="status" aria-live="polite" hidden></p>
+                <button type="button" id="unlock-review" class="btn btn--quiet" data-goto="records" hidden>查看通行记录</button>
 
                 <div class="ov__alerts" id="overview-alerts" aria-live="polite"></div>
               </div>
@@ -372,7 +375,7 @@
 
             <section class="block">
               <h3 class="block__title">当前告警</h3>
-              <div class="alerts" id="alerts-live"></div>
+              <div class="alerts" id="alerts-live" role="status"></div>
             </section>
 
             <section class="block">
@@ -400,7 +403,7 @@
                 <form class="addline" id="form-user">
                   <label class="field field--grow">
                     <span class="sr-only">姓名</span>
-                    <input class="input" id="inp-user-name" required maxlength="24" placeholder="添加人员姓名（可同名，编号自动分配）" autocomplete="off" />
+                    <input class="input" id="inp-user-name" required maxlength="24" placeholder="输入姓名，可同名" autocomplete="off" />
                   </label>
                   <button class="btn btn--primary" type="submit">添加</button>
                 </form>
@@ -433,7 +436,7 @@
             <section class="enroll">
               <div class="enroll__main">
                 <h3 class="enroll__title">登记新卡</h3>
-                <p class="enroll__text">门锁进入 30 秒读取窗口，刷卡后由门锁上报真实 UID。</p>
+                <p class="enroll__text">点击开始录入后，请在 30 秒内贴卡。</p>
               </div>
               <div class="enroll__act">
                 <label class="field">
@@ -446,7 +449,7 @@
                 <span class="wait__ring" aria-hidden="true"></span>
                 <span class="wait__body">
                   <span class="wait__title">已受理，等待刷卡</span>
-                  <span class="wait__sub">把卡片贴近门锁读卡区，<span class="mono" id="card-enroll-count">30</span> 秒内有效。</span>
+                  <span class="wait__sub">请将卡片贴近读卡区。<span aria-live="off">剩余 <span class="mono" id="card-enroll-count">30</span> 秒。</span></span>
                 </span>
               </div>
             </section>
@@ -484,7 +487,7 @@
                 <span class="wait__ring" aria-hidden="true"></span>
                 <span class="wait__body">
                   <span class="wait__title">已受理，等待按压</span>
-                  <span class="wait__sub">按提示完成两次按压，<span class="mono" id="fp-enroll-count">30</span> 秒内有效。</span>
+                  <span class="wait__sub">按下手指，抬起后再按同一手指。<span aria-live="off">剩余 <span class="mono" id="fp-enroll-count">30</span> 秒。</span></span>
                 </span>
               </div>
             </section>
@@ -627,7 +630,7 @@
                   <button class="btn btn--primary" type="submit">生成</button>
                 </form>
               </div>
-              <div class="issued" id="temp-result" hidden></div>
+              <div class="issued" id="temp-result" role="region" aria-label="本次签发的访客密码" hidden></div>
             </section>
 
             <section class="block">
@@ -668,6 +671,17 @@
           </section>
 
           <!-- 10 系统设置 -->
+          <section class="chapter" id="ch-more" data-chapter="more">
+            <header class="head"><h2 class="head__title">更多</h2></header>
+            <div class="more-status">
+              <div><span class="dot" id="more-dot"></span><strong id="more-device"></strong></div>
+              <p id="more-last"></p>
+              <p><span id="more-auth"></span> <span class="mono" id="more-time"></span></p>
+            </div>
+            <nav id="more-links" aria-label="全部功能"></nav>
+            <button class="btn btn--quiet btn--block" type="button" id="more-logout">退出登录</button>
+          </section>
+
           <section class="chapter" id="ch-settings" data-chapter="settings">
             <header class="head">
               <h2 class="head__title">系统设置</h2>
@@ -724,7 +738,7 @@
       </div>
     </div>
 
-    <!-- ═════════════ 通用弹窗（确认 / 详情 / 更多） ═════════════ -->
+    <!-- ═════════════ 通用弹窗（确认 / 详情） ═════════════ -->
     <div class="modal-root" id="modal-root" hidden>
       <div class="modal-scrim" data-modal-close></div>
       <div class="modal" id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">

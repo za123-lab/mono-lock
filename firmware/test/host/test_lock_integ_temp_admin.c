@@ -64,6 +64,23 @@ int main(void)
     /* 绑定含 op8..14 的完整会话（0x7FFE）。 */
     sim_admin_bind_stub_mask(0x7001u, 0x7FFEu);
 
+    /* 录入引导经真实反馈仲裁送到模拟串口；取消、超时不能报成功。 */
+    {
+        sim_snapshot_t snap;
+        CHECK(lock_integ_admin_card_enroll_begin(0x7001u, 0u, 0u) == 0);
+        sim_advance_ms(50u);
+        sim_snapshot(&snap);
+        CHECK(snap.last_voice == TTS_ID_CARD_WAIT);
+        lock_integ_admin_cancel();
+        sim_advance_ms(50u);
+        sim_snapshot(&snap);
+        CHECK(snap.last_voice == TTS_ID_CANCEL);
+        CHECK(lock_integ_admin_card_enroll_begin(0x7001u, 0u, 100u) == 0);
+        sim_advance_ms(150u);
+        sim_snapshot(&snap);
+        CHECK(snap.last_voice == TTS_ID_TIMEOUT);
+    }
+
     /* 2) MODE PEEK：默认关闭 → 开 → 关，读写一致。 */
     CHECK(lock_integ_admin_mode_peek_get(0x7001u, &en) == 0 && en == 0);
     CHECK(lock_integ_admin_mode_peek_set(0x7001u, 1) == 0);

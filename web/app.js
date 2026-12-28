@@ -4,7 +4,7 @@ import { adminPassword, lockPinValid, LOCK_PIN_DEFAULT_LEN } from "./contract.mj
 import { Link, bindReplies } from "./ws.js";
 import { CHAPTERS, els, $, $$, icon, escapeHtml } from "./ui.js";
 import { enhanceControls, refreshControls, closeControlLayer } from "./controls.js";
-import { mountDoorAlerts } from "./door-alert.mjs";
+import { mountDoorAlerts, timeText } from "./door-alert.mjs";
 
 /* ── 全局状态 ──────────────────────────────────────────────────────────── */
 const state = {
@@ -79,6 +79,10 @@ let sessionEpoch = 0;
 /** 提示条定时器，退出/失效时统一清除。 */
 const toastTimers = new Set();
 let unlockTimer = null;
+let unmountDoorAlerts;
+let doors = { loaded: false, active: null };
+let unlockAttempt = 0;
+let visitorView = 0;
 let modalLastFocus = null;
 let labelsWaiters = [];
 
@@ -269,7 +273,7 @@ function setFormMsg(el, text = "", kind = "") {
   el.dataset.kind = kind;
 }
 
-/* ── 通用弹窗（确认 / 详情 / 更多） ───────────────────────────────────── */
+/* ── 通用弹窗（确认 / 详情） ───────────────────────────────────── */
 function openModal({ title, body, foot = "", wide = false, onOpen = null, onClose = null }) {
   if (!modalLastFocus && document.activeElement instanceof HTMLElement) modalLastFocus = document.activeElement;
   els.modalRoot.hidden = false;
@@ -323,7 +327,7 @@ function confirmModal({ title, message, confirmText = "确认", cancelText = "�
       onOpen(box) {
         const okBtn = box.querySelector("[data-confirm-ok]");
         const cancelBtn = box.querySelector("[data-confirm-cancel]");
-        okBtn?.focus();
+        cancelBtn?.focus();
         okBtn?.addEventListener("click", () => done(true));
         cancelBtn?.addEventListener("click", () => done(false));
         box.querySelectorAll("[data-modal-close]").forEach((el) => el.addEventListener("click", () => done(false)));
@@ -340,6 +344,9 @@ function confirmModal({ title, message, confirmText = "确认", cancelText = "�
 
 /* ── 会话与登录 ────────────────────────────────────────────────────────── */
 function clearSensitiveState() {
+  unmountDoorAlerts?.();
+  unmountDoorAlerts = null;
+  doors = { loaded: false, active: null };
   state.records = [];
   state.recordsLoaded = false;
   state.recordsLoading = false;
@@ -384,13 +391,27 @@ function resetReveal(input, btn, on = false) {
 }
 
 /** 清理所有口令类输入，并把登录口令恢复为默认遮挡。 */
+function clearVisitorPin() {
+  visitorView += 1;
+  state.tempResult = null;
+  els.inpTempPw.value = "";
+  els.tempResult.hidden = true;
+  els.tempResult.replaceChildren();
+}
+
+function clearPasswordFields() {
+  for (const input of $$("input", els.formSetapw)) input.value = "";
+  els.inpSetpw.value = "";
+  resetReveal(els.inpSetapw, els.setapwReveal);
+  setFormMsg(els.setapwMsg, "");
+}
+
 function clearSensitiveInputs() {
+  clearPasswordFields();
+  clearVisitorPin();
+  for (const button of $$("button.is-busy", els.shell)) setBusy(button, false);
   resetReveal(els.loginPwd, els.loginReveal, false);
-  resetReveal(els.inpSetapw, els.setapwReveal, false);
   if (els.loginPwd) els.loginPwd.value = "";
-  if (els.inpSetpw) els.inpSetpw.value = "";
-  if (els.inpSetapw) els.inpSetapw.value = "";
-  if (els.inpTempPw) els.inpTempPw.value = "";
   for (const form of [els.formSetpw, els.formSetapw, els.formTemp, els.formUser, els.formRecords]) clearFormErrors(form);
   setFormMsg(els.setapwMsg, "");
   setFormMsg($("#temp-form-msg"), "");
@@ -430,6 +451,7 @@ function onStatus(s) {
     if (!inApp()) showGateHint();
   } else if (s === "closed") {
     const wasInApp = inApp();
+    const lostUnlock = state.unlockPending;
     state.conn = "closed";
     sessionEpoch += 1;
     link._emit("auth", { ok: false, code: 6, msg: "连接已断开" });
@@ -446,6 +468,7 @@ function onStatus(s) {
       clearSensitiveState();
       clearSensitiveInputs();
       clearToasts();
+      if (lostUnlock) setOpFeedback("连接中断，开锁结果未知。恢复后请核对通行记录。", "err", 0);
     } else {
       state.authed = false;
       state.reauth = false;
@@ -470,7 +493,7 @@ function gatewayLabel() {
 }
 
 function deviceLabel() {
-  if (!gatewayOpen()) return { dot: "0", text: "设备状态未知" };
+  if (!gatewayOpen()) return { dot: state.conn === "connecting" ? "pending" : "0", text: "设备状态未知" };
   if (!state.device.online) return { dot: "0", text: "设备离线" };
   if (!state.device.ready) return { dot: "pending", text: "设备握手中" };
   return { dot: "1", text: "设备在线" };
@@ -492,7 +515,7 @@ function sessionLeftSeconds() {
 
 /** 每秒刷新会话剩余时间；到期立即退出并清空敏感视图。 */
 function updateSessionDisplay() {
-  const targets = [els.sessionLeft, els.ovSessionLeft].filter(Boolean);
+  const targets = [els.sessionLeft, els.ovSessionLeft, document.getElementById("more-time")].filter(Boolean);
   if (!targets.length) return;
   if (!state.authed) {
     for (const t of targets) t.textContent = "";
@@ -551,12 +574,11 @@ function showGateHint(message = "") {
   els.loginMsg.dataset.kind = "";
   let hint = text;
   if (!hint) {
-    if (state.conn === "closed") hint = "网关连接已断开，正在重连……";
-    else if (state.conn !== "open") hint = "正在连接网关……";
+    if (state.conn !== "open") hint = "";
     else if (!state.device.online) hint = "门锁当前不在线：登录需要门锁校验口令，请确认设备已上电并连上服务端。";
     else if (!state.device.ready && state.device.syncError === "CONFLICT") hint = "事件补传缺口（CONFLICT）" + conflictSuffix() + "，当前不可登录。";
-    else if (!state.device.ready) hint = "门锁正在握手，稍候可登录……";
-    else hint = "请输入管理员口令。";
+    else if (!state.device.ready) hint = "";
+    else hint = "";
   }
   els.loginMsg.textContent = hint;
   els.loginBtn.disabled = !(gatewayOpen() && state.device.online && state.device.ready) || state.resuming;
@@ -647,7 +669,7 @@ async function tryResume() {
     els.shell.hidden = false;
     els.loginMsg.textContent = "";
     els.loginMsg.dataset.kind = "";
-    setOpFeedback(wasReauth ? "会话已重新确认，正在刷新状态" : "已恢复会话", "ok");
+    if (state.opFeedback?.tone !== "err") setOpFeedback(wasReauth ? "会话已重新确认，正在刷新状态" : "已恢复会话", "ok");
     entered = false;
     enterApp();
   } else if (res.code === 8) {
@@ -664,7 +686,8 @@ async function tryResume() {
 
 function logout() {
   if (gatewayOpen()) link.send({ type: "logout" });
-  location.hash = "";
+  history.replaceState(null, "", location.pathname + location.search);
+  state.chapter = "overview";
   state.gateNotice = "";
   dropAuth("");
   showGateHint();
@@ -689,6 +712,14 @@ async function enterApp() {
   render();
   if (entered) return;
   entered = true;
+  unmountDoorAlerts?.();
+  unmountDoorAlerts = mountDoorAlerts(link, document.getElementById("door-alert-panel"), {
+    onChange(snapshot) {
+      doors = snapshot;
+      renderOverviewAlerts();
+      renderAlerts();
+    },
+  });
   const epoch = sessionEpoch;
   const alive = () => epoch === sessionEpoch && state.authed && gatewayOpen();
 
@@ -719,7 +750,6 @@ async function enterApp() {
   requestRecords();
   if (state.caps.logs !== false) link.send({ type: "logs" });
   link.send({ type: "labels" });
-  link.send({ type: "alerts", kind: "door_long", limit: 200 });
   render();
 }
 
@@ -921,6 +951,7 @@ function render() {
 }
 
 /* ── 导航（桌面侧栏 + 手机底部导航） ──────────────────────────────────── */
+const pages = [...CHAPTERS, { id: "more", label: "更多" }];
 let navBuilt = false;
 function buildNav() {
   if (navBuilt && els.toc.children.length) return;
@@ -938,20 +969,32 @@ function buildNav() {
         </button>`,
       )
       .join("") +
-    `<button class="bottom-nav__item" id="more-btn" type="button" aria-current="false" aria-haspopup="dialog">
+    `<button class="bottom-nav__item" id="more-btn" data-goto="more" type="button" aria-current="false">
       ${icon("more")}<span>更多</span>
     </button>`;
+  const groups = [
+    ["通行与告警", ["alerts", "temp", "attendance", "records"]],
+    ["人员与凭证", ["users", "cards", "finger", "password"]],
+    ["设备与管理", ["settings", "overview"]],
+  ];
+  document.getElementById("more-links").innerHTML = groups.map(([title, ids]) => {
+    const items = ids.map((id) => CHAPTERS.find((c) => c.id === id)).filter(Boolean);
+    return `<section class="block"><h3 class="block__title">${title}</h3>
+      <div class="more-grid">${items.map((c) =>
+        `<a class="more-item" href="#${c.id}">${icon(c.icon)}<span>${escapeHtml(c.label)}</span></a>`
+      ).join("")}</div></section>`;
+  }).join("");
   navBuilt = true;
 }
 
 function renderToc() {
   // 导航节点只建一次并原位更新 aria-current，避免重绘夺走键盘焦点
   if (!navBuilt || !els.toc.querySelector(".nav-item")) buildNav();
-  const cur = CHAPTERS.find((c) => c.id === state.chapter) ?? CHAPTERS[0];
+  const cur = pages.find((c) => c.id === state.chapter) ?? CHAPTERS[0];
   for (const btn of $$(".nav-item", els.toc)) {
     btn.setAttribute("aria-current", String(btn.dataset.goto === state.chapter));
   }
-  const isPrimary = CHAPTERS.some((c) => c.primary && c.id === state.chapter);
+  const isPrimary = cur.primary;
   for (const btn of $$(".bottom-nav__item[data-goto]", els.bottomNav)) {
     btn.setAttribute("aria-current", String(btn.dataset.goto === state.chapter));
   }
@@ -960,6 +1003,7 @@ function renderToc() {
 
   // 页面名 · 门序 MONO
   if (els.pageName) els.pageName.textContent = cur.label;
+  document.getElementById("mobile-refresh").hidden = !["overview", "settings", "more"].includes(state.chapter);
   const title = `${cur.label} · 门序 MONO`;
   if (document.title !== title) document.title = title;
 
@@ -969,50 +1013,30 @@ function renderToc() {
 }
 
 function focusChapterHeading(id) {
-  const head = document.getElementById(`ch-${id}`)?.querySelector("h2");
+  const head = matchMedia("(max-width: 960px)").matches ? els.pageName
+    : document.getElementById(`ch-${id}`)?.querySelector("h2");
   if (!head) return;
   if (!head.hasAttribute("tabindex")) head.setAttribute("tabindex", "-1");
   head.focus({ preventScroll: true });
 }
 
 function goChapter(id, { source = "content" } = {}) {
-  if (!CHAPTERS.some((c) => c.id === id)) return;
+  if (!pages.some((c) => c.id === id)) return;
   const changed = state.chapter !== id;
+  if (changed) {
+    closeControlLayer();
+    if (!els.modalRoot.hidden) closeModal();
+    if (state.chapter === "temp") clearVisitorPin();
+    if (state.chapter === "password") clearPasswordFields();
+  }
   state.chapter = id;
-  if (location.hash !== `#${id}`) history.replaceState(null, "", `#${id}`);
+  if ((location.hash.slice(1) || "overview") !== id) history.pushState(null, "", `#${id}`);
   if (changed) {
     els.main.scrollTop = 0;
     window.scrollTo({ top: 0 });
   }
   render();
-  if (changed && source === "content") focusChapterHeading(id);
-}
-
-function openMoreMenu() {
-  const items = CHAPTERS.map(
-    (c) => `<button class="more-item" data-goto="${c.id}" aria-current="${state.chapter === c.id}" type="button">
-      ${icon(c.icon)}<span>${escapeHtml(c.label)}</span>
-    </button>`,
-  ).join("");
-  openModal({
-    title: "全部功能",
-    body: `<div class="more-grid">${items}</div>`,
-    foot: `<button class="btn btn--ghost" type="button" id="more-logout">${icon("logout")} 退出登录</button>
-      <button class="btn btn--primary" type="button" data-modal-close>关闭</button>`,
-    onOpen(box) {
-      box.querySelectorAll(".more-item").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const id = btn.dataset.goto;
-          closeModal();
-          goChapter(id, { source: "toc" });
-        });
-      });
-      box.querySelector("#more-logout")?.addEventListener("click", () => {
-        closeModal();
-        logout();
-      });
-    },
-  });
+  if (changed && (source === "content" || id === "more")) focusChapterHeading(id);
 }
 
 /* ── 总览：状态、指标、最近记录、告警摘要 ─────────────────────────────── */
@@ -1043,6 +1067,11 @@ function renderCover() {
   const au = authLabel();
   const dev = currentWord();
 
+  document.getElementById("more-dot").dataset.on = dv.dot;
+  document.getElementById("more-device").textContent = dv.text;
+  document.getElementById("more-last").textContent = gw.text +
+    (state.device.lastSeen ? " · 最后上报 " + fmtDateTime(state.device.lastSeen) : "");
+  document.getElementById("more-auth").textContent = au.text;
   els.hero.dataset.state = dev.state;
   els.coverWord.dataset.state = dev.state;
   els.coverWord.textContent = dev.word;
@@ -1050,7 +1079,7 @@ function renderCover() {
   // 门名旁只标「门锁是否在线」；状态词由上方大字承担，不重复成胶囊
   els.statePillDot.dataset.on = dv.dot;
   els.statePillText.textContent =
-    state.conn !== "open" ? "连接中" : !state.device.online ? "离线" : !state.device.ready ? "握手中" : "在线";
+    state.conn === "closed" ? "连接断开" : state.conn !== "open" ? "连接中" : !state.device.online ? "离线" : !state.device.ready ? "握手中" : "在线";
   els.statePill.dataset.tone = dv.dot === "1" ? "ok" : dv.dot === "0" ? "danger" : "pending";
 
   els.factGateway.textContent = gw.text;
@@ -1110,8 +1139,9 @@ function renderCover() {
   // 远程开锁说明：可用时不写说明（按钮本身即结论），不可用时只写当前原因。
   // 已开锁的回锁说明由状态副标题承担，这里不重复。
   let hint = "";
-  if (state.unlockPending) hint = "已发送开锁指令，正在等待门锁确认（不会自动重发）。";
-  else if (state.authed && gatewayOpen() && state.device.online && state.device.ready) {
+  if (state.unlockPending) hint = state.opFeedback ? "" : "开锁指令只发送一次，请勿重复操作。";
+  else if (canOperate() && state.enroll) hint = "正在录入凭证，请等待录入结束。";
+  else if (canOperate()) {
     const st = state.device.state;
     if (st === 1) hint = "门锁正在输入密码，暂不能远程开锁。";
     else if (st === 2) hint = "门锁正在等待刷卡，暂不能远程开锁。";
@@ -1137,6 +1167,7 @@ function renderCover() {
 
   // 就地操作反馈：成功类只留这一处确认
   const fb = state.opFeedback;
+  document.getElementById("unlock-review").hidden = fb?.tone !== "err";
   if (els.opFeedback) {
     els.opFeedback.hidden = !fb;
     if (fb) {
@@ -1224,7 +1255,7 @@ function syncUserSelect(sel, placeholder) {
 
 /** 一条记录的可信度：ok / suspect（有值但不可信）/ unknown（未完成对时）。 */
 function recordTrust(r) {
-  if (!r.ts || r.timeStatus === "unknown" || r.timeTrusted === false) return "unknown";
+  if (!r.ts || !Number.isFinite(new Date(r.ts).getTime()) || r.timeStatus === "unknown" || r.timeTrusted === false) return "unknown";
   if (r.timeStatus === "suspect") return "suspect";
   return "ok";
 }
@@ -1278,12 +1309,13 @@ function renderOverview() {
   els.statUsersHint.textContent = state.usersLoaded ? "" : canOperate() ? "待获取" : "暂不可用";
 
   // 最近一次开锁
-  const lastOk = okRecs[0];
+  const lastOk = state.records.find((r) => r.kind === "UNLOCK" && r.result === "ok");
   if (!state.recordsLoaded) els.factLast.textContent = "待获取";
   else if (!lastOk) els.factLast.textContent = "暂无记录";
   else {
     const who = lastOk.user && lastOk.user !== "--" ? ` · ${userName(lastOk.user) || `用户 ${lastOk.user}`}` : lastOk.id ? ` · ${lastOk.id}` : "";
-    els.factLast.textContent = `${METHOD_TEXT[lastOk.method] ?? "未知方式"}${who} · ${fmtDate(lastOk.ts)} ${fmtTime(lastOk.ts)}`;
+    const time = recordTrust(lastOk) === "ok" ? fmtDateTime(lastOk.ts) : "时间待核";
+    els.factLast.textContent = `${METHOD_TEXT[lastOk.method] ?? "未知方式"}${who} · ${time}`;
   }
 
   if (!state.recordsLoaded) els.recentTimeline.innerHTML = loadingState("正在读取开锁记录…");
@@ -1325,6 +1357,15 @@ function feedItemHtml(r) {
 function liveIssues() {
   if (!inApp()) return [];
   const list = [];
+  if (doors.active) {
+    list.push({
+      tone: "danger", title: "门久开",
+      desc: `${timeText(doors.active.occurredAt)} · ${canOperate() ? "请检查门口并关门" : "上次告警，等待恢复连接后核对"}`,
+      icon: "bell",
+    });
+  } else if (canOperate() && !doors.loaded) {
+    list.push({ tone: "warn", title: "正在核对门久开记录", desc: "等待网关返回告警状态", icon: "loader" });
+  }
   if (state.conn === "closed") {
     list.push({ tone: "danger", title: "网关连接已断开", desc: "正在自动重连；重连前无法读取状态或下发指令。", icon: "wifiOff" });
   } else if (state.conn !== "open") {
@@ -1488,7 +1529,7 @@ function renderAlerts() {
   const todayDenies = todayDenyRecords();
 
   // 当前告警只认真实实时问题；历史失败不算当前告警，不点亮这一栏
-  els.alertsLive.innerHTML = issues.length
+  els.alertsLive.innerHTML = !inApp() ? "" : issues.length
     ? issues
         .map(
           (i) => `<div class="alert alert--${i.tone === "warn" ? "warn" : "danger"}">
@@ -1510,7 +1551,7 @@ function renderAlerts() {
 
   // 历史失败：先给今日次数，再说明统计范围与时间可信口径
   els.alertsSummary.textContent = !state.recordsLoaded
-    ? "正在读取开锁记录…"
+    ? ""
     : `今日验证失败 ${todayDenies.length} 次。统计范围：最近加载的 ${state.records.length} 条记录，其中拒绝 ${denies.length} 条；仅时间可信的事件计入今日。`;
 
   if (!state.recordsLoaded) els.alertsDenyList.innerHTML = loadingState("正在读取开锁记录…");
@@ -1554,14 +1595,15 @@ function denyIfOffline() {
 function syncActionControls() {
   const w = canOperate();
   const set = (el, disabled) => {
-    if (el) el.disabled = disabled;
+    if (el) el.disabled = disabled || el.classList.contains("is-busy");
   };
   const cardWaiting = state.device.state === 6 || state.enroll?.kind === "card";
   const fpWaiting = state.device.state === 7 || state.enroll?.kind === "fp";
 
-  set(els.unlockBtn, !(w && state.device.state === 0) || state.unlockPending);
+  set(els.unlockBtn, !(w && state.device.state === 0) || state.unlockPending || cardWaiting || fpWaiting);
   set(els.statBtn, !gatewayOpen());
   set(els.statBtn2, !gatewayOpen());
+  set(document.getElementById("mobile-refresh"), !canOperate());
 
   // 卡片 / 指纹
   set(els.cardAdd, !w || cardWaiting);
@@ -1575,7 +1617,7 @@ function syncActionControls() {
   set(els.inpSetpw, !w);
   set(els.inpSetpwUser, !w);
   set(els.formSetapw.querySelector('button[type="submit"]'), !w);
-  set(els.inpSetapw, !w);
+  for (const input of $$("input", els.formSetapw)) set(input, !w);
   set(els.peekOn, !w || state.peek === null);
   set(els.peekOff, !w || state.peek === null);
 
@@ -1614,7 +1656,7 @@ function syncActionControls() {
     set(btn, !pw);
   }
   // 录入等待期间禁用确认类操作（避免重复下发）
-  if (state.enroll) {
+  if (cardWaiting || fpWaiting || els.cardAdd.classList.contains("is-busy") || els.fpAdd.classList.contains("is-busy")) {
     set(els.cardAdd, true);
     set(els.cardClear, true);
     set(els.fpAdd, true);
@@ -1678,7 +1720,7 @@ function renderPeek() {
 
 /* ── RFID 卡片 ─────────────────────────────────────────────────────────── */
 function enrollSeconds(kind) {
-  if (state.enroll?.kind !== kind) return "30";
+  if (state.enroll?.kind !== kind) return "—";
   return String(Math.max(0, Math.ceil((state.enroll.until - Date.now()) / 1000)));
 }
 
@@ -1687,13 +1729,15 @@ function updateEnrollUi() {
   const fpWaiting = state.device.state === 7 || state.enroll?.kind === "fp";
   els.cardEnroll.hidden = !cardWaiting;
   els.fpEnroll.hidden = !fpWaiting;
-  if (cardWaiting) els.cardEnrollCount.textContent = enrollSeconds("card");
-  if (fpWaiting) els.fpEnrollCount.textContent = enrollSeconds("fp");
+  for (const [kind, count] of [["card", els.cardEnrollCount], ["fp", els.fpEnrollCount]]) {
+    count.parentElement.hidden = state.enroll?.kind !== kind;
+    if (!count.parentElement.hidden) count.textContent = enrollSeconds(kind);
+  }
 }
 
 function renderCards() {
   updateEnrollUi();
-  syncUserSelect(els.inpCardUser, "不关联人员（可稍后绑定）");
+  syncUserSelect(els.inpCardUser, "暂不关联人员");
   const count = state.cards ? state.cards.length : state.device.cards;
   els.cardsCount.textContent = count == null ? "—" : `${count} 张`;
   if (state.cards == null) {
@@ -2335,6 +2379,7 @@ function randomPin() {
 function renderTemps() {
   els.tempCount.textContent = state.tempsLoaded ? String(state.temps.length) : "—";
 
+  if (state.tempResult && state.tempResult.expireAt <= Date.now()) clearVisitorPin();
   if (state.tempResult) {
     const t = state.tempResult;
     const left = Math.max(0, Math.ceil((t.expireAt - Date.now()) / 60000));
@@ -2344,6 +2389,7 @@ function renderTemps() {
         <button class="btn btn--quiet btn--sm" type="button" data-temp-result-close>我已记录</button>
       </div>
       <div class="issued__pin">${escapeHtml(t.pin)}</div>
+      <button class="btn btn--quiet" type="button" data-copy-pin>复制访客密码</button>
       <p class="issued__meta">有效期至 ${escapeHtml(fmtDateTime(t.expireAt))}（约 ${left} 分钟）· 可用次数 ${t.maxUses === 0 ? "不限" : `${t.maxUses} 次`}。离开、刷新或关闭后无法再次查看，请立即交给访客。</p>`;
   } else {
     els.tempResult.hidden = true;
@@ -2457,7 +2503,8 @@ async function togglePeek(flag) {
 
 async function doUnlock() {
   if (state.unlockPending) return;
-  if (!canOperate() || state.device.state !== 0) {
+  const confirmedEpoch = sessionEpoch;
+  if (!canOperate() || state.device.state !== 0 || state.enroll) {
     syncActionControls();
     return;
   }
@@ -2466,20 +2513,23 @@ async function doUnlock() {
     confirmText: "确认开锁",
     message: "将向当前门锁发送远程开锁指令，门锁开启后约 5 秒自动回锁。请确认现场安全并避免误触。",
   });
-  if (!ok) return;
-  if (!canOperate() || state.device.state !== 0 || state.unlockPending) {
+  if (!ok || confirmedEpoch !== sessionEpoch) return;
+  if (!canOperate() || state.device.state !== 0 || state.unlockPending || state.enroll) {
     if (canOperate() && state.device.state !== 0) toast("门锁状态已变化，远程开锁已取消", "err");
     syncActionControls();
     return;
   }
   const epoch = sessionEpoch;
+  const attempt = ++unlockAttempt;
   state.unlockPending = true;
+  clearOpFeedback();
   render();
   const res = await link.cmd("UNLOCK");
-  if (epoch !== sessionEpoch) return;
+  // 终态事件可早于网关应答。迟到的应答不能覆盖终态或下一次操作。
+  if (epoch !== sessionEpoch || attempt !== unlockAttempt || !state.unlockPending) return;
   if (!res.ok) {
     state.unlockPending = false;
-    toast(res.unknown ? "开锁结果未知，请刷新状态（不会自动重发）" : errText(res), "err");
+    setOpFeedback(res.unknown ? "开锁结果未知，请核对通行记录。系统不会自动重发。" : errText(res), "err", res.unknown ? 0 : 6000);
     render();
     return;
   }
@@ -2489,8 +2539,7 @@ async function doUnlock() {
   unlockTimer = setTimeout(() => {
     if (epoch !== sessionEpoch || !state.unlockPending) return;
     state.unlockPending = false;
-    setOpFeedback("", "pending", 0);
-    toast("未收到本次远程开锁的确认，请刷新状态或核对记录（不会自动重发）", "err");
+    setOpFeedback("未收到开锁确认，请核对通行记录。系统不会自动重发。", "err", 0);
     render();
   }, 4000);
   render();
@@ -2642,18 +2691,21 @@ function bindEvents() {
     const btn = ev.target.closest(".nav-item");
     if (btn) goChapter(btn.dataset.goto, { source: "toc" });
   });
+  window.addEventListener("pagehide", () => {
+    clearPasswordFields();
+    clearVisitorPin();
+    els.loginPwd.value = "";
+    resetReveal(els.loginPwd, els.loginReveal);
+  });
+  document.getElementById("more-logout").addEventListener("click", logout);
   els.bottomNav.addEventListener("click", (ev) => {
-    if (ev.target.closest("#more-btn")) {
-      openMoreMenu();
-      return;
-    }
     const btn = ev.target.closest(".bottom-nav__item[data-goto]");
     if (btn) goChapter(btn.dataset.goto, { source: "bottom" });
   });
   document.addEventListener("click", (ev) => {
     const target = ev.target.closest("[data-goto]");
     if (!target) return;
-    if (target.closest("#toc, #bottom-nav, .modal, .more-item")) return;
+    if (target.closest("#toc, #bottom-nav, .modal")) return;
     goChapter(target.dataset.goto, { source: "content" });
   });
 
@@ -2695,12 +2747,9 @@ function bindEvents() {
   });
 
   window.addEventListener("hashchange", () => {
-    const id = location.hash.replace("#", "");
-    if (!CHAPTERS.some((c) => c.id === id) || id === state.chapter) return;
-    state.chapter = id;
-    window.scrollTo({ top: 0 });
-    render();
-    focusChapterHeading(id);
+    const id = location.hash.slice(1) || "overview";
+    if (!pages.some((c) => c.id === id) || id === state.chapter) return;
+    goChapter(id, { source: "content" });
   });
 
   // 总览
@@ -2716,6 +2765,7 @@ function bindEvents() {
   };
   els.statBtn.addEventListener("click", refreshStat);
   els.statBtn2.addEventListener("click", refreshStat);
+  document.getElementById("mobile-refresh").addEventListener("click", refreshStat);
 
   // 密码
   els.formSetpw.addEventListener("submit", async (ev) => {
@@ -2723,7 +2773,7 @@ function bindEvents() {
     if (denyIfOffline()) return;
     clearFormErrors(els.formSetpw);
     const epoch = sessionEpoch;
-    const pin = els.inpSetpw.value.trim();
+    const pin = els.inpSetpw.value;
     const user = els.inpSetpwUser.value;
     const pinErr = pinRuleError(pin, "用户密码");
     if (pinErr) {
@@ -2882,7 +2932,7 @@ function bindEvents() {
     const accepted = res.ok && res.payload?.status === "WAIT";
     if (accepted) {
       state.enroll = { kind: "fp", startedAt: Date.now(), until: Date.now() + 30_000 };
-      toast("门锁已受理；请在传感器上连续按压同一枚手指两次（30 秒内有效）", "ok");
+      toast("门锁已受理；请按下手指，抬起后再按同一手指（30 秒内有效）", "ok");
     } else {
       toast(res.ok ? "设备应答异常：未返回 WAIT，请核对设备状态" : errText(res), "err");
     }
@@ -3121,8 +3171,13 @@ function bindEvents() {
     clearFormErrors(els.formTemp);
     setFormMsg($("#temp-form-msg"), "");
     const epoch = sessionEpoch;
-    const usedRandom = !els.inpTempPw.value.trim();
-    let pw = els.inpTempPw.value.trim();
+    if (state.tempResult) {
+      toast("请先记录上次签发的密码，再点击「我已记录」", "info");
+      els.tempResult.querySelector("[data-temp-result-close]")?.focus();
+      return;
+    }
+    const usedRandom = !els.inpTempPw.value;
+    let pw = els.inpTempPw.value;
     if (!pw) pw = randomPin();
     const pwErr = pinRuleError(pw, "临时密码");
     if (pwErr) {
@@ -3144,11 +3199,30 @@ function bindEvents() {
       els.inpTempUses.focus();
       return;
     }
+    const view = visitorView;
+    const uses = Number(usesText);
+    const confirmed = await confirmModal({
+      title: "确认签发访客密码？",
+      message: `有效期至 <strong>${fmtDateTime(expire * 1000)}</strong>，${uses === 0 ? "有效期内不限次数" : "最多使用 " + uses + " 次"}。<br>签发后仅在本页显示一次，离开后无法找回。`,
+      confirmText: "确认签发",
+    });
+    if (!confirmed || epoch !== sessionEpoch || view !== visitorView || denyIfOffline()) return;
+    if (expire * 1000 <= Date.now() + 5000) {
+      setFieldError(els.inpTempExp, "有效期即将结束，请重新选择");
+      els.inpTempExp.focus();
+      return;
+    }
     const btn = els.formTemp.querySelector('button[type="submit"]');
     setBusy(btn, true, "生成中…");
     const res = await link.cmd("TEMPPW", ["ADD", pw, String(expire), usesText]);
     if (epoch !== sessionEpoch) return;
     setBusy(btn, false);
+    if (view !== visitorView || state.chapter !== "temp") {
+      toast(res.ok ? "访客密码已签发，已隐藏明码，请核对访客列表" : errText(res), res.ok ? "ok" : "err");
+      await refreshTemps();
+      if (epoch === sessionEpoch) render();
+      return;
+    }
     if (res.ok) {
       // 只在创建成功时回显一次 PIN，列表与后续读取只显示 ref
       state.tempResult = { pin: pw, expireAt: expire * 1000, maxUses: Number(usesText) };
@@ -3181,15 +3255,27 @@ function bindEvents() {
     setBusy(btn, true, "删除中…");
     const res = await link.cmd("TEMPPW", ["DEL", ref]);
     if (epoch !== sessionEpoch) return;
+    // ADD 不返回 ref，删除后清除一次性明码，避免继续展示已撤销的密码。
+    if (res.ok && state.tempResult) clearVisitorPin();
     toast(res.ok ? "临时密码已删除" : errText(res), res.ok ? "ok" : "err");
     await refreshTemps();
     if (epoch !== sessionEpoch) return;
     render();
   });
 
-  els.tempResult.addEventListener("click", (ev) => {
+  els.tempResult.addEventListener("click", async (ev) => {
+    if (ev.target.closest("[data-copy-pin]") && state.tempResult) {
+      const view = visitorView;
+      try {
+        await navigator.clipboard.writeText(state.tempResult.pin);
+        if (view === visitorView) toast("已复制，请仅发送给访客", "ok");
+      } catch {
+        if (view === visitorView) toast("无法访问剪贴板，请手动复制", "err");
+      }
+      return;
+    }
     if (ev.target.closest("[data-temp-result-close]")) {
-      state.tempResult = null;
+      clearVisitorPin();
       renderTemps();
     }
   });
@@ -3222,6 +3308,7 @@ function bindEvents() {
     const res = await link.cmd("TEMPPW", ["CLR"]);
     if (epoch !== sessionEpoch) return;
     setBusy(els.tempClear, false);
+    if (res.ok) clearVisitorPin();
     toast(res.ok ? "全部临时密码已清空" : errText(res), res.ok ? "ok" : "err");
     await refreshTemps();
     if (epoch !== sessionEpoch) return;
@@ -3318,7 +3405,7 @@ function bindServerEvents() {
         // 本次请求的确认：就地反馈，不弹浮层
         state.unlockPending = false;
         clearTimeout(unlockTimer);
-        setOpFeedback(`本次远程开锁已由门锁确认${who ? " · " + who : ""}`, "ok");
+        setOpFeedback(`门锁已上报远程开锁事件${who ? " · " + who : ""}`, "ok");
       } else {
         // 设备侧事件（刷卡 / 密码 / 指纹 / 自动演示）：只说明来源，不暗示远程命令成功
         toast(`门锁开锁：${METHOD_TEXT[method] ?? method}${who ? " · " + who : ""}`, "info");
@@ -3334,7 +3421,7 @@ function bindServerEvents() {
     if (m.name === "CARDADD") {
       const ok = m.args?.[0] === "OK";
       state.enroll = null;
-      toast(`录卡${ok ? "成功：" + (m.args?.[1] ?? "") : "失败：" + (m.args?.[1] ?? "")}`, ok ? "ok" : "err");
+      toast(ok ? "录卡成功，请核对卡片列表" : "录卡失败，" + (ERR_TEXT[m.args?.[1]] ?? "请重新读取卡片列表"), ok ? "ok" : "err");
       refreshCards().then(() => {
         if (state.authed && gatewayOpen()) render();
       });
@@ -3346,7 +3433,7 @@ function bindServerEvents() {
     if (m.name === "FPADD") {
       const ok = m.args?.[0] === "OK";
       state.enroll = null;
-      toast(`指纹录入${ok ? "成功：pageID " + (m.args?.[1] ?? "") : "失败：" + (m.args?.[1] ?? "")}`, ok ? "ok" : "err");
+      toast(ok ? "指纹录入成功，请核对指纹列表" : "指纹录入失败，" + (ERR_TEXT[m.args?.[1]] ?? "请重新读取指纹列表"), ok ? "ok" : "err");
       // 真实 pageID 由随后的 FPLIST 重取，不在这里自行拼接，避免与设备状态不一致
       refreshFps().then(() => {
         if (state.authed && gatewayOpen()) render();
@@ -3453,6 +3540,7 @@ function toLocalInput(d) {
 function startClock() {
   const tick = () => {
     updateSessionDisplay();
+    if (state.tempResult && state.tempResult.expireAt <= Date.now()) clearVisitorPin();
     if (state.enroll) {
       if (Date.now() >= state.enroll.until) {
         state.enroll = null;
@@ -3477,11 +3565,10 @@ function boot() {
   startClock();
 
   const hash = location.hash.replace("#", "");
-  if (CHAPTERS.some((c) => c.id === hash)) state.chapter = hash;
+  if (pages.some((c) => c.id === hash)) state.chapter = hash;
 
   render();
   showGateHint();
-  mountDoorAlerts(link, document.getElementById("door-alert-panel"));
   link.connect();
 }
 

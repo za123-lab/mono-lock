@@ -41,7 +41,13 @@ typedef enum
     TTS_ID_ERROR = 7,         /* 系统故障 */
     TTS_ID_WELCOME = 8,       /* 欢迎使用 */
     TTS_ID_DOOR_AJAR = 9,     /* 门未关，请关门（门久开主动语音提示） */
-    TTS_ID_COUNT = 10         /* 有效 ID 个数统计（非提示） */
+    TTS_ID_CARD_WAIT = 10, /* 请贴卡 */
+    TTS_ID_FP_REPEAT = 11, /* 请抬手，再按同一手指 */
+    TTS_ID_SAVED = 12, /* 录入成功 */
+    TTS_ID_FAILED = 13, /* 录入失败，请查看管理端 */
+    TTS_ID_CANCEL = 14, /* 录入已取消 */
+    TTS_ID_TIMEOUT = 15, /* 录入超时，请重新开始 */
+    TTS_ID_COUNT = 16         /* 有效 ID 个数统计（非提示） */
 } tts_id_t;
 
 /* 一条固定提示：GBK 字节 + 长度 + 建议播报间隔（毫秒）。 */

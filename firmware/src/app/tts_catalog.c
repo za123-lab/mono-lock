@@ -21,6 +21,13 @@ static const uint8_t s_error[]    = { 0xCF, 0xB5, 0xCD, 0xB3, 0xB9, 0xCA, 0xD5, 
 static const uint8_t s_welcome[]  = { 0xBB, 0xB6, 0xD3, 0xAD, 0xCA, 0xB9, 0xD3, 0xC3 };             /* 欢迎使用 */
 static const uint8_t s_door_ajar[] = { 0xC3, 0xC5, 0xCE, 0xB4, 0xB9, 0xD8, 0xA3, 0xAC, 0xC7, 0xEB, 0xB9, 0xD8, 0xC3, 0xC5 }; /* 门未关，请关门 */
 
+static const uint8_t s_card_wait[] = { 0xC7, 0xEB, 0xCC, 0xF9, 0xBF, 0xA8 }; /* 请贴卡 */
+static const uint8_t s_fp_repeat[] = { 0xC7, 0xEB, 0xCC, 0xA7, 0xCA, 0xD6, 0xA3, 0xAC, 0xD4, 0xD9, 0xB0, 0xB4, 0xCD, 0xAC, 0xD2, 0xBB, 0xCA, 0xD6, 0xD6, 0xB8 }; /* 请抬手，再按同一手指 */
+static const uint8_t s_saved[] = { 0xC2, 0xBC, 0xC8, 0xEB, 0xB3, 0xC9, 0xB9, 0xA6 }; /* 录入成功 */
+static const uint8_t s_failed[] = { 0xC2, 0xBC, 0xC8, 0xEB, 0xCA, 0xA7, 0xB0, 0xDC, 0xA3, 0xAC, 0xC7, 0xEB, 0xB2, 0xE9, 0xBF, 0xB4, 0xB9, 0xDC, 0xC0, 0xED, 0xB6, 0xCB }; /* 录入失败，请查看管理端 */
+static const uint8_t s_cancel[] = { 0xC2, 0xBC, 0xC8, 0xEB, 0xD2, 0xD1, 0xC8, 0xA1, 0xCF, 0xFB }; /* 录入已取消 */
+static const uint8_t s_timeout[] = { 0xC2, 0xBC, 0xC8, 0xEB, 0xB3, 0xAC, 0xCA, 0xB1, 0xA3, 0xAC, 0xC7, 0xEB, 0xD6, 0xD8, 0xD0, 0xC2, 0xBF, 0xAA, 0xCA, 0xBC }; /* 录入超时，请重新开始 */
+
 /*
  * 固定目录表。gap_ms 为建议播报间隔，供 Audio 任务限流；数值为初始估计，
  * 装实板试听后按 docs/13 T22 校准（当前仅开发侧，未试听）。
@@ -35,7 +42,13 @@ static const tts_catalog_entry_t s_catalog[] =
     { (uint8_t)TTS_ID_UNLOCKED,       s_unlocked, (uint16_t)sizeof(s_unlocked), 1200U },
     { (uint8_t)TTS_ID_ERROR,          s_error,    (uint16_t)sizeof(s_error),    1500U },
     { (uint8_t)TTS_ID_WELCOME,        s_welcome,  (uint16_t)sizeof(s_welcome),  1000U },
-    { (uint8_t)TTS_ID_DOOR_AJAR,      s_door_ajar,(uint16_t)sizeof(s_door_ajar),1200U }
+    { (uint8_t)TTS_ID_DOOR_AJAR,      s_door_ajar,(uint16_t)sizeof(s_door_ajar),1200U },
+    { (uint8_t)TTS_ID_CARD_WAIT, s_card_wait, (uint16_t)sizeof(s_card_wait), 1200U },
+    { (uint8_t)TTS_ID_FP_REPEAT, s_fp_repeat, (uint16_t)sizeof(s_fp_repeat), 2400U },
+    { (uint8_t)TTS_ID_SAVED, s_saved, (uint16_t)sizeof(s_saved), 1200U },
+    { (uint8_t)TTS_ID_FAILED, s_failed, (uint16_t)sizeof(s_failed), 2640U },
+    { (uint8_t)TTS_ID_CANCEL, s_cancel, (uint16_t)sizeof(s_cancel), 1200U },
+    { (uint8_t)TTS_ID_TIMEOUT, s_timeout, (uint16_t)sizeof(s_timeout), 2400U }
 };
 
 tts_payload_status_t tts_catalog_check_payload(const uint8_t *p, uint16_t len)

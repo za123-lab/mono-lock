@@ -1,10 +1,10 @@
 // 门久开告警前端展示模块纯渲染/去重单测（Agent C，web/door-alert.mjs）。
-// 只测不依赖 DOM 的纯函数（alertView/renderAlertRows/ingestAlert/timeText/statusText）。
+// 覆盖渲染、去重与会话订阅清理。
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  alertView, renderAlertRows, ingestAlert, timeText, statusText, alertKey, DOOR_LONG,
+  mountDoorAlerts, alertView, renderAlertRows, ingestAlert, timeText, statusText, alertKey, DOOR_LONG,
 } from "../../web/door-alert.mjs";
 
 test("时间/状态文案：未知时间显示待核，不补造", () => {
@@ -59,4 +59,29 @@ test("ingestAlert：同 alertId 去重、recovered 覆盖 active、旧 active �
   assert.equal(ingestAlert(map, { alertId: id, deviceId: "d", status: "active", occurredAt: 1500 }), false);
   assert.equal(map.get(alertKey({ deviceId: "d", alertId: id })).status, "recovered");
   assert.equal(map.size, 1);
+});
+test("总览与门久开列表同步，恢复后旧事件不复活，退出清理", () => {
+  const listeners = new Map();
+  const panel = { innerHTML: "" };
+  let summary;
+  const unmount = mountDoorAlerts({
+    on(type, fn) {
+      listeners.set(type, fn);
+      return () => listeners.delete(type);
+    },
+  }, panel, { loadHistory: false, onChange: (view) => { summary = view; } });
+  const a = { kind: DOOR_LONG, deviceId: "test", alertId: "test:1", status: "active", occurredAt: 10 };
+  assert.equal(summary.loaded, false);
+  listeners.get("alert")({ alert: a });
+  listeners.get("alerts")({ items: [a] });
+  assert.equal(summary.loaded, true);
+  assert.equal(summary.active.alertId, a.alertId);
+  assert.equal(panel.innerHTML.match(/role="listitem"/g).length, 1);
+  listeners.get("alert")({ alert: { ...a, status: "recovered", recoveredAt: 20 } });
+  listeners.get("alert")({ alert: a });
+  assert.equal(summary.active, null);
+  assert.match(panel.innerHTML, /已恢复/);
+  unmount();
+  assert.equal(panel.innerHTML, "");
+  assert.equal(listeners.size, 0);
 });

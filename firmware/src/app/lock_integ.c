@@ -441,7 +441,10 @@ static void integ_queue_beep(uint32_t ms)
 
 static void integ_queue_tts(uint8_t id)
 {
-    if (s_pend_tts_on == 0u)
+    /* 原有反馈优先；本拍的最终结果替换尚未发送的录入引导。 */
+    if ((s_pend_tts_on == 0u) || (s_pend_tts_id == TTS_ID_CARD_WAIT) ||
+        (s_pend_tts_id == TTS_ID_FP_REPEAT) ||
+        ((s_pend_tts_id >= TTS_ID_CARD_WAIT) && (id < TTS_ID_CARD_WAIT)))
     {
         s_pend_tts_on = 1u;
         s_pend_tts_id = id;
@@ -621,6 +624,13 @@ static void integ_mgmt_finish(int rc)
     s_mgmt_active = 0u;
     s_mgmt_stage = 0u;
     s_mgmt_last_rc = rc;
+    if ((op == LOCK_INTEG_ADMIN_OP_CARD_ENROLL) || (op == LOCK_INTEG_ADMIN_OP_FP_ENROLL))
+    {
+        if (rc == LOCK_ACCESS_OK) { integ_queue_tts(TTS_ID_SAVED); }
+        else if (rc == LOCK_INTEG_ADMIN_ERR_CANCELLED) { integ_queue_tts(TTS_ID_CANCEL); }
+        else if (rc == LOCK_INTEG_ADMIN_ERR_TIMEOUT) { integ_queue_tts(TTS_ID_TIMEOUT); }
+        else { integ_queue_tts(TTS_ID_FAILED); }
+    }
     integ_report_mgmt(op, rc);
 }
 
@@ -1150,6 +1160,7 @@ int lock_integ_admin_card_enroll_begin(uint32_t session_id, uint32_t user_id, ui
     s_mgmt_active = 1u;
     s_mgmt_op = (uint8_t)LOCK_INTEG_ADMIN_OP_CARD_ENROLL;
     s_mgmt_stage = 1u; /* 等待贴卡 */
+    integ_queue_tts(TTS_ID_CARD_WAIT);
     s_mgmt_user = user_id;
     s_mgmt_deadline = s_last_now + integ_admin_timeout(timeout_ms);
     memset(s_mgmt_last_uid, 0, sizeof(s_mgmt_last_uid));
@@ -1292,6 +1303,10 @@ static void integ_mgmt_poll(uint32_t now)
         int fr = fp_auth_admin_enroll_poll(now, &page);
         uint8_t st = fp_auth_admin_stage();
 
+        if ((fr == (int)FP_ADMIN_BUSY) && (st == 4u) && (s_mgmt_stage != 4u))
+        {
+            integ_queue_tts(TTS_ID_FP_REPEAT);
+        }
         if (st != 0u) { s_mgmt_stage = st; }
         if (fr == (int)FP_ADMIN_BUSY) { return; }
         if (fr == (int)FP_ADMIN_CANCELLED)
