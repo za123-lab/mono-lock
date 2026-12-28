@@ -737,6 +737,32 @@ function applyStat(data) {
   state.device.fps = fps;
 }
 
+/* 状态自动跟随（固件不发 STATE 事件时的前端补偿）：
+ * 门锁事件只带结果、不带状态码，网关要收到 STAT 应答才会更新状态快照并广播。
+ * 收到 DENY / UNLOCK 后静默补拉一次 STAT；若处于失败锁定(8)或已开锁(4)，
+ * 再各安排一次定时补拉（锁定 60 s 后回到待机、开锁约 5 s 后自动回锁），
+ * 页面无需手动点“刷新”即可看到状态变化。 */
+let statFollowTimer = null;
+let statFollowDue = 0;
+function followStat(delayMs) {
+  const due = Date.now() + delayMs;
+  if (statFollowTimer && statFollowDue <= due) return; /* 已有更早的待执行任务 */
+  clearTimeout(statFollowTimer);
+  statFollowDue = due;
+  const epoch = sessionEpoch;
+  statFollowTimer = setTimeout(async () => {
+    statFollowTimer = null;
+    if (epoch !== sessionEpoch || !state.authed || !gatewayOpen()) return;
+    const res = await refreshStatus();
+    if (epoch !== sessionEpoch || !state.authed || !gatewayOpen()) return;
+    if (!res.ok) return;
+    render();
+    const st = state.device.state;
+    if (st === 8) followStat(62000);      /* 失败锁定 60 s 后自动恢复待机 */
+    else if (st === 4) followStat(6500);  /* 开锁 5 s 后自动回锁 */
+  }, delayMs);
+}
+
 async function refreshCards() {
   const epoch = sessionEpoch;
   const cards = [];
@@ -2888,10 +2914,12 @@ function bindServerEvents() {
         // 设备侧事件（刷卡 / 密码 / 指纹 / 自动演示）：只说明来源，不暗示远程命令成功
         toast(`门锁开锁：${METHOD_TEXT[method] ?? method}${who ? " · " + who : ""}`, "info");
       }
+      followStat(300);
       return;
     }
     if (m.name === "DENY") {
       toast("门锁验证失败（拒绝）", "err");
+      followStat(300);
       return;
     }
     if (m.name === "CARDADD") {
