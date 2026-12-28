@@ -68,7 +68,7 @@ export function formatPersonLabel(personId) {
  * @typedef {object} WindowEvent
  * @property {number} id                 设备事件号（持久递增，1..2^53-1）
  * @property {number} occurredMs         原始发生时间 UTC 毫秒，0=未知
- * @property {"UNLOCK"|"DENY"|"STATE"} kind
+ * @property {"UNLOCK"|"DENY"|"STATE"|"ALERT"} kind
  * @property {"P"|"R"|"F"|"U"|"T"} [method]
  * @property {number} [personId]         脱敏人员编号（网关 userId，0=未绑定）
  * @property {number} [credentialRef]    F 指纹页号 0..999（必填，0 合法）
@@ -76,6 +76,9 @@ export function formatPersonLabel(personId) {
  * @property {"ok"|"deny"} result
  * @property {boolean} timeTrusted       true 或 C 的 1；false 或 C 的 0；缺失拒绝
  * @property {number} [state]            STATE 状态码 0..8
+ * @property {"door_long"} [alert]       ALERT 类型（docs/04 §4.2，首版仅 door_long）
+ * @property {"active"|"recovered"} [status] ALERT 状态
+ * @property {number} [refId]            ALERT recovered 指向的 active 事件号
  */
 
 /**
@@ -99,7 +102,9 @@ export function formatPersonLabel(personId) {
 /**
  * 校验并归一化 C 事件窗口输出的一条事件。
  * 规则：必须有合法 kind 或 result（二者都有时必须一致），禁止缺失时默认推断为
- * UNLOCK；timeTrusted 必须显式给出且只能是 true/false 或 0/1；occurredMs 与
+ * UNLOCK；门久开 ALERT（docs/04 §4.2）走 alert/status 字段，不携带 kind/result、
+ * method、personId 或凭据引用，active 无 refId、recovered 必须带合法 refId；
+ * timeTrusted 必须显式给出且只能是 true/false 或 0/1；occurredMs 与
  * personId 必须显式给出；R 必须有合法 uid（4/7/10 字节），F 必须显式给出页号
  * （0..999），缺失/非法直接抛错，不生成成功事件。
  * @param {object} raw
@@ -122,6 +127,25 @@ export function normalizeWindowEvent(raw) {
   if (raw.timeTrusted === true || raw.timeTrusted === 1) timeTrusted = true;
   else if (raw.timeTrusted === false || raw.timeTrusted === 0) timeTrusted = false;
   else throw new TypeError("invalid timeTrusted (expected boolean or 0/1)");
+
+  if (hasOwn(raw, "alert")) {
+    if (raw.alert !== "door_long") throw new TypeError("invalid alert type");
+    if (hasOwn(raw, "kind") || hasOwn(raw, "result")) throw new TypeError("ALERT must not carry kind/result");
+    for (const key of ["method", "uid", "credentialRef", "personId", "userId", "state"]) {
+      if (hasOwn(raw, key)) throw new TypeError(`ALERT event must not carry ${key}`);
+    }
+    if (raw.status === "active") {
+      if (hasOwn(raw, "refId")) throw new TypeError("ALERT active must not carry refId");
+      return { id, occurredMs, kind: "ALERT", alert: "door_long", status: "active", timeTrusted };
+    }
+    if (raw.status === "recovered") {
+      if (!hasOwn(raw, "refId") || !isIntIn(raw.refId, 1, EVENT_ID_MAX)) {
+        throw new TypeError("ALERT recovered requires refId");
+      }
+      return { id, occurredMs, kind: "ALERT", alert: "door_long", status: "recovered", refId: raw.refId, timeTrusted };
+    }
+    throw new TypeError("invalid alert status");
+  }
 
   // 显式 undefined 视同缺失（JSON 传输不会有 undefined）；null 属非法类型。
   const hasKind = hasOwn(raw, "kind") && raw.kind !== undefined;
@@ -219,6 +243,12 @@ export function windowEventToWire(ev) {
   if (ev.kind === "STATE") {
     if (!isIntIn(ev.state, 0, 8)) throw new TypeError("invalid state");
     return { op: "STATE", args: [String(ev.state)], ts };
+  }
+  if (ev.kind === "ALERT") {
+    if (ev.alert !== "door_long") throw new TypeError("invalid alert type");
+    if (ev.status === "active") return { op: "ALERT", args: ["door_long", "active"], ts };
+    if (!isIntIn(ev.refId, 1, EVENT_ID_MAX)) throw new TypeError("ALERT recovered requires refId");
+    return { op: "ALERT", args: ["door_long", "recovered", String(ev.refId)], ts };
   }
   if (ev.kind !== "UNLOCK" && ev.kind !== "DENY") throw new TypeError("invalid event kind");
   if (!METHODS.has(ev.method)) throw new TypeError("invalid method");

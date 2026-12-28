@@ -742,3 +742,36 @@ test("实时与回放缓冲事件校验游标：过期不发送、重复忽略�
     dev.close();
   }
 });
+
+test("门久开 ALERT 窗口事件：active/recovered 归一化与线上帧编码，缺字段/混入认证字段拒绝", () => {
+  const active = {
+    id: 101, occurredMs: T0, alert: "door_long", status: "active", timeTrusted: true,
+  };
+  const rec = {
+    id: 102, occurredMs: T0 + 6000, alert: "door_long", status: "recovered", refId: 101, timeTrusted: 1,
+  };
+  const nAct = normalizeWindowEvent(active);
+  assert.equal(nAct.kind, "ALERT");
+  assert.equal(nAct.status, "active");
+  assert.equal(nAct.timeTrusted, true);
+  assert.deepEqual(windowEventToWire(nAct), { op: "ALERT", args: ["door_long", "active"], ts: T0 });
+
+  const nRec = normalizeWindowEvent(rec);
+  assert.equal(nRec.kind, "ALERT");
+  assert.equal(nRec.status, "recovered");
+  assert.equal(nRec.refId, 101);
+  assert.deepEqual(windowEventToWire(nRec), { op: "ALERT", args: ["door_long", "recovered", "101"], ts: T0 + 6000 });
+
+  // 时间不可信时 ts=0；active 不得带 refId；recovered 必须带合法 refId。
+  const untrusted = normalizeWindowEvent({ ...active, timeTrusted: 0 });
+  assert.equal(windowEventToWire(untrusted).ts, 0);
+  assert.throws(() => normalizeWindowEvent({ ...active, refId: 1 }), /refId/);
+  assert.throws(() => normalizeWindowEvent({ ...rec, refId: 0 }), /refId/);
+  assert.throws(() => normalizeWindowEvent({ ...rec, refId: undefined }), /refId/);
+  assert.throws(() => normalizeWindowEvent({ ...active, alert: "lockout" }), /alert/);
+  assert.throws(() => normalizeWindowEvent({ ...active, status: "other" }), /status/);
+  // ALERT 不复用认证字段。
+  for (const [k, v] of Object.entries({ kind: "UNLOCK", result: "ok", method: "P", personId: 0, uid: "01020304", credentialRef: 0 })) {
+    assert.throws(() => normalizeWindowEvent({ ...active, [k]: v }), /ALERT|kind\/result/);
+  }
+});

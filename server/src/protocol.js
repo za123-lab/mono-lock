@@ -69,6 +69,10 @@ export class Protocol {
         return this._onCardAdd(args, ts);
       case "FPADD":
         return this._onFpAdd(args, ts);
+      case "ALERT":
+        // 门久开等告警由 AlertManager 独立订阅 device "event" 落 store.alerts（docs/04 §4.2），
+        // 不进入认证记录/考勤，避免在协议层重复广播或误记。
+        return;
       default:
         log.warn("PROTO", `未知事件 ${name}，仅记录`);
         this.broadcast({ type: "event", name, args, ts });

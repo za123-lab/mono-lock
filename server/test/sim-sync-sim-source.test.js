@@ -202,6 +202,13 @@ class SimEventProcess {
     }
   }
 
+  /** 关门并等去抖稳定：整机门久开 5 s 阈值下，认证用例保持门关，避免久开告警占用事件号。 */
+  async closeDoor() {
+    const r = await this._cmd("DOOR 1");
+    if (r.ok !== 1) throw new Error(`DOOR 1 failed: ${JSON.stringify(r)}`);
+    await this._cmd("ADVANCE 100");
+  }
+
   /** 把推送基线对齐到当前窗口末尾，避免连接后把历史事件当实时重复推送。 */
   async prime() {
     const snap = await this.syncSnapshot(0);
@@ -295,6 +302,7 @@ async function connectDevice(port, source) {
   });
   dev.start();
   await waitFor(() => dev.helloDone, "HELLO reply");
+  await source.closeDoor(); // 门磁归位（关门 + 去抖），避免 5 s 门久开告警混入认证用例
   await source.prime(); // 连接成功后对齐实时推送基线
   return { socket, dev, logs };
 }

@@ -75,7 +75,7 @@ function openWs(url) {
         if (args) msg.payload = pack("request", msg.cmd, args, true);
         ws.send(JSON.stringify(msg));
       };
-      const waitFor = async (pred, ms = 4000, from = 0) => {
+      const waitFor = async (pred, ms = 15000, from = 0) => { // CI 并发负载下口令派生/握手可能 >4 s，超时只放宽等待，不改变断言
         const start = Date.now();
         while (Date.now() - start < ms) {
           const hit = msgs.slice(from).find(pred);
@@ -84,7 +84,18 @@ function openWs(url) {
         }
         return null;
       };
-      resolve({ ws, msgs, send, waitFor });
+      const waitReady = async (ms = 15000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) {
+          const hit = msgs.find((m) =>
+            (m.type === "hello" && m.device?.ready === true) ||
+            (m.type === "state" && m.ready === true));
+          if (hit) return true;
+          await sleep(25);
+        }
+        return false;
+      };
+      resolve({ ws, msgs, send, waitFor, waitReady });
     });
     ws.once("error", reject);
   });
@@ -94,6 +105,7 @@ test("未授权网页不能直接触发设备 SYNC / CONFLICT 恢复；SYNC 经 
   await withServer(async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
 
     // 未登录：resolveConflict 返回 conflictResult 未授权(code8)；alerts 返回 error(code8)
     c.send({ type: "resolveConflict", confirm: true });

@@ -73,7 +73,7 @@ function openWs(url, options) {
         if (args) msg.payload = pack("request", msg.cmd, args, true);
         ws.send(JSON.stringify(msg));
       };
-      const waitFor = async (pred, ms = 4000, from = 0) => {
+      const waitFor = async (pred, ms = 15000, from = 0) => { // CI 并发负载下口令派生/握手可能 >4 s，超时只放宽等待，不改变断言
         const start = Date.now();
         while (Date.now() - start < ms) {
           const hit = msgs.slice(from).find(pred);
@@ -82,7 +82,18 @@ function openWs(url, options) {
         }
         return null;
       };
-      resolve({ ws, msgs, send, waitFor });
+      const waitReady = async (ms = 15000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) {
+          const hit = msgs.find((m) =>
+            (m.type === "hello" && m.device?.ready === true) ||
+            (m.type === "state" && m.ready === true));
+          if (hit) return true;
+          await sleep(25);
+        }
+        return false;
+      };
+      resolve({ ws, msgs, send, waitFor, waitReady });
     });
     ws.once("error", reject);
   });
@@ -102,6 +113,7 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v6 流程", asyn
     const hello = await c1.waitFor((m) => m.type === "hello");
     assert.equal(hello.protocol.version, "6.0");
     assert.equal(hello.protocol.lineBytes, 2048);
+    assert.equal(await c1.waitReady(), true);
 
     c1.send({ type: "cmd", id: 1, cmd: "STAT", args: [] });
     assert.equal((await c1.waitFor((m) => m.type === "reply" && m.id === 1)).ok, true);
@@ -163,6 +175,7 @@ test("WS 未登录隔离、授权会话、用户与临时密码 v6 流程", asyn
     // 管理员改密后，旧会话令牌也不能再恢复
     const c3 = await openWs(wsUrl);
     await c3.waitFor((m) => m.type === "hello");
+    assert.equal(await c3.waitReady(), true);
     c3.send({ type: "resume", token: login1.token });
     assert.equal((await c3.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
     c3.ws.close();
@@ -180,6 +193,7 @@ test("会话超时后拒绝敏感请求，但保留基础 PING/STAT", async () =
   await withServer({ sessionMs: 350 }, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
     c.send({ type: "login", password: "test-admin-passphrase" });
     assert.equal((await c.waitFor((m) => m.type === "auth")).ok, true);
     await sleep(450);
@@ -198,6 +212,7 @@ test("会话令牌刷新恢复、管理动作滑动续期与退出撤销", async
   await withServer({ sessionMs: 1600 }, async ({ wsUrl }) => {
     const c1 = await openWs(wsUrl);
     await c1.waitFor((m) => m.type === "hello");
+    assert.equal(await c1.waitReady(), true);
     c1.send({ type: "login", password: "test-admin-passphrase" });
     const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
     assert.ok(a1.token);
@@ -209,6 +224,7 @@ test("会话令牌刷新恢复、管理动作滑动续期与退出撤销", async
     // 刷新/重连：新连接凭令牌恢复，无需重新提交 PIN
     const c2 = await openWs(wsUrl);
     await c2.waitFor((m) => m.type === "hello");
+    assert.equal(await c2.waitReady(), true);
     c2.send({ type: "resume", token });
     const resumed = await c2.waitFor((m) => m.type === "auth");
     assert.equal(resumed.ok, true);
@@ -245,6 +261,7 @@ test("会话令牌刷新恢复、管理动作滑动续期与退出撤销", async
 
     const c3 = await openWs(wsUrl);
     await c3.waitFor((m) => m.type === "hello");
+    assert.equal(await c3.waitReady(), true);
     c3.send({ type: "resume", token });
     assert.equal((await c3.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
     c3.ws.close();
@@ -255,12 +272,14 @@ test("会话过期后 resume 被拒绝", async () => {
   await withServer({ sessionMs: 300 }, async ({ wsUrl }) => {
     const c1 = await openWs(wsUrl);
     await c1.waitFor((m) => m.type === "hello");
+    assert.equal(await c1.waitReady(), true);
     c1.send({ type: "login", password: "test-admin-passphrase" });
     const a1 = await c1.waitFor((m) => m.type === "auth" && m.ok === true);
     c1.ws.close();
     await sleep(450);
     const c2 = await openWs(wsUrl);
     await c2.waitFor((m) => m.type === "hello");
+    assert.equal(await c2.waitReady(), true);
     c2.send({ type: "resume", token: a1.token });
     assert.equal((await c2.waitFor((m) => m.type === "auth" && m.ok === false)).code, 8);
     c2.ws.close();
@@ -271,6 +290,7 @@ test("伪造或格式错误的会话令牌被拒绝", async () => {
   await withServer({}, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
     for (const token of ["", "not-a-token", "A".repeat(43), { evil: true }]) {
       const n = c.msgs.length;
       c.send({ type: "resume", token });
@@ -288,6 +308,7 @@ test("卡片、指纹与用户密码可关联用户并回读", async () => {
   await withServer({}, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
     c.send({ type: "login", password: "test-admin-passphrase" });
     assert.equal((await c.waitFor((m) => m.type === "auth" && m.ok === true)).ok, true);
     const cmd = async (id, name, args = []) => {
@@ -384,6 +405,7 @@ test("长码 6～12 位经网关下发 Mock（声明 -p12），冲突拒绝与�
   await withServer({}, async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
     c.send({ type: "login", password: "test-admin-passphrase" });
     assert.equal((await c.waitFor((m) => m.type === "auth")).ok, true);
     const expire = String(Math.floor(Date.now() / 1000) + 600);

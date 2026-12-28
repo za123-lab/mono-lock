@@ -77,7 +77,7 @@ function openWs(url) {
         if (args) msg.payload = pack("request", msg.cmd, args, true);
         ws.send(JSON.stringify(msg));
       };
-      const waitFor = async (pred, ms = 4000, from = 0) => {
+      const waitFor = async (pred, ms = 15000, from = 0) => { // CI 并发负载下口令派生/握手可能 >4 s，超时只放宽等待，不改变断言
         const start = Date.now();
         while (Date.now() - start < ms) {
           const hit = msgs.slice(from).find(pred);
@@ -86,7 +86,18 @@ function openWs(url) {
         }
         return null;
       };
-      resolve({ ws, msgs, send, waitFor });
+      const waitReady = async (ms = 15000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) {
+          const hit = msgs.find((m) =>
+            (m.type === "hello" && m.device?.ready === true) ||
+            (m.type === "state" && m.ready === true));
+          if (hit) return true;
+          await sleep(25);
+        }
+        return false;
+      };
+      resolve({ ws, msgs, send, waitFor, waitReady });
     });
     ws.once("error", reject);
   });
@@ -96,6 +107,7 @@ test("管理员改密：SETAPW 强制旧口令复核、一次性消费、login �
   await withServer(async ({ wsUrl }) => {
     const c = await openWs(wsUrl);
     await c.waitFor((m) => m.type === "hello");
+    assert.equal(await c.waitReady(), true);
 
     // 未登录发 reauthPassword → 不授权（未登录错误 8）
     c.send({ type: "reauthPassword", password: OLD_PW });
@@ -135,12 +147,14 @@ test("管理员改密：另一连接/普通 login 不替代旧口令复核", asy
     // 连接 A：仅登录，不复核
     const a = await openWs(wsUrl);
     await a.waitFor((m) => m.type === "hello");
+    assert.equal(await a.waitReady(), true);
     a.send({ type: "login", password: OLD_PW });
     assert.equal((await a.waitFor((m) => m.type === "auth" && m.ok === true)).ok, true);
 
     // 连接 B：登录并复核，取得 B 自己的授权
     const b = await openWs(wsUrl);
     await b.waitFor((m) => m.type === "hello");
+    assert.equal(await b.waitReady(), true);
     b.send({ type: "login", password: OLD_PW });
     assert.equal((await b.waitFor((m) => m.type === "auth" && m.ok === true)).ok, true);
     b.send({ type: "reauthPassword", password: OLD_PW });

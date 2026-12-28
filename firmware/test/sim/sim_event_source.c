@@ -18,6 +18,7 @@
  *                                          随后 count 条事件 JSON（id 升序，真实 format_event）
  *   STAT                                 → #C {"state","cards","fps"}
  *   ADVANCE <ms>                         → 推进模拟时间（10 ms 步进）
+ *   DOOR <0|1>                           → 门磁原始电平（0=开门，1=关门）
  *   CARD <hexUid>                        → 卡片在场（4 字节 8 位十六进制）
  *   CARDREMOVE                           → 卡片移开
  *   FINGER <ok|fail|none>                → 指纹一次性结论
@@ -181,6 +182,21 @@ static void handle_line(char *line)
             puts("#C {\"ok\":0}");
         }
     }
+    else if (strcmp(cmd, "DOOR") == 0)
+    {
+        unsigned v = 1u;
+
+        /* 缺省关门：整机门久开阈值为 5 s，认证回归用例不应被久开告警混入事件号。 */
+        if ((sscanf(line, "%*s %u", &v) == 1) && (v <= 1u))
+        {
+            sim_door_raw((uint8_t)v);
+            puts("#C {\"ok\":1}");
+        }
+        else
+        {
+            puts("#C {\"ok\":0}");
+        }
+    }
     else if (strcmp(cmd, "CARD") == 0)
     {
         char hex[32];
@@ -264,6 +280,8 @@ static void handle_line(char *line)
     else if (strcmp(cmd, "RESET") == 0)
     {
         sim_reboot();
+        sim_door_raw(1u);      /* 冷启动默认关门并去抖，避免 5 s 门久开告警混入认证事件 */
+        sim_advance_ms(100u);
         puts("#C {\"ok\":1}");
     }
     else
@@ -279,6 +297,10 @@ int main(void)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     sim_reset();
+    /* 整机门久开阈值为 5 s。认证回归默认关门并等去抖稳定，179 类事件（卡/指纹/PIN）
+     * 不受门久开告警占用事件号影响；需要门态的用例用 DOOR 0/1 显式控制。 */
+    sim_door_raw(1u);
+    sim_advance_ms(100u);
 
     while (fgets(line, sizeof(line), stdin) != NULL)
     {
