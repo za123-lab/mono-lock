@@ -51,19 +51,24 @@ const pin = s => lockPinValid(s);
 export const uid = /^(?:[A-F0-9]{8}|[A-F0-9]{14}|[A-F0-9]{20})$/;
 export const MAX_USER_ID = 0xffffffff;
 export const user = s => /^[1-9]\d{0,9}$/.test(s) && Number(s) <= MAX_USER_ID;
-export const userName = s => typeof s === "string" && s.trim() === s && /^[\p{L}\p{N} _.-]{1,24}$/u.test(s);
+// 姓名：1～24 个码点、UTF-8 最多 96 字节，不允许首尾空格，允许同名（docs/04 §3.1）。
+export const userName = s => typeof s === "string" && s.trim() === s &&
+  /^[\p{L}\p{N} _.-]{1,24}$/u.test(s) && Buffer.byteLength(s, "utf8") <= 96;
 const num = max => s => /^(0|[1-9]\d*)$/.test(s) && Number(s) <= max;
 const index = num(255), page = num(999), seconds = num(4294967295);
 const ref = /^t[0-9a-f]{16}$/;
 const flag = /^[01]$/, state = /^[0-8]$/, person = s => s === "--" || user(s);
+// 显式 null 在内部位置参数里记作 "--"；空字符串/数字字符串/0 都不能代替 null。
+const bindUser = s => s === "--" || user(s);
 const rules = {
   PING:[[]], STAT:[[]], AUTH:[[adminPassword]], UNLOCK:[[]], SETPW:[[pin],[pin,user]], SETAPW:[[adminPassword]],
   PWINFO:[[]],
-  CARDS:[[]], CARDLIST:[[],[index]], CARD:[[index]], CARDADD:[[],[user]], CARDBIND:[[uid,user]], CARDDEL:[[uid]], CARDCLR:[[]],
-  FPCNT:[[]], FPADD:[[]], FPLIST:[[],[page]], FPDEL:[[page]], FPCLR:[[]], FPBIND:[[page,user]],
+  CARDS:[[]], CARDLIST:[[],[index]], CARD:[[index]], CARDADD:[[],[user]], CARDBIND:[[uid,bindUser]], CARDDEL:[[uid]], CARDCLR:[[]],
+  FPCNT:[[]], FPADD:[[]], FPLIST:[[],[page]], FPDEL:[[page]], FPCLR:[[]], FPBIND:[[page,bindUser]],
+  PINBIND:[[bindUser]],
   TIME:[[seconds]], SYNC:[[safeDecimal]], MODE:[["PEEK"],["PEEK",flag]],
   TEMPPW:[["ADD",pin,seconds,index],["LIST"],["CLR"],["DEL",ref],[num(31)]],
-  USER:[["ADD",user,userName],["DEL",user],["LIST"],[user]]
+  USER:[["ADD",user,userName],["DEL",user],["LIST"],["NEXT"],["NEXT",user],["RENAME",user,userName],["SET_ENABLED",user,flag],[user]]
 };
 function safeDecimal(s) { return num(Number.MAX_SAFE_INTEGER)(s); }
 /** FPLIST 应答的整体校验：0~20 个 "page,user" 组，page 0~999 升序，user 为用户编号或 "--"。 */
@@ -93,7 +98,8 @@ const results = {
   // FPLIST：0~20 个 "page,user" 组，page 升序，未绑定用户记 "--"（04 §3）
   FPLIST:[[fpList]],
   MODE:[[],[flag]], TEMPPW:[[],[num(32)],[ref,seconds,index,index]],
-  USER:[[],[userName]]
+  // USER：空对象成功、单值姓名/数量、NEXT 的 userId+name+enabled。
+  USER:[[],[userName],[num(MAX_USER_ID)],[user,userName,flag]]
 };
 function matches(patterns, args) {
   return patterns.some(row => row.length === args.length && row.every((r,i) =>
@@ -113,8 +119,12 @@ export function replyMatchesRequest(cmd, reqArgs, replyArgs) {
   }
   if (cmd === "USER") {
     const sub = reqArgs[0];
-    if (sub === "ADD" || sub === "DEL") return replyArgs.length === 0;
+    if (sub === "ADD" || sub === "DEL" || sub === "RENAME" || sub === "SET_ENABLED") return replyArgs.length === 0;
     if (sub === "LIST") return replyArgs.length === 1 && num(MAX_USER_ID)(replyArgs[0]);
+    if (sub === "NEXT") {
+      return replyArgs.length === 0 ||
+        (replyArgs.length === 3 && user(replyArgs[0]) && userName(replyArgs[1]) && flag.test(replyArgs[2]));
+    }
     return replyArgs.length === 1 && userName(replyArgs[0]);
   }
   if (cmd === "TEMPPW") {

@@ -35,6 +35,8 @@ const state = {
   attendanceLoaded: false,
   users: [],
   usersLoaded: false,
+  /** 人员管理能力与设备名册核对状态：unknown/scanning/ready/unsupported/error。 */
+  people: { status: "unknown", error: "", scannedAt: 0, allocationBlocked: false, lastUserId: 0, pendingOperations: [] },
   userSearch: "",
   cards: null,
   cardsErr: "",
@@ -346,6 +348,7 @@ function clearSensitiveState() {
   state.attendanceLoaded = false;
   state.users = [];
   state.usersLoaded = false;
+  state.people = { status: "unknown", error: "", scannedAt: 0, allocationBlocked: false, lastUserId: 0, pendingOperations: [] };
   state.userSearch = "";
   state.cards = null;
   state.cardsErr = "";
@@ -1164,33 +1167,58 @@ function userName(id) {
   return state.users.find((x) => String(x.id) === String(id))?.name ?? "";
 }
 
-function userLabel(id) {
-  const name = userName(id);
-  return name ? `${id} · ${name}` : String(id);
+/** 姓名边界与网关/板端一致：1～24 码点、无首尾空格、UTF-8 ≤96 字节。 */
+function validPersonName(name) {
+  return typeof name === "string" && name.trim() === name &&
+    /^[\p{L}\p{N} _.-]{1,24}$/u.test(name) && new TextEncoder().encode(name).length <= 96;
 }
 
-function userOptions(selected) {
+function userStatusText(u) {
+  if (!u) return "已删除/未登记";
+  if (u.syncState === "missing") return "待同步（设备无此人）";
+  if (u.syncState === "device-only") return "仅设备有记录";
+  if (u.enabled === true) return "启用";
+  if (u.enabled === false) return "停用";
+  return "状态待同步";
+}
+
+function userLabel(id) {
+  const u = state.users.find((x) => String(x.id) === String(id));
+  if (!u) return `${id}（已删除/未登记）`;
+  const suffix = u.enabled === true ? "" : u.enabled === false ? "（停用）" : "（待同步）";
+  return `${id} · ${u.name}${suffix}`;
+}
+
+/**
+ * 人员下拉选项。默认只列启用且已核对的人员；绑定查询可包含当前已绑定的停用人员，
+ * 但对应控件会被禁用，避免把停用凭据改绑成可用。
+ */
+function userOptions(selected, includeDisabled = false) {
   const sel = String(selected ?? "");
   let html = `<option value="">选择用户</option>`;
   let found = !sel;
   for (const u of state.users) {
+    const usable = u.enabled === true && !u.syncState;
+    if (!usable && !includeDisabled) continue;
+    const suffix = u.enabled === true ? "" : `（${u.enabled === false ? "停用" : "待同步"}）`;
     if (String(u.id) === sel) found = true;
-    html += `<option value="${escapeHtml(u.id)}" ${String(u.id) === sel ? "selected" : ""}>${escapeHtml(u.id + " · " + u.name)}</option>`;
+    html += `<option value="${escapeHtml(u.id)}" ${String(u.id) === sel ? "selected" : ""}>${escapeHtml(u.id + " · " + u.name + suffix)}</option>`;
   }
-  if (!found) html += `<option value="${escapeHtml(sel)}" selected>用户 ${escapeHtml(sel)}</option>`;
+  if (!found) html += `<option value="${escapeHtml(sel)}" selected>${escapeHtml(userLabel(sel))}</option>`;
   return html;
 }
 
-/** 重建表单用户下拉框；用户表未变化时不打断当前选择。 */
+/** 重建表单用户下拉框；用户表未变化时不打断当前选择。只提供已启用人员。 */
 function syncUserSelect(sel, placeholder) {
   if (!sel) return;
-  const sig = `${placeholder}|` + state.users.map((u) => `${u.id}:${u.name}`).join("|");
+  const usable = state.users.filter((u) => u.enabled === true && !u.syncState);
+  const sig = `${placeholder}|` + usable.map((u) => `${u.id}:${u.name}`).join("|");
   if (sel.dataset.userSig === sig) return;
   const prev = sel.value;
   sel.dataset.userSig = sig;
   sel.innerHTML =
     `<option value="">${escapeHtml(placeholder)}</option>` +
-    state.users.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.id + " · " + u.name)}</option>`).join("");
+    usable.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.id + " · " + u.name)}</option>`).join("");
   if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
 }
 
@@ -1266,14 +1294,14 @@ function renderOverview() {
 }
 
 function attendanceRowHtml(a) {
-  const name = a.name ? escapeHtml(a.name) : `用户 ${escapeHtml(a.userId)}`;
+  const name = a.name ? escapeHtml(a.name) : a.deleted ? "已删除人员" : `用户 ${escapeHtml(a.userId)}`;
   const inT = a.in ? fmtTime(a.in) : "—";
   const outT = a.out ? fmtTime(a.out) : "—";
   const dur = !a.in ? "缺勤" : !a.out ? "未签退" : `${a.minutes} 分钟`;
   return `<div class="row">
     <span class="row__index">#${escapeHtml(a.userId)}</span>
     <div class="row__main">
-      <span class="row__title">${name}</span>
+      <span class="row__title">${name}${a.deleted ? `<span class="row__state row__state--warn">历史编号</span>` : ""}</span>
       <span class="row__meta"><span>上班 ${inT}</span><span>下班 ${outT}</span></span>
     </div>
     <span class="row__duration">${dur}</span>
@@ -1358,11 +1386,11 @@ function renderOverviewAlerts() {
 }
 
 /* ── 记录列表（按日分组的时间轴） ─────────────────────────────────────── */
-/** 一条记录的主体：优先人员姓名，其次凭据标识。 */
+/** 一条记录的主体：优先人员姓名与编号，其次凭据标识。 */
 function recordWho(r) {
   if (r.user && r.user !== "--") {
     const name = userName(r.user);
-    return { text: name ? `${name}（编号 ${r.user}）` : `用户 ${r.user}`, muted: false };
+    return { text: name ? `${name}（编号 ${r.user}）` : `已删除/未登记人员（编号 ${r.user}）`, muted: !name };
   }
   if (r.id) {
     if (r.method === "R") return { text: `卡片 ${r.id}`, muted: false };
@@ -1551,9 +1579,10 @@ function syncActionControls() {
   set(els.peekOn, !w || state.peek === null);
   set(els.peekOff, !w || state.peek === null);
 
-  // 用户与考勤
-  set(els.formUser.querySelector('button[type="submit"]'), !w);
-  set(els.inpUserName, !w);
+  // 用户与考勤：人员写操作必须名册已核对，读操作只需设备就绪。
+  const pw = peopleReady() && !state.people.allocationBlocked;
+  set(els.formUser.querySelector('button[type="submit"]'), !pw);
+  set(els.inpUserName, !pw);
   set(els.userListBtn, !w);
   set(els.attLoad, !w);
   set(els.inpAttDate, !w);
@@ -1578,8 +1607,11 @@ function syncActionControls() {
 
   // 动态列表里的按钮（人员行本身是只读选择，不随写权限禁用）
   for (const sel of $$("[data-card-bind-sel], [data-fp-bind-sel]", document)) set(sel, !w);
-  for (const btn of $$("[data-card-bind], [data-card-del], [data-fp-bind], [data-fp-del], [data-user-read], [data-user-del], [data-temp-del]", document)) {
+  for (const btn of $$("[data-card-bind], [data-card-del], [data-card-unbind], [data-fp-bind], [data-fp-del], [data-fp-unbind], [data-user-read], [data-temp-del]", document)) {
     set(btn, !w);
+  }
+  for (const btn of $$("[data-user-rename], [data-user-toggle], [data-user-delete], [data-detail-toggle], [data-unbind-cred], [data-remove-cred]", document)) {
+    set(btn, !pw);
   }
   // 录入等待期间禁用确认类操作（避免重复下发）
   if (state.enroll) {
@@ -1598,12 +1630,18 @@ function syncActionControls() {
 function renderPassword() {
   const sel = els.inpSetpwUser;
   syncUserSelect(sel, "不关联用户");
-  const usersKey = state.users.map((u) => u.id).join("|");
+  const bound = state.passwordUser ? state.users.find((u) => String(u.id) === String(state.passwordUser)) : null;
+  const boundLocked = Boolean(bound && (bound.enabled !== true || bound.syncState));
+  const usersKey = state.users.map((u) => `${u.id}:${u.enabled}`).join("|");
   if (pwSelectUsersKey !== usersKey) {
     pwSelectUsersKey = usersKey;
     pwSelectSyncedTo = undefined;
   }
-  if (pwSelectSyncedTo !== state.passwordUser) {
+  if (boundLocked) {
+    // 停用人员的旧 PIN 只能被新 PIN 整体替换：保持“不关联用户”，旧密码立即失效。
+    sel.value = "";
+    pwSelectSyncedTo = "__locked__";
+  } else if (pwSelectSyncedTo !== state.passwordUser) {
     sel.value = state.passwordUser ?? "";
     pwSelectSyncedTo = state.passwordUser;
   }
@@ -1613,7 +1651,9 @@ function renderPassword() {
     : state.passwordErr
       ? `无法读取密码绑定：${state.passwordErr}`
       : state.passwordUser
-        ? `当前关联用户：${userLabel(state.passwordUser)}（密码开锁计入该用户考勤）`
+        ? boundLocked
+          ? `当前关联用户：${userLabel(state.passwordUser)}。该人员已停用：请保持“不关联用户”设置新密码，旧密码会立即失效，随后可删除该人员。`
+          : `当前关联用户：${userLabel(state.passwordUser)}（密码开锁计入该用户考勤）`
         : "当前未关联用户（密码开锁不计入个人考勤）";
 }
 
@@ -1672,19 +1712,23 @@ function renderCards() {
     .map((c) => {
       const label = state.labels.cards?.[c.uid];
       const bound = Boolean(c.user);
+      const bu = c.user ? state.users.find((u) => String(u.id) === String(c.user)) : null;
+      const locked = Boolean(bound && (!bu || bu.enabled !== true || bu.syncState));
       return `<div class="row">
         <span class="row__index">${String(c.idx + 1).padStart(2, "0")}</span>
         <div class="row__main">
           <span class="row__title row__title--mono">${escapeHtml(c.uid)}</span>
           <span class="row__meta">
-            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(userLabel(c.user))}` : "未绑定人员"}</span>
+            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(bu ? userLabel(c.user) : `${c.user}（已删除/未登记）`)}` : "未绑定人员"}</span>
+            ${locked ? '<span class="row__state row__state--warn">人员已停用/待同步，禁止改绑</span>' : ""}
             ${label ? `<span>备注 ${escapeHtml(label)}</span>` : ""}
           </span>
         </div>
         <div class="row__actions">
-          <select class="input input--sm" data-card-bind-sel="${c.idx}" aria-label="第 ${c.idx + 1} 张卡绑定人员">${userOptions(c.user)}</select>
-          <button class="btn btn--sm btn--quiet" data-card-bind="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">绑定</button>
-          <button class="btn btn--sm btn--danger-ghost" data-card-del="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">删除</button>
+          <select class="input input--sm" data-card-bind-sel="${c.idx}" aria-label="第 ${c.idx + 1} 张卡绑定人员" ${locked ? "disabled" : ""}>${userOptions(c.user, Boolean(c.user))}</select>
+          <button class="btn btn--sm btn--quiet" data-card-bind="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button" ${locked ? "disabled" : ""}>绑定</button>
+          ${bound && !locked ? `<button class="btn btn--sm btn--quiet" data-card-unbind="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">解绑</button>` : ""}
+          <button class="btn btn--sm btn--danger-ghost" data-card-del="${c.idx}" data-uid="${escapeHtml(c.uid)}" type="button">撤销</button>
         </div>
       </div>`;
     })
@@ -1711,19 +1755,23 @@ function renderFps() {
     .map((f) => {
       const label = state.labels.fps?.[String(f.page)];
       const bound = Boolean(f.user);
+      const bu = f.user ? state.users.find((u) => String(u.id) === String(f.user)) : null;
+      const locked = Boolean(bound && (!bu || bu.enabled !== true || bu.syncState));
       return `<div class="row">
         <span class="row__index">${escapeHtml(String(f.page).padStart(2, "0"))}</span>
         <div class="row__main">
           <span class="row__title">指纹页 #${escapeHtml(f.page)}</span>
           <span class="row__meta">
-            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(userLabel(f.user))}` : "未绑定人员"}</span>
+            <span class="row__bound${bound ? "" : " row__bound--none"}">${bound ? `归属 ${escapeHtml(bu ? userLabel(f.user) : `${f.user}（已删除/未登记）`)}` : "未绑定人员"}</span>
+            ${locked ? '<span class="row__state row__state--warn">人员已停用/待同步，禁止改绑</span>' : ""}
             ${label ? `<span>备注 ${escapeHtml(label)}</span>` : ""}
           </span>
         </div>
         <div class="row__actions">
-          <select class="input input--sm" data-fp-bind-sel="${escapeHtml(f.page)}" aria-label="pageID ${escapeHtml(f.page)} 绑定人员">${userOptions(f.user)}</select>
-          <button class="btn btn--sm btn--quiet" data-fp-bind="${escapeHtml(f.page)}" type="button">绑定</button>
-          <button class="btn btn--sm btn--danger-ghost" data-fp-del="${escapeHtml(f.page)}" type="button">删除</button>
+          <select class="input input--sm" data-fp-bind-sel="${escapeHtml(f.page)}" aria-label="pageID ${escapeHtml(f.page)} 绑定人员" ${locked ? "disabled" : ""}>${userOptions(f.user, Boolean(f.user))}</select>
+          <button class="btn btn--sm btn--quiet" data-fp-bind="${escapeHtml(f.page)}" type="button" ${locked ? "disabled" : ""}>绑定</button>
+          ${bound && !locked ? `<button class="btn btn--sm btn--quiet" data-fp-unbind="${escapeHtml(f.page)}" type="button">解绑</button>` : ""}
+          <button class="btn btn--sm btn--danger-ghost" data-fp-del="${escapeHtml(f.page)}" type="button">撤销</button>
         </div>
       </div>`;
     })
@@ -1733,17 +1781,47 @@ function renderFps() {
 /* ── 人员管理 ──────────────────────────────────────────────────────────── */
 function boundCredentials(uid) {
   const list = [];
-  if (String(state.passwordUser) === String(uid)) list.push({ icon: "key", title: "用户密码", meta: "PWINFO 关联中，密码开锁计入本人考勤" });
+  if (String(state.passwordUser) === String(uid)) {
+    list.push({ kind: "pin", key: "pin", icon: "key", title: "普通用户密码", meta: "密码开锁计入该人员考勤；解绑不改密码" });
+  }
   for (const c of state.cards ?? []) {
-    if (String(c.user) === String(uid)) list.push({ icon: "card", title: `RFID 卡片 ${c.uid}`, meta: state.labels.cards?.[c.uid] || "已绑定" });
+    if (String(c.user) === String(uid)) {
+      list.push({ kind: "card", key: c.uid, icon: "card", title: `RFID 卡片 ${c.uid}`, meta: state.labels.cards?.[c.uid] || "已绑定" });
+    }
   }
   for (const f of state.fps ?? []) {
-    if (String(f.user) === String(uid)) list.push({ icon: "fingerprint", title: `指纹 pageID ${f.page}`, meta: state.labels.fps?.[String(f.page)] || "已绑定" });
+    if (String(f.user) === String(uid)) {
+      list.push({ kind: "fp", key: f.page, icon: "fingerprint", title: `指纹 pageID ${f.page}`, meta: state.labels.fps?.[String(f.page)] || "已绑定" });
+    }
   }
   return list;
 }
 
+/** 人员写操作是否可用：必须设备就绪、会话有效且名册已核对。 */
+const peopleReady = () => canOperate() && state.people.status === "ready";
+
+function renderPeopleStatus() {
+  if (!els.peopleStatus) return;
+  let text;
+  if (state.people.status === "unsupported") {
+    text = "固件未支持人员管理（USER 15）：本页只读，不能新增或修改人员。";
+  } else if (state.people.status === "error") {
+    text = `人员名册核对失败：${state.people.error || "未知错误"}。当前禁止人员变更。`;
+  } else if (!state.usersLoaded || state.people.status === "unknown" || state.people.status === "scanning") {
+    text = "正在核对设备人员名册…";
+  } else {
+    text = `名册已核对${state.people.scannedAt ? ` · ${fmtDateTime(state.people.scannedAt)}` : ""}`;
+    if (state.people.allocationBlocked) text += " · 设备存在网关未登记编号，已停止发号，请恢复备份核对";
+    const pending = state.people.pendingOperations?.length ?? 0;
+    if (pending) text += ` · 待同步操作 ${pending} 条`;
+  }
+  els.peopleStatus.textContent = text;
+  els.peopleStatus.dataset.tone =
+    state.people.status === "unsupported" || state.people.status === "error" || state.people.allocationBlocked ? "warn" : "";
+}
+
 function renderUsers() {
+  renderPeopleStatus();
   const q = state.userSearch.trim().toLowerCase();
   const all = state.users;
   const filtered = q
@@ -1752,12 +1830,24 @@ function renderUsers() {
         return `${u.id} ${u.name} ${label}`.toLowerCase().includes(q);
       })
     : all;
-  els.usersCount.textContent = state.usersLoaded ? `${all.length} 人` : "—";
+  els.usersCount.textContent = state.usersLoaded && state.people.status === "ready" ? `${all.length} 人` : "—";
   // 人员为零时收起右栏，只留添加入口；有人员后再恢复双栏
   if (els.usersSplit) els.usersSplit.dataset.single = state.usersLoaded && !all.length ? "1" : "0";
 
-  if (!state.usersLoaded) {
-    els.usersList.innerHTML = loadingState(canOperate() ? "正在读取人员列表…" : "等待设备就绪后读取人员…");
+  if (state.people.status === "unsupported") {
+    els.usersList.innerHTML = emptyState("users", "固件未支持人员管理",
+      "旧固件返回 USER 15。本页不会退化成网页本地新增；请升级固件后再管理人员。");
+    renderUserPane();
+    return;
+  }
+  if (state.people.status === "error") {
+    els.usersList.innerHTML = emptyState("users", "人员名册核对失败",
+      `${state.people.error || "未知错误"}。为避免误改设备名册，当前禁止人员变更。`);
+    renderUserPane();
+    return;
+  }
+  if (!state.usersLoaded || state.people.status === "unknown" || state.people.status === "scanning") {
+    els.usersList.innerHTML = loadingState(canOperate() ? "正在核对设备人员名册…" : "等待设备就绪后读取人员…");
     renderUserPane();
     return;
   }
@@ -1771,20 +1861,28 @@ function renderUsers() {
     renderUserPane();
     return;
   }
-  // 编号始终显示，用于区分重名
+  // 编号始终显示，用于区分重名；状态区分启用/停用/待同步。
   els.usersList.innerHTML = filtered
     .map((u) => {
       const creds = boundCredentials(u.id);
       const label = state.labels.users?.[String(u.id)];
       const initial = escapeHtml(Array.from(String(u.name ?? ""))[0] ?? "?");
-      return `<button class="person" data-user-detail="${escapeHtml(u.id)}" aria-current="${String(state.selectedUser) === String(u.id)}" type="button">
+      const status = userStatusText(u);
+      const tone = u.syncState ? "pending" : u.enabled === false ? "disabled" : "enabled";
+      return `<div class="person" data-user-detail="${escapeHtml(u.id)}" role="button" tabindex="0"
+          aria-current="${String(state.selectedUser) === String(u.id)}">
         <span class="person__initial" aria-hidden="true">${initial}</span>
         <span class="person__id">
           <span class="person__name">${escapeHtml(u.name)}</span>
-          <span class="person__meta">编号 ${escapeHtml(u.id)}${label ? ` · ${escapeHtml(label)}` : ""}</span>
+          <span class="person__meta">#${escapeHtml(u.id)} · <span class="person__state" data-state="${tone}">${escapeHtml(status)}</span>${label ? ` · ${escapeHtml(label)}` : ""}</span>
         </span>
         <span class="person__count">${creds.length ? `${creds.length} 项` : "—"}</span>
-      </button>`;
+        <span class="person__ops">
+          <button class="btn btn--sm btn--quiet" type="button" data-user-rename="${escapeHtml(u.id)}">改名</button>
+          <button class="btn btn--sm btn--quiet" type="button" data-user-toggle="${escapeHtml(u.id)}" data-enable="${u.enabled === true ? "0" : "1"}">${u.enabled === true ? "停用" : "启用"}</button>
+          <button class="btn btn--sm btn--danger-ghost" type="button" data-user-delete="${escapeHtml(u.id)}">删除</button>
+        </span>
+      </div>`;
     })
     .join("");
   renderUserPane();
@@ -1798,9 +1896,39 @@ function userDetailHtml(u) {
   const creds = boundCredentials(id);
   const label = state.labels.users?.[String(id)] || "";
   const recs = state.records.filter((r) => String(r.user) === String(id)).slice(0, 5);
+  const status = userStatusText(u);
+  const locked = u.enabled !== true || Boolean(u.syncState);
+  const pinLine = creds.some((c) => c.kind === "pin")
+    ? ""
+    : `<div class="cred"><span class="cred__t">普通用户密码</span><span class="cred__m">未绑定（密码内容永不显示）</span></div>`;
+  const pinOwner = state.passwordUser ? state.users.find((x) => String(x.id) === String(state.passwordUser)) : null;
+  const canPinBind = !locked && (!state.passwordUser ||
+    (String(state.passwordUser) !== String(id) && pinOwner?.enabled === true && !pinOwner.syncState));
+  const pinAction = canPinBind
+    ? `<button class="btn btn--quiet btn--sm" type="button" data-bind-pin data-from="${state.passwordUser ? escapeHtml(state.passwordUser) : ""}">${state.passwordUser ? "将普通密码改绑到该人员" : "关联现有普通密码"}</button>`
+    : "";
   const credHtml = creds.length
-    ? creds.map((c) => `<div class="cred"><span class="cred__t">${escapeHtml(c.title)}</span><span class="cred__m">${escapeHtml(c.meta)}</span></div>`).join("")
+    ? creds
+        .map((c) => {
+          const canUnbind = !locked;
+          const key = escapeHtml(c.kind === "pin" ? "pin" : String(c.key));
+          const unbind = canUnbind
+            ? `<button class="btn btn--quiet btn--sm" type="button" data-unbind-cred="${c.kind}" data-cred-key="${key}">解绑</button>`
+            : "";
+          const remove = c.kind === "pin"
+            ? ""
+            : `<button class="btn btn--danger-ghost btn--sm" type="button" data-remove-cred="${c.kind}" data-cred-key="${key}">撤销</button>`;
+          return `<div class="cred">
+            <span class="cred__t">${escapeHtml(c.title)}</span>
+            <span class="cred__m">${escapeHtml(c.meta)}</span>
+            <span class="cred__ops">${unbind}${remove}</span>
+          </div>`;
+        })
+        .join("")
     : `<p class="field__hint">尚未绑定任何凭据。</p>`;
+  const lockHint = creds.length && locked
+    ? `<p class="field__hint field__hint--warn">该人员已停用且仍有绑定：禁止解绑、改绑和删除人员。可撤销卡片/指纹，或先启用后再操作。</p>`
+    : "";
   const recHtml = recs.length
     ? recs
         .map((r) => {
@@ -1813,9 +1941,29 @@ function userDetailHtml(u) {
 
   return `<div class="pane">
     <div class="pane__head">
-      <div class="pane__name">${escapeHtml(u.name)}</div>
+      <div class="pane__name">${escapeHtml(u.name)} <span class="person__state" data-state="${u.syncState ? "pending" : u.enabled === false ? "disabled" : "enabled"}">${escapeHtml(status)}</span></div>
       <div class="pane__sub">编号 ${escapeHtml(id)} · 添加于 ${escapeHtml(u.createdAt ? fmtDateTime(u.createdAt) : "—")}</div>
     </div>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">姓名</h4>
+      <form class="inline-form" data-detail-rename-form novalidate>
+        <label class="field field--grow"><span class="sr-only">姓名</span>
+          <input class="input input--sm" data-detail-name-input maxlength="24" value="${escapeHtml(u.name)}" autocomplete="off" />
+        </label>
+        <button class="btn btn--quiet btn--sm" type="submit">改名</button>
+      </form>
+      <p class="field__hint">姓名由门锁登记；改名只改设备与名册，历史记录仍按编号关联。</p>
+    </section>
+
+    <section class="pane__sec">
+      <h4 class="pane__sec-title">人员状态</h4>
+      <p class="field__hint">停用会立即禁止该人员所有已绑定凭据（卡片、指纹、普通密码），离线或断电后仍拒绝；不会删除凭据或重置密码。</p>
+      <div class="pane__actions">
+        <button class="btn btn--sm ${u.enabled === true ? "btn--danger-ghost" : "btn--quiet"}" type="button"
+          data-detail-toggle data-enable="${u.enabled === true ? "0" : "1"}">${u.enabled === true ? "停用该人员" : "启用该人员"}</button>
+      </div>
+    </section>
 
     <section class="pane__sec">
       <h4 class="pane__sec-title">备注</h4>
@@ -1823,7 +1971,7 @@ function userDetailHtml(u) {
         <label class="field field--grow"><span class="sr-only">备注</span><input class="input input--sm" data-detail-label-input maxlength="24" placeholder="用于列表识别（最多 24 字）" value="${escapeHtml(label)}" autocomplete="off" /></label>
         <button class="btn btn--quiet btn--sm" type="submit">保存</button>
       </form>
-      <p class="field__hint">备注只保存在网关；姓名由门锁登记，协议不支持改名。</p>
+      <p class="field__hint">备注只保存在网关，不写入门锁。</p>
     </section>
 
     <section class="pane__sec">
@@ -1837,10 +1985,14 @@ function userDetailHtml(u) {
     <section class="pane__sec">
       <h4 class="pane__sec-title">凭据绑定 · ${creds.length}</h4>
       ${credHtml}
+      ${pinLine}
+      ${lockHint}
+      <p class="field__hint">解绑后凭据本体仍保留；未绑定的合法卡片/指纹仍可能开锁。撤销才会使卡片或指纹立即失效。</p>
       <div class="pane__actions">
+        ${pinAction}
         <button class="btn btn--quiet btn--sm" type="button" data-goto-close="cards">去绑定卡片</button>
         <button class="btn btn--quiet btn--sm" type="button" data-goto-close="finger">去绑定指纹</button>
-        <button class="btn btn--quiet btn--sm" type="button" data-goto-close="password">去关联密码</button>
+        <button class="btn btn--quiet btn--sm" type="button" data-goto-close="password">去修改密码</button>
       </div>
     </section>
 
@@ -1850,16 +2002,45 @@ function userDetailHtml(u) {
     </section>
 
     <div class="pane__actions">
-      <button class="btn btn--danger-ghost btn--sm" type="button" data-detail-del data-user-del>删除人员</button>
+      <button class="btn btn--danger-ghost btn--sm" type="button" data-detail-del data-user-del
+        ${creds.length && locked ? "disabled title=\"停用且仍有绑定，禁止删除\"" : ""}>删除人员</button>
     </div>
   </div>`;
 }
 
 /** 绑定详情面板内的交互；root 可以是右栏也可以是弹窗。 */
 function bindUserDetail(root, id) {
-  const form = root.querySelector("[data-detail-label-form]");
+  const renameForm = root.querySelector("[data-detail-rename-form]");
+  const nameInput = root.querySelector("[data-detail-name-input]");
+  renameForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (denyIfOffline()) return;
+    if (!peopleReady()) return toast("人员名册尚未核对完成，暂不能改名", "err");
+    const value = nameInput.value;
+    if (!validPersonName(value)) {
+      setFieldError(nameInput, "姓名需 1～24 个码点，不能有首尾空格");
+      return;
+    }
+    setFieldError(nameInput, "");
+    const btn = renameForm.querySelector('button[type="submit"]');
+    const epoch = sessionEpoch;
+    setBusy(btn, true, "保存中…");
+    const res = await link.cmd("USER", ["RENAME", String(id), value]);
+    if (epoch !== sessionEpoch) return;
+    setBusy(btn, false);
+    if (!res.ok) {
+      setFieldError(nameInput, errText(res));
+      toast(errText(res), "err");
+      return;
+    }
+    toast(`已改名为「${value}」`, "ok");
+    refreshUsers();
+    render();
+  });
+
+  const labelForm = root.querySelector("[data-detail-label-form]");
   const input = root.querySelector("[data-detail-label-input]");
-  form?.addEventListener("submit", async (ev) => {
+  labelForm?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (denyIfOffline()) return;
     const value = input.value.trim();
@@ -1868,7 +2049,7 @@ function bindUserDetail(root, id) {
       return;
     }
     setFieldError(input, "");
-    const btn = form.querySelector('button[type="submit"]');
+    const btn = labelForm.querySelector('button[type="submit"]');
     const epoch = sessionEpoch;
     setBusy(btn, true, "保存中…");
     const wait = waitLabels();
@@ -1904,6 +2085,22 @@ function bindUserDetail(root, id) {
     });
   });
 
+  root.querySelector("[data-detail-toggle]")?.addEventListener("click", () => {
+    toggleUserEnabled(id);
+  });
+
+  root.querySelectorAll("[data-unbind-cred]").forEach((b) => {
+    b.addEventListener("click", () => unbindCredential(id, b.dataset.unbindCred, b.dataset.credKey));
+  });
+
+  root.querySelectorAll("[data-remove-cred]").forEach((b) => {
+    b.addEventListener("click", () => removeCredential(id, b.dataset.removeCred, b.dataset.credKey));
+  });
+
+  root.querySelector("[data-bind-pin]")?.addEventListener("click", (b) => {
+    bindPinToUser(id, b.currentTarget.dataset.from || null);
+  });
+
   root.querySelector("[data-detail-del]")?.addEventListener("click", () => {
     closeModal();
     deleteUser(id);
@@ -1913,13 +2110,17 @@ function bindUserDetail(root, id) {
 /** 桌面右栏：跟随当前选中人员重绘；未选中时只给一句指引。 */
 function renderUserPane() {
   if (!els.userPane) return;
-  if (!state.usersLoaded) {
-    els.userPane.innerHTML = `<p class="pane--empty">正在读取人员列表…</p>`;
+  if (!state.usersLoaded || state.people.status === "unknown" || state.people.status === "scanning") {
+    els.userPane.innerHTML = `<p class="pane--empty">正在核对人员名册…</p>`;
+    return;
+  }
+  if (state.people.status === "unsupported" || state.people.status === "error") {
+    els.userPane.innerHTML = `<p class="pane--empty">人员名册当前不可用。</p>`;
     return;
   }
   const u = state.selectedUser == null ? null : state.users.find((x) => String(x.id) === String(state.selectedUser));
   if (!u) {
-    els.userPane.innerHTML = `<p class="pane--empty">选择左侧人员，查看凭据绑定、备注与最近通行。</p>`;
+    els.userPane.innerHTML = `<p class="pane--empty">选择左侧人员，查看凭据绑定、姓名、状态与最近通行。</p>`;
     return;
   }
   els.userPane.innerHTML = userDetailHtml(u);
@@ -1938,7 +2139,7 @@ function waitLabels(timeout = 3000) {
 }
 
 /** 手机：列表点选后进弹窗看详情（窄屏下右栏不显示）。 */
-function openUserDetail(id) {
+function openUserDetail(id, focusName = false) {
   const u = state.users.find((x) => String(x.id) === String(id));
   if (!u) {
     toast("该人员已不存在，请刷新列表", "err");
@@ -1950,18 +2151,133 @@ function openUserDetail(id) {
     foot: `<button class="btn btn--quiet" type="button" data-modal-close>关闭</button>`,
     onOpen(box) {
       bindUserDetail(box, id);
+      if (focusName) box.querySelector("[data-detail-name-input]")?.focus();
     },
   });
 }
 
-async function deleteUser(id) {
+/** 停用/启用都等设备确认后才更新页面；失败显示设备错误码，不乐观改写。 */
+async function toggleUserEnabled(id) {
+  if (denyIfOffline()) return;
+  if (!peopleReady()) return toast("人员名册尚未核对完成，暂不能修改状态", "err");
+  const u = state.users.find((x) => String(x.id) === String(id));
+  if (!u) return toast("该人员已不存在，请刷新", "err");
+  const disabling = u.enabled === true;
+  if (disabling) {
+    const creds = boundCredentials(id);
+    const ok = await confirmModal({
+      title: "确认停用该人员？",
+      tone: "danger",
+      confirmText: "停用",
+      message: `停用 <strong>${escapeHtml(u.name)}（编号 ${escapeHtml(id)}）</strong> 后，其名下 ${creds.length} 项绑定凭据将立即被拒绝，离线或断电后仍生效。不会删除凭据或重置密码。`,
+    });
+    if (!ok) return;
+  }
+  const epoch = sessionEpoch;
+  const res = await link.cmd("USER", ["SET_ENABLED", String(id), disabling ? "0" : "1"]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? (disabling ? `已停用人员 ${id}` : `已启用人员 ${id}`) : errText(res), res.ok ? "ok" : "err");
+  if (!res.ok) return;
+  refreshUsers();
+  render();
+}
+
+/** 解绑只改归属，不改凭据本体；解绑后未绑定凭据仍可能开锁。 */
+async function unbindCredential(id, kind, key) {
+  if (denyIfOffline()) return;
+  if (!peopleReady()) return toast("人员名册尚未核对完成，暂不能解绑", "err");
+  const u = state.users.find((x) => String(x.id) === String(id));
+  if (u && (u.enabled !== true || u.syncState)) {
+    return toast("该人员已停用且仍有绑定，禁止解绑；请先启用或直接撤销凭据", "err");
+  }
+  const label = kind === "card" ? `卡片 ${key}` : kind === "fp" ? `指纹页 #${key}` : "普通用户密码";
+  const ok = await confirmModal({
+    title: "确认解绑凭据？",
+    confirmText: "解绑",
+    message: `将把 <strong>${escapeHtml(label)}</strong> 从 <strong>${escapeHtml(u?.name ?? id)}（编号 ${escapeHtml(id)}）</strong> 解绑。<br><br>解绑不会删除凭据：未绑定的合法卡片/指纹仍可能开锁；普通密码仍可用但不再计入该人员考勤。`,
+  });
+  if (!ok) return;
+  const epoch = sessionEpoch;
+  const res = kind === "card" ? await link.cmd("CARDBIND", [key, null])
+    : kind === "fp" ? await link.cmd("FPBIND", [key, null])
+      : await link.cmd("PINBIND", [null]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? `已解绑${label}` : errText(res), res.ok ? "ok" : "err");
+  if (!res.ok) return;
+  await Promise.all([refreshCards(), refreshFps(), refreshPassword()]);
+  if (epoch !== sessionEpoch) return;
+  render();
+}
+
+/** 撤销凭据（真正删除卡/指纹，立即失效）；停用人员也可撤销。 */
+async function removeCredential(id, kind, key) {
   if (denyIfOffline()) return;
   const u = state.users.find((x) => String(x.id) === String(id));
+  const label = kind === "card" ? `卡片 ${key}` : `指纹页 #${key}`;
+  const ok = await confirmModal({
+    title: "确认撤销凭据？",
+    tone: "danger",
+    confirmText: "撤销",
+    message: `将删除 <strong>${escapeHtml(label)}</strong>（归属 ${escapeHtml(u?.name ?? id)} · 编号 ${escapeHtml(id)}）。撤销后该凭据立即失效，不可恢复；该人员其他凭据不受影响。`,
+  });
+  if (!ok) return;
+  const epoch = sessionEpoch;
+  const res = kind === "card" ? await link.cmd("CARDDEL", [key]) : await link.cmd("FPDEL", [key]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? `已撤销${label}` : errText(res), res.ok ? "ok" : "err");
+  if (!res.ok) return;
+  await Promise.all([refreshCards(), refreshFps(), refreshPassword()]);
+  if (epoch !== sessionEpoch) return;
+  render();
+}
+
+/** 普通 PIN 只改归属（PINBIND），不修改密码内容。 */
+async function bindPinToUser(id, fromId = null) {
+  if (denyIfOffline()) return;
+  if (!peopleReady()) return toast("人员名册尚未核对完成，暂不能改绑", "err");
+  const target = state.users.find((x) => String(x.id) === String(id));
+  if (!target || target.enabled !== true || target.syncState) {
+    return toast("目标人员未启用或状态待同步，不能绑定凭据", "err");
+  }
+  const from = fromId ? state.users.find((x) => String(x.id) === String(fromId)) : null;
+  if (from && (from.enabled !== true || from.syncState)) {
+    return toast("普通密码现归属人员已停用，禁止改绑；请先启用或直接替换密码", "err");
+  }
+  const ok = await confirmModal({
+    title: "确认改绑普通密码？",
+    confirmText: from ? "改绑" : "关联",
+    message: from
+      ? `将把普通用户密码从 <strong>${escapeHtml(from.name)}（编号 ${escapeHtml(from.id)}）</strong> 改绑到 <strong>${escapeHtml(target.name)}（编号 ${escapeHtml(id)}）</strong>。只改归属，不修改密码内容。`
+      : `将把现有普通用户密码关联到 <strong>${escapeHtml(target.name)}（编号 ${escapeHtml(id)}）</strong>。只改归属，不修改密码内容。`,
+  });
+  if (!ok) return;
+  const epoch = sessionEpoch;
+  const res = await link.cmd("PINBIND", [String(id)]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? `普通密码已关联 ${userLabel(id)}` : errText(res), res.ok ? "ok" : "err");
+  if (!res.ok) return;
+  await refreshPassword();
+  if (epoch !== sessionEpoch) return;
+  render();
+}
+
+async function deleteUser(id) {
+  if (denyIfOffline()) return;
+  if (!peopleReady()) return toast("人员名册尚未核对完成，暂不能删除", "err");
+  const u = state.users.find((x) => String(x.id) === String(id));
+  const creds = boundCredentials(id);
+  if (u && u.enabled !== true && creds.length) {
+    toast("停用人员仍有绑定，禁止删除。请先启用该人员或撤销其凭据。", "err");
+    return;
+  }
+  const credList = creds.length
+    ? creds.map((c) => `${c.title}`).join("、")
+    : "无绑定凭据";
   const ok = await confirmModal({
     title: "确认删除人员？",
     tone: "danger",
     confirmText: "删除人员",
-    message: `将删除 <strong>${escapeHtml(u?.name ?? "")}（编号 ${escapeHtml(id)}）</strong>。其名下卡片、指纹与用户密码会自动解绑，凭据本体保留。`,
+    message: `将删除 <strong>${escapeHtml(u?.name ?? "")}（编号 ${escapeHtml(id)}）</strong>。名下凭据：${escapeHtml(credList)}。<br><br>删除会解绑全部凭据，但<strong>不会使卡片、指纹或普通密码失效</strong>，未撤销的凭据仍可能开锁；历史记录与考勤按编号保留，编号不复用。若只想暂时禁止通行，请使用“停用”。`,
   });
   if (!ok) return;
   const epoch = sessionEpoch;
@@ -2206,18 +2522,38 @@ async function delCard(btn) {
   const idx = Number(btn.dataset.cardDel);
   const uid = btn.dataset.uid;
   const ok = await confirmModal({
-    title: "确认删除卡片？",
+    title: "确认撤销卡片？",
     tone: "danger",
-    confirmText: "删除卡片",
-    message: `将删除第 ${idx + 1} 张卡片 <strong class="mono">${escapeHtml(uid)}</strong>。删除后该卡立即无法开锁，并解除人员绑定，不可恢复。`,
+    confirmText: "撤销",
+    message: `将删除第 ${idx + 1} 张卡片 <strong class="mono">${escapeHtml(uid)}</strong>。撤销后该卡立即无法开锁，并解除人员绑定，不可恢复。`,
   });
   if (!ok) return;
   if (denyIfOffline()) return;
   const epoch = sessionEpoch;
-  setBusy(btn, true, "删除中…");
+  setBusy(btn, true, "撤销中…");
   const res = await link.cmd("CARDDEL", [uid]);
   if (epoch !== sessionEpoch) return;
-  toast(res.ok ? `已删除卡片 ${uid}` : errText(res), res.ok ? "ok" : "err");
+  toast(res.ok ? `已撤销卡片 ${uid}` : errText(res), res.ok ? "ok" : "err");
+  await refreshCards();
+  if (epoch !== sessionEpoch) return;
+  render();
+}
+
+/** 卡片解绑：只清归属，不删除卡片本体；未绑定卡仍可能开锁。 */
+async function unbindCard(btn) {
+  if (denyIfOffline()) return;
+  const uid = btn.dataset.uid;
+  const ok = await confirmModal({
+    title: "确认解绑卡片？",
+    confirmText: "解绑",
+    message: `将把卡片 <strong class="mono">${escapeHtml(uid)}</strong> 解绑。解绑不会删除卡片：未绑定的合法卡仍可能开锁；如要使其失效请使用“撤销”。`,
+  });
+  if (!ok) return;
+  const epoch = sessionEpoch;
+  setBusy(btn, true, "解绑中…");
+  const res = await link.cmd("CARDBIND", [uid, null]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? `卡片 ${uid} 已解绑` : errText(res), res.ok ? "ok" : "err");
   await refreshCards();
   if (epoch !== sessionEpoch) return;
   render();
@@ -2247,18 +2583,38 @@ async function delFp(btn) {
   if (denyIfOffline()) return;
   const page = btn.dataset.fpDel;
   const ok = await confirmModal({
-    title: "确认删除指纹？",
+    title: "确认撤销指纹？",
     tone: "danger",
-    confirmText: "删除指纹",
-    message: `将删除指纹页 <strong class="mono">#${escapeHtml(page)}</strong>。删除后该指纹立即失效，并解除人员绑定，不可恢复。`,
+    confirmText: "撤销",
+    message: `将删除指纹页 <strong class="mono">#${escapeHtml(page)}</strong>。撤销后该指纹立即失效，并解除人员绑定，不可恢复。`,
   });
   if (!ok) return;
   if (denyIfOffline()) return;
   const epoch = sessionEpoch;
-  setBusy(btn, true, "删除中…");
+  setBusy(btn, true, "撤销中…");
   const res = await link.cmd("FPDEL", [page]);
   if (epoch !== sessionEpoch) return;
-  toast(res.ok ? `已删除指纹页 #${page}` : errText(res), res.ok ? "ok" : "err");
+  toast(res.ok ? `已撤销指纹页 #${page}` : errText(res), res.ok ? "ok" : "err");
+  await refreshFps();
+  if (epoch !== sessionEpoch) return;
+  render();
+}
+
+/** 指纹解绑：只清归属，不删除模板；未绑定指纹仍可能开锁。 */
+async function unbindFp(btn) {
+  if (denyIfOffline()) return;
+  const page = btn.dataset.fpUnbind;
+  const ok = await confirmModal({
+    title: "确认解绑指纹？",
+    confirmText: "解绑",
+    message: `将把指纹页 <strong class="mono">#${escapeHtml(page)}</strong> 解绑。解绑不会删除指纹模板：未绑定的合法指纹仍可能开锁；如要使其失效请使用“撤销”。`,
+  });
+  if (!ok) return;
+  const epoch = sessionEpoch;
+  setBusy(btn, true, "解绑中…");
+  const res = await link.cmd("FPBIND", [page, null]);
+  if (epoch !== sessionEpoch) return;
+  toast(res.ok ? `指纹页 #${page} 已解绑` : errText(res), res.ok ? "ok" : "err");
   await refreshFps();
   if (epoch !== sessionEpoch) return;
   render();
@@ -2484,6 +2840,11 @@ function bindEvents() {
       await bindCard(bindBtn);
       return;
     }
+    const unbindBtn = ev.target.closest("[data-card-unbind]");
+    if (unbindBtn) {
+      await unbindCard(unbindBtn);
+      return;
+    }
     const delBtn = ev.target.closest("[data-card-del]");
     if (delBtn) await delCard(delBtn);
   });
@@ -2539,6 +2900,11 @@ function bindEvents() {
     const bindBtn = ev.target.closest("[data-fp-bind]");
     if (bindBtn) {
       await bindFp(bindBtn);
+      return;
+    }
+    const unbindBtn = ev.target.closest("[data-fp-unbind]");
+    if (unbindBtn) {
+      await unbindFp(unbindBtn);
       return;
     }
     const delBtn = ev.target.closest("[data-fp-del]");
@@ -2619,10 +2985,18 @@ function bindEvents() {
   els.formUser.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (denyIfOffline()) return;
+    if (!peopleReady()) {
+      toast("人员名册尚未核对完成，暂不能新增人员", "err");
+      return;
+    }
+    if (state.people.allocationBlocked) {
+      toast("设备存在网关未登记编号，已停止发号，请恢复备份核对", "err");
+      return;
+    }
     clearFormErrors(els.formUser);
-    const name = els.inpUserName.value.trim();
-    if (!/^[\p{L}\p{N} _.-]{1,24}$/u.test(name)) {
-      setFieldError(els.inpUserName, "请输入 1～24 个字符，可用文字、数字、空格、下划线、点和连字符");
+    const name = els.inpUserName.value;
+    if (!validPersonName(name)) {
+      setFieldError(els.inpUserName, "请输入 1～24 个码点，可用文字、数字、空格、下划线、点和连字符，且不能有首尾空格");
       els.inpUserName.focus();
       return;
     }
@@ -2650,6 +3024,29 @@ function bindEvents() {
   });
 
   els.usersList.addEventListener("click", (ev) => {
+    const rename = ev.target.closest("[data-user-rename]");
+    if (rename) {
+      ev.stopPropagation();
+      const id = String(rename.dataset.userRename);
+      state.selectedUser = id;
+      renderUsers();
+      syncActionControls();
+      if (isNarrow()) openUserDetail(id, true);
+      else requestAnimationFrame(() => els.userPane?.querySelector("[data-detail-name-input]")?.focus());
+      return;
+    }
+    const toggle = ev.target.closest("[data-user-toggle]");
+    if (toggle) {
+      ev.stopPropagation();
+      toggleUserEnabled(String(toggle.dataset.userToggle));
+      return;
+    }
+    const del = ev.target.closest("[data-user-delete]");
+    if (del) {
+      ev.stopPropagation();
+      deleteUser(String(del.dataset.userDelete));
+      return;
+    }
     const row = ev.target.closest("[data-user-detail]");
     if (!row) return;
     const id = row.dataset.userDetail;
@@ -2658,6 +3055,17 @@ function bindEvents() {
     syncActionControls();
     // 窄屏下右栏不显示，改为弹窗看详情
     if (isNarrow()) openUserDetail(id);
+  });
+
+  els.usersList.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const row = ev.target.closest("[data-user-detail]");
+    if (!row || ev.target !== row) return;
+    ev.preventDefault();
+    state.selectedUser = String(row.dataset.userDetail);
+    renderUsers();
+    syncActionControls();
+    if (isNarrow()) openUserDetail(row.dataset.userDetail);
   });
 
   els.userSearch.addEventListener("input", () => {
@@ -2821,17 +3229,18 @@ function bindEvents() {
   });
 }
 
-/* ── CSV 导出（本地已加载的考勤数据） ──────────────────────────────────── */
+/* ── CSV 导出（本地已加载的考勤数据，脱敏：只有编号与姓名，不含凭据） ──── */
 function exportCsv() {
   if (!state.attendance.length) {
     toast("当前没有可导出的考勤数据", "err");
     return;
   }
-  const head = ["日期", "用户ID", "姓名", "上班", "下班", "工时(分钟)"];
+  const head = ["日期", "人员编号", "姓名", "在册状态", "上班", "下班", "工时(分钟)"];
   const rows = state.attendance.map((a) => [
     state.attendanceDate,
     a.userId,
-    a.name,
+    a.name ?? (a.deleted ? "（已删除）" : ""),
+    a.deleted ? "已删除" : "在册",
     a.in ? fmtTime(a.in) : "",
     a.out ? fmtTime(a.out) : "",
     a.minutes ?? "",
@@ -2903,7 +3312,7 @@ function bindServerEvents() {
       const hasId = method === "R" || method === "F";
       const id = hasId ? a : null;
       const user = hasId ? b : a;
-      const bound = user && user !== "--" ? `用户 ${user}${userName(user) ? `（${userName(user)}）` : ""}` : "";
+      const bound = user && user !== "--" ? userLabel(user) : "";
       const who = [id, bound].filter(Boolean).join(" · ");
       if (method === "U" && state.unlockPending) {
         // 本次请求的确认：就地反馈，不弹浮层
@@ -2986,7 +3395,29 @@ function bindServerEvents() {
     if (!state.authed || !gatewayOpen()) return;
     state.users = (m.items ?? []).slice().sort((a, b) => a.id - b.id);
     state.usersLoaded = true;
+    if (m.people) state.people = { ...state.people, ...m.people };
+    // 改名/删除后，已加载的考勤名称也要按编号重新映射，不保留旧姓名快照。
+    if (state.attendanceLoaded) link.send({ type: "attendance", date: state.attendanceDate });
     render();
+  });
+
+  link.on("people", (m) => {
+    if (!state.authed || !gatewayOpen()) return;
+    state.people = { ...state.people, ...m };
+    render();
+  });
+
+  // 任一客户端修改凭据后广播刷新；页面不各自轮询、不乐观改写。
+  let dataChangedTimer = null;
+  link.on("dataChanged", (m) => {
+    if (!state.authed || !gatewayOpen() || m.scope !== "credentials") return;
+    clearTimeout(dataChangedTimer);
+    dataChangedTimer = setTimeout(async () => {
+      const epoch = sessionEpoch;
+      await Promise.all([refreshCards(), refreshFps(), refreshPassword()]);
+      if (epoch !== sessionEpoch || !state.authed) return;
+      render();
+    }, 120);
   });
 
   link.on("labels", (m) => {

@@ -4,15 +4,15 @@ export const WS_PATH = "/v6/ws";
 const requests = {
   HELLO: "deviceId firmware", AUTH: "password", SETPW: "pin userId", SETAPW: "password",
   CARD: "index", CARDLIST: "offset", CARDADD: "userId", CARDBIND: "uid userId", CARDDEL: "uid",
-  FPLIST: "afterPage", FPDEL: "page", FPBIND: "page userId",
+  FPLIST: "afterPage", FPDEL: "page", FPBIND: "page userId", PINBIND: "userId",
   TIME: "unixSec", SYNC: "afterEventId", MODE: "mode enabled"
 };
 const replies = {
   HELLO: "unixSec", STAT: "state cards fingerprints", CARDS: "count", CARD: "uid userId",
   PWINFO: "userId", FPCNT: "count", CARDADD: "status", FPADD: "status", SYNC: "count",
-  MODE: "enabled", USER: "value"
+  MODE: "enabled"
 };
-const integers = new Set(("state cards fingerprints userId page afterPage index offset unixSec " +
+const integers = new Set(("state cards fingerprints userId page afterPage afterUserId index offset unixSec " +
   "afterEventId expireSec maxUses left count code refId").split(" "));
 
 function fields(kind, op, args, browser) {
@@ -28,11 +28,21 @@ function fields(kind, op, args, browser) {
   }
   if (kind === "reply") {
     if (op === "TEMPPW") return args.length === 1 ? "count" : "ref expireSec maxUses left";
+    // USER 应答按形状区分：NEXT 为 userId/name/enabled，查询为 value，LIST 为数量。
+    if (op === "USER") {
+      if (args.length === 3) return "userId name enabled";
+      return "value";
+    }
     return replies[op];
   }
   if (op === "USER") {
     if (first === "ADD") return browser ? "action name" : "action userId name";
-    return first === "DEL" ? "action userId" : first === "LIST" ? "action" : "userId";
+    if (first === "DEL") return "action userId";
+    if (first === "RENAME") return "action userId name";
+    if (first === "SET_ENABLED") return "action userId enabled";
+    if (first === "LIST") return "action";
+    if (first === "NEXT") return args.length === 1 ? "action" : "action afterUserId";
+    return "userId";
   }
   if (op === "TEMPPW") {
     if (first === "ADD") return "action pin expireSec maxUses";
@@ -43,7 +53,7 @@ function fields(kind, op, args, browser) {
 }
 
 function value(key, raw) {
-  if (key === "userId" && raw === "--") return null;
+  if (key === "userId" && (raw === null || raw === "--")) return null;
   if (key === "enabled") {
     if (raw !== "1" && raw !== "0") throw new TypeError("invalid flag");
     return raw === "1";
@@ -66,6 +76,10 @@ export function pack(kind, op, args, browser = false) {
   if (!args.length) return {};
   const keys = fields(kind, op, args, browser)?.split(" ");
   if (!keys || keys.length < args.length) throw new TypeError("invalid payload");
+  // 事件允许省略尾部可选字段（UNLOCK 的 userId、ALERT 的 refId）；请求仅 MODE/SETPW 可省尾字段。
+  if (kind !== "event" && keys.length !== args.length && op !== "MODE" && op !== "SETPW") {
+    throw new TypeError("invalid payload");
+  }
   return Object.fromEntries(args.map((raw, i) => [keys[i], value(keys[i], raw)]));
 }
 

@@ -1784,7 +1784,7 @@ details[open] > .filter__summary::before {
 
 .person {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -1801,6 +1801,44 @@ details[open] > .filter__summary::before {
 
 .person[aria-current="true"] {
   background: var(--paper-3);
+}
+
+.person__state {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  font-size: var(--type-xs);
+  font-weight: 500;
+  color: var(--ink-3);
+  vertical-align: 1px;
+}
+
+.person__state[data-state="enabled"] {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  color: var(--ok-ink);
+}
+
+.person__state[data-state="disabled"] {
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger-ink);
+}
+
+.person__state[data-state="pending"] {
+  border-color: color-mix(in srgb, var(--warn, #b07d1f) 45%, transparent);
+  color: var(--warn-ink, #8a5f12);
+}
+
+.person__ops {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.person__ops .btn {
+  padding: 3px 8px;
+  font-size: var(--type-xs);
 }
 
 .person__initial {
@@ -1933,6 +1971,26 @@ details[open] > .filter__summary::before {
 .cred__m {
   color: var(--ink-3);
   flex: none;
+}
+
+.cred__ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+
+.cred__ops .btn {
+  padding: 2px 7px;
+  font-size: var(--type-xs);
+}
+
+.people-status {
+  margin: -6px 0 18px;
+}
+
+.people-status[data-tone="warn"] {
+  color: var(--danger-ink);
 }
 
 .mini-rec {
@@ -2830,6 +2888,11 @@ details[open] > .filter__summary::before {
 
   .person__count {
     grid-column: 2;
+  }
+
+  .person__ops {
+    grid-column: 2;
+    justify-content: flex-start;
   }
 }
 

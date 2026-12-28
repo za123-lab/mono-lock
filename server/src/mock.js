@@ -23,7 +23,8 @@ const MAX_TEMPS = 32;
 /** 设备侧持久状态（内存）。 */
 class MockState {
   constructor() {
-    this.userPin = null;
+    /** 已存在的普通用户密码（fixture：存在未绑定普通 PIN）。 */
+    this.userPin = "246810";
     /** 单一用户密码当前关联的用户（null 表示未关联，密码开锁不计个人考勤）。 */
     this.userPinUser = null;
     this.adminPassword = null;
@@ -34,8 +35,10 @@ class MockState {
     ];
     /** @type {{page:string,user:string|null}[]} 指纹模板，page 是模块内真实 pageID */
     this.fps = [{ page: "3", user: null }];
-    /** @type {Map<string,{name:string}>} 用户表，启动时可从网关恢复 */
+    /** @type {Map<string,{name:string,enabled:boolean}>} 用户表，启动时可从网关恢复 */
     this.users = new Map();
+    /** 已用过的编号永不复用（删除后仍保留），ADD 重号/复用一律 10。 */
+    this.usedIds = new Set();
     /** @type {Map<string,{pin:string,expire:number,maxUses:number,left:number,created:number}>} ref → 临时项 */
     this.temps = new Map();
 
@@ -74,6 +77,8 @@ export class MockDevice {
     this.cfg = cfg;
     // 固件标识决定长码能力：默认声明 -p12（支持 6～12 位）；可用 MOCK_FW / cfg.mockFw 演示旧固件仅 6 位。
     this.fw = String(cfg.mockFw ?? process.env.MOCK_FW ?? FW_DEFAULT).trim() || FW_DEFAULT;
+    /** 模拟未实现人员管理（USER 15）的旧固件，用于验证页面不得本地假成功。 */
+    this.userUnsupported = Boolean(cfg.mockUserUnsupported) || process.env.MOCK_USER_UNSUPPORTED === "1";
     this.st = new MockState();
     const password = cfg.mockPassword ?? process.env.MOCK_ADMIN_PASSWORD;
     if (!adminPassword(password)) throw new Error("模拟器缺少有效管理口令");
@@ -245,6 +250,10 @@ export class MockDevice {
     if (/^[0-9]{1,16}$/.test(pwd)) {
       // 1) 普通码精确匹配（不依赖临时码时钟）
       if (st.userPin && pwd === st.userPin) {
+        if (st.userPinUser) {
+          const u = st.users.get(st.userPinUser);
+          if (!u || !u.enabled) return this._localDeny();
+        }
         return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
       }
       // 2) 临时码精确匹配（按各自实际长度）；已识别但失效/耗尽/未对时直接拒绝，不回退防窥
@@ -262,6 +271,10 @@ export class MockDevice {
       if (matches.length) return this._localDeny();
       // 3) 防窥默认关；仅开启且输入长于普通码真实长度（且 ≤16）时按真实长度滑窗匹配
       if (st.userPin && st.peek && pwd.length > st.userPin.length && pwd.includes(st.userPin)) {
+        if (st.userPinUser) {
+          const u = st.users.get(st.userPinUser);
+          if (!u || !u.enabled) return this._localDeny();
+        }
         return this._unlock("P", st.userPinUser ? [st.userPinUser] : []);
       }
     }
@@ -403,6 +416,7 @@ export class MockDevice {
         const [newPin, user] = args;
         if (!lockPinValid(newPin ?? "")) return this._error(seq, "SETPW", 7);
         if (user !== undefined && !st.users.has(user)) return this._error(seq, "SETPW", 13);
+        if (user !== undefined && !st.users.get(user).enabled) return this._error(seq, "SETPW", 10);
         // 反向冲突（docs/42 §2）：与同长有效临时码同值，或仍保存更长有效临时码（无法排除包含）→ 10
         const activeTemps = [...st.temps.values()].filter(t =>
           t.expire * 1000 > Date.now() && (!t.maxUses || t.left));
@@ -440,11 +454,20 @@ export class MockDevice {
       }
 
       case "CARDBIND": {
-        const i = st.cards.findIndex(card => card.uid === args[0]);
-        const user = args[1];
-        if (!Number.isInteger(i) || i < 0 || i >= st.cards.length) return this._error(seq, "CARDBIND", 4);
-        if (!st.users.has(user)) return this._error(seq, "CARDBIND", 13);
-        st.cards[i].user = user;
+        const [uid, user] = args;
+        const card = st.cards.find(item => item.uid === uid);
+        if (!card) return this._error(seq, "CARDBIND", 4);
+        // 停用人员的绑定不能被解绑或改绑（否则会把被禁凭据变为可用，docs/04 §3.1）。
+        if (card.user && !st.users.has(card.user)) return this._error(seq, "CARDBIND", 10);
+        if (card.user && !st.users.get(card.user).enabled) return this._error(seq, "CARDBIND", 10);
+        if (user === "--") {
+          card.user = null;
+          return this._reply(seq, "CARDBIND", []);
+        }
+        const target = st.users.get(user);
+        if (!target) return this._error(seq, "CARDBIND", 13);
+        if (!target.enabled) return this._error(seq, "CARDBIND", 10);
+        card.user = user;
         return this._reply(seq, "CARDBIND", []);
       }
 
@@ -453,6 +476,7 @@ export class MockDevice {
         if (st.cards.length >= MAX_CARDS) return this._error(seq, "CARDADD", 3);
         const user = args[0];
         if (user && !st.users.has(user)) return this._error(seq, "CARDADD", 13);
+        if (user && !st.users.get(user).enabled) return this._error(seq, "CARDADD", 10);
         this._setState(6);
         st.pending = { kind: "card", user };
         // 3 秒后模拟一次刷卡
@@ -529,23 +553,77 @@ export class MockDevice {
         const [page, user] = args;
         const fp = st.fps.find((f) => f.page === page);
         if (!fp) return this._error(seq, "FPBIND", 5);
-        if (!st.users.has(user)) return this._error(seq, "FPBIND", 13);
+        if (fp.user && !st.users.has(fp.user)) return this._error(seq, "FPBIND", 10);
+        if (fp.user && !st.users.get(fp.user).enabled) return this._error(seq, "FPBIND", 10);
+        if (user === "--") {
+          fp.user = null;
+          return this._reply(seq, "FPBIND", []);
+        }
+        const target = st.users.get(user);
+        if (!target) return this._error(seq, "FPBIND", 13);
+        if (!target.enabled) return this._error(seq, "FPBIND", 10);
         fp.user = user;
         return this._reply(seq, "FPBIND", []);
       }
 
+      case "PINBIND": {
+        if (!st.userPin) return this._error(seq, "PINBIND", 13);
+        const user = args[0];
+        if (st.userPinUser && !st.users.has(st.userPinUser)) return this._error(seq, "PINBIND", 10);
+        if (st.userPinUser && !st.users.get(st.userPinUser).enabled) return this._error(seq, "PINBIND", 10);
+        if (user === "--") {
+          st.userPinUser = null;
+          return this._reply(seq, "PINBIND", []);
+        }
+        const target = st.users.get(user);
+        if (!target) return this._error(seq, "PINBIND", 13);
+        if (!target.enabled) return this._error(seq, "PINBIND", 10);
+        st.userPinUser = user;
+        return this._reply(seq, "PINBIND", []);
+      }
+
       case "USER": {
+        // 旧固件无人员管理：统一 15（UNSUPPORTED），不得退化成网页本地新增。
+        if (this.userUnsupported) return this._error(seq, "USER", 15);
         const sub = args[0];
         if (sub === "ADD") {
           const [, id, name] = args;
-          if (st.users.has(id)) return this._error(seq, "USER", 13);
-          st.users.set(id, { name });
+          if (st.users.has(id) || st.usedIds.has(id)) return this._error(seq, "USER", 10);
+          st.users.set(id, { name, enabled: true });
+          st.usedIds.add(id);
           return this._reply(seq, "USER", []);
         }
         if (sub === "LIST") return this._reply(seq, "USER", [String(st.users.size)]);
+        if (sub === "NEXT") {
+          const after = args.length > 1 ? Number(args[1]) : 0;
+          const next = [...st.users.entries()]
+            .map(([id, u]) => ({ id: Number(id), ...u }))
+            .sort((a, b) => a.id - b.id)
+            .find((u) => u.id > after);
+          if (!next) return this._reply(seq, "USER", []);
+          return this._reply(seq, "USER", [String(next.id), next.name, next.enabled ? "1" : "0"]);
+        }
+        if (sub === "RENAME") {
+          const [, id, name] = args;
+          const u = st.users.get(id);
+          if (!u) return this._error(seq, "USER", 13);
+          u.name = name;
+          return this._reply(seq, "USER", []);
+        }
+        if (sub === "SET_ENABLED") {
+          const [, id, flag] = args;
+          const u = st.users.get(id);
+          if (!u) return this._error(seq, "USER", 13);
+          u.enabled = flag === "1";
+          return this._reply(seq, "USER", []);
+        }
         if (sub === "DEL") {
           const id = args[1];
-          if (!st.users.has(id)) return this._error(seq, "USER", 13);
+          const u = st.users.get(id);
+          if (!u) return this._error(seq, "USER", 13);
+          const bound = st.cards.some(c => c.user === id) || st.fps.some(f => f.user === id) || st.userPinUser === id;
+          // 停用且有绑定时禁止删除，先撤销凭据或重新启用（docs/04 §3.1）。
+          if (!u.enabled && bound) return this._error(seq, "USER", 10);
           st.users.delete(id);
           // 原子解绑：卡、指纹与单一用户密码保留凭据本体、清空绑定（协议 §3）
           for (const c of st.cards) if (c.user === id) c.user = null;

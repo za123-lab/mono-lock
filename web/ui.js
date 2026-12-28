@@ -156,6 +156,7 @@ export const els = {
   // 人员
   formUser: id("form-user"),
   inpUserName: id("inp-user-name"),
+  peopleStatus: id("people-status"),
   usersCount: id("users-count"),
   userSearch: id("user-search"),
   usersList: id("users-list"),

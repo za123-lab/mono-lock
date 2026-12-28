@@ -393,13 +393,14 @@
               <h2 class="head__title">人员</h2>
               <span class="head__count mono" id="users-count">—</span>
             </header>
+            <p class="scope people-status" id="people-status">正在核对设备人员名册…</p>
 
             <div class="split" id="users-split">
               <div class="split__list">
                 <form class="addline" id="form-user">
                   <label class="field field--grow">
                     <span class="sr-only">姓名</span>
-                    <input class="input" id="inp-user-name" required maxlength="48" placeholder="添加人员姓名" autocomplete="off" />
+                    <input class="input" id="inp-user-name" required maxlength="24" placeholder="添加人员姓名（可同名，编号自动分配）" autocomplete="off" />
                   </label>
                   <button class="btn btn--primary" type="submit">添加</button>
                 </form>

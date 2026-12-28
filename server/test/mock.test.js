@@ -188,15 +188,17 @@ test("mock 卡片、指纹、密码关联用户与本地密码事件带 user", a
     assert.equal((await req(35, "CARDDEL", ["00000000"])).kind, "reply");
     assert.equal((await req(36, "CARDBIND", ["00000001", "1"])).kind, "reply");
     assert.deepEqual((await req(37, "CARD", ["0"])).args, ["00000001", "1"]);
-    for (let i = 2; i <= 101; i++) {
+    // v0.6：已删除编号永不复用（docs/04 §3.1），先验证 2 号不可重加，再使用 3..102。
+    assert.equal((await req(38, "USER", ["ADD", "2", "不应复用"])).code, 10);
+    for (let i = 3; i <= 102; i++) {
       const add = await req(36+i, "USER", ["ADD", String(i), "测试用户 " + i]);
       assert.equal(add.kind, "reply");
     }
-    assert.deepEqual((await req(138,"USER",["LIST"])).args, ["101"]);
-    r = await req(139, "PWINFO");
+    assert.deepEqual((await req(139,"USER",["LIST"])).args, ["101"]);
+    r = await req(140, "PWINFO");
     assert.deepEqual(r.args, ["--"]);
-    for (let i = 0; i < 5; i++) await req(140+i, "AUTH", ["invalid test password"]);
-    assert.equal((await req(145, "AUTH", ["test-admin-passphrase"])).code, 11);
+    for (let i = 0; i < 5; i++) await req(141+i, "AUTH", ["invalid test password"]);
+    assert.equal((await req(146, "AUTH", ["test-admin-passphrase"])).code, 11);
   } finally {
     mock.stop();
     sock?.destroy();

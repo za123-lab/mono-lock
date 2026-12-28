@@ -20,6 +20,18 @@ const FORBIDDEN_VIA_CMD = new Set(["HELLO", "AUTH", "TIME", "SYNC"]);
 /** 未登录也允许的 cmd：只有链路探测，用于页面显示在线状态。 */
 const PRELOGIN_CMDS = new Set(["PING", "STAT"]);
 
+/** 有副作用的单锁写操作（需串行处理，不得与其它写交叉）。 */
+const WRITE_CMDS = new Set([
+  "UNLOCK", "SETPW", "SETAPW", "CARDADD", "CARDBIND", "CARDDEL", "CARDCLR",
+  "FPADD", "FPDEL", "FPCLR", "FPBIND", "PINBIND", "TEMPPW",
+]);
+function isWriteCmd(cmd, args) {
+  if (cmd === "USER") return ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0]);
+  if (cmd === "MODE") return args.length > 1;
+  if (cmd === "TEMPPW") return args[0] !== "LIST" && !(args.length === 1 && /^\d+$/.test(String(args[0])));
+  return WRITE_CMDS.has(cmd);
+}
+
 /** 单条浏览器消息上限（04 §7）。 */
 const MAX_WS_BYTES = 16 * 1024;
 
@@ -68,6 +80,15 @@ export class BrowserHub {
     this.allowedOrigins = new Set(cfg.allowedOrigins ?? []);
     /** 局域网入口精确 HTTPS 来源（04 §7.1）。 */
     this.lanOrigins = new Set(cfg.lan?.origins ?? []);
+    /**
+     * 人员管理能力与名册核对状态。按设备连接代次缓存，多个浏览器共享一次
+     * LIST + NEXT 全量读取，避免各自重复拉取（docs/53B §1.4）。
+     * status: unknown | scanning | ready | unsupported | error
+     */
+    this.people = { gen: -1, status: "unknown", error: null, scannedAt: 0 };
+    this._peopleScan = null;
+    /** 单锁写操作串行队列（人员/凭据/密码等有副作用命令）。 */
+    this._writeChain = Promise.resolve();
   }
 
   /**
@@ -99,9 +120,12 @@ export class BrowserHub {
       this.broadcast({ type: "state", ...this.device.state() });
     });
 
-    // 设备断开 → 所有人的管理授权立即失效（04 §6.3）
+    // 设备断开 → 所有人的管理授权立即失效（04 §6.3）；人员能力与旧请求一并清除。
     this.device.on("state", (s) => {
-      if (!s.online) this.revokeAll("设备断开");
+      if (!s.online) {
+        this._resetPeople("unknown", "设备离线");
+        this.revokeAll("设备断开");
+      }
     });
 
     return this;
@@ -343,7 +367,9 @@ export class BrowserHub {
       case "attendance":
         return this._onAttendance(ws, msg);
       case "users":
-        return this._send(ws, { type: "users", items: this.store.users });
+        return this._send(ws, { type: "users", items: this.store.users, people: this._peoplePublic() });
+      case "peopleStatus":
+        return this._send(ws, { type: "people", ...this._peoplePublic(), pendingOperations: this.store.pendingOperations() });
       case "labels":
         return this._onLabels(ws, msg);
       case "logs":
@@ -393,7 +419,9 @@ export class BrowserHub {
     });
     this._send(ws, { type: "state", ...this.device.state() });
     if (ws.entry !== "lan") this._send(ws, { type: "logs", items: logHistory() });
-    this._send(ws, { type: "users", items: this.store.users });
+    this._send(ws, { type: "users", items: this.store.users, people: this._peoplePublic() });
+    // 有管理会话后做一次只读名册核对；多浏览器/重复登录共享同一轮结果。
+    this._ensurePeopleScan().catch((err) => log.warn("WS", `人员名册核对失败：${err.message}`));
   }
 
   /**
@@ -468,7 +496,8 @@ export class BrowserHub {
     });
     this._send(ws, { type: "state", ...this.device.state() });
     if (ws.entry !== "lan") this._send(ws, { type: "logs", items: logHistory() });
-    this._send(ws, { type: "users", items: this.store.users });
+    this._send(ws, { type: "users", items: this.store.users, people: this._peoplePublic() });
+    this._ensurePeopleScan().catch((err) => log.warn("WS", `人员名册核对失败：${err.message}`));
   }
 
   _onLogout(ws) {
@@ -608,6 +637,37 @@ export class BrowserHub {
       return;
     }
 
+    const task = () => this._runCmd(ws, msg, { id, cmd, args, t0, prelogin });
+    // 单锁写操作串行：一次只允许一个“校验 → 设备 → 落盘 → 广播”流程。
+    return isWriteCmd(cmd, args) ? this._enqueueWrite(task) : task();
+  }
+
+  /** 执行已通过结构与授权检查的指令（写操作已在串行队列内）。 */
+  async _runCmd(ws, _msg, { id, cmd, args, t0, prelogin }) {
+    // 人员写操作必须先完成名册核对；旧固件 USER 15 显示“固件未支持”，绝不本地假成功。
+    if (cmd === "USER" && ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0])) {
+      const capErr = await this._peopleCapabilityError();
+      if (capErr) return this._send(ws, { type: "reply", id, ok: false, code: capErr.code, msg: capErr.msg });
+    }
+    if (cmd === "CARDBIND" || cmd === "FPBIND" || cmd === "PINBIND") {
+      const capErr = await this._peopleCapabilityError();
+      if (capErr) return this._send(ws, { type: "reply", id, ok: false, code: capErr.code, msg: capErr.msg });
+      const target = cmd === "PINBIND" ? args[0] : args[1];
+      const userErr = this._checkBindUser(target);
+      if (userErr) return this._send(ws, { type: "reply", id, ok: false, ...userErr });
+    }
+    if (cmd === "SETPW" && args.length === 2) {
+      const userErr = this._checkBindUser(args[1]);
+      if (userErr) return this._send(ws, { type: "reply", id, ok: false, ...userErr });
+    }
+    if (cmd === "USER" && ["DEL", "RENAME", "SET_ENABLED"].includes(args[0])) {
+      const target = this.store.findUser(args[1]);
+      if (!target) return this._send(ws, { type: "reply", id, ok: false, code: 13, msg: "人员不存在" });
+      if (target.syncState === "missing") {
+        return this._send(ws, { type: "reply", id, ok: false, code: 10, msg: "设备侧已无此人员，请先核对名册" });
+      }
+    }
+
     let userId;
     if (cmd === "USER" && args[0] === "ADD") {
       if (args.length !== 2 || !userName(args[1])) {
@@ -625,14 +685,19 @@ export class BrowserHub {
       }
       args.splice(1, 0, String(userId));
     }
+
     // 下发前记录会话与链路代号：等待设备回包期间若会话失效或设备重连，结果不得落地/续期。
     const gen = this.device.connGen;
     const activeSession = ws.session;
+    const opInfo = this._describeOperation(cmd, args);
+    if (opInfo) opInfo.deviceId = this.device.cfg.deviceId;
+    const op = opInfo ? this.store.beginOperation(opInfo) : null;
     const res = await this.device.send(cmd, args);
     const ms = Date.now() - t0;
 
     if (!prelogin && (ws.session !== activeSession || this.device.connGen !== gen || !this._isSessionValid(ws))) {
       log.warn("WS", `${cmd} 返回时会话或链路已变更，丢弃结果`);
+      if (op) this.store.finishOperation(op.id, { state: "unknown" });
       return this._staleReply(ws, id);
     }
 
@@ -640,6 +705,7 @@ export class BrowserHub {
     log.info("CMD", `${cmd} → ${res.ok ? "OK" : `ERR ${res.code}`} ${ms}ms`);
 
     let sessionInfo = null;
+    let userChanged = false;
     if (!res.ok && res.code === 8) {
       // 设备侧管理员授权已失效：所有浏览器会话一起撤销
       this.revokeAll("设备撤销授权");
@@ -657,38 +723,179 @@ export class BrowserHub {
         };
       }
       if (cmd === "STAT") this.protocol.applyStat(res.args);
-      if (cmd === "USER" && ["ADD","DEL"].includes(args[0])) {
+      if (cmd === "USER" && ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0])) {
         const saved = await this._syncUserResult(args);
         if (!saved) {
-          return this._send(ws, { type: "reply", id, ok: false, userId, code: 13,
-            msg: "设备已修改，网关落盘失败，请核对用户表，勿重复提交" });
+          if (op) this.store.finishOperation(op.id, { state: "unknown" });
+          return this._send(ws, {
+            type: "reply", id, ok: false, userId, code: 13,
+            msg: "设备已修改，网关落盘失败，请核对用户表，勿重复提交",
+          });
         }
+        userChanged = true;
+      }
+      if (["CARDBIND", "FPBIND", "PINBIND", "CARDDEL", "FPDEL", "CARDCLR", "FPCLR", "CARDADD", "FPADD", "SETPW"].includes(cmd)) {
+        this.broadcast({ type: "dataChanged", scope: "credentials", cmd });
       }
     }
+    if (op) {
+      this.store.finishOperation(op.id, {
+        state: res.ok ? "confirmed" : (res.code === 9 ? "unknown" : "failed"),
+        code: res.ok ? null : res.code,
+      });
+      this.broadcast({ type: "people", ...this._peoplePublic() });
+    }
+    // 设备已确认且本地已落盘后才广播名册；广播内含最新待同步操作状态。
+    if (userChanged && res.ok) {
+      this.broadcast({ type: "users", items: this.store.users, people: this._peoplePublic() });
+    }
 
+    const unknown = !res.ok && op && (res.code === 6 || res.code === 9);
     this._send(ws, {
       type: "reply",
       id,
       ok: res.ok,
-      ...(res.ok ? { payload: res.payload, userId, ...(sessionInfo ?? {}) } : { code: res.code, msg: res.msg }),
+      ...(res.ok
+        ? { payload: res.payload, userId, ...(sessionInfo ?? {}) }
+        : { code: res.code, msg: unknown ? "结果未知，待同步：设备连接中断或超时，请先核对状态" : res.msg, unknown: Boolean(unknown) }),
     });
 
     // 管理员改密后撤销所有连接授权（含当前连接），页面需重新登录
     if (res.ok && cmd === "SETAPW") this.revokeAll("管理员改密");
   }
 
+  /** 写操作意图的最小描述；不记录 PIN、指纹模板与完整帧。 */
+  _describeOperation(cmd, args) {
+    if (cmd === "USER") {
+      const sub = args[0];
+      if (sub === "ADD") return { kind: "USER_ADD", target: args[1], desired: { name: args[2] } };
+      if (sub === "DEL") return { kind: "USER_DEL", target: args[1] };
+      if (sub === "RENAME") return { kind: "USER_RENAME", target: args[1], desired: { name: args[2] } };
+      if (sub === "SET_ENABLED") return { kind: "USER_SET_ENABLED", target: args[1], desired: { enabled: args[2] === "1" } };
+      return null;
+    }
+    if (cmd === "CARDBIND") return { kind: "CARDBIND", key: args[0], target: args[1] === "--" ? null : args[1] };
+    if (cmd === "FPBIND") return { kind: "FPBIND", key: args[0], target: args[1] === "--" ? null : args[1] };
+    if (cmd === "PINBIND") return { kind: "PINBIND", target: args[0] === "--" ? null : args[0] };
+    return null;
+  }
+
+  /** 绑定目标必须是网关已知且已启用的现存人员；null 仅表示解绑。 */
+  _checkBindUser(userId) {
+    if (userId === "--") return null;
+    const u = this.store.findUser(userId);
+    if (!u) return { code: 13, msg: "人员不存在" };
+    if (u.enabled !== true || u.syncState === "missing" || u.syncState === "pending") {
+      return { code: 10, msg: "人员未启用或状态待同步，不能绑定凭据" };
+    }
+    return null;
+  }
+
   /** USER 子操作成功后同步服务端缓存，并把最新用户列表推给已授权页面。 */
   async _syncUserResult(args) {
     const sub = args[0];
     if (sub === "ADD") {
-      this.store.upsertUser(args[1], args[2]);
+      this.store.upsertUser(args[1], args[2], true);
     } else if (sub === "DEL") {
       this.store.removeUser(args[1]);
       if (this.store.labels.users) delete this.store.labels.users[args[1]];
+    } else if (sub === "RENAME") {
+      this.store.renameUser(args[1], args[2]);
+    } else if (sub === "SET_ENABLED") {
+      this.store.setUserEnabled(args[1], args[2] === "1");
     }
     const results = await Promise.all([this.store.save("users"), this.store.save("labels")]);
-    this.broadcast({ type: "users", items: this.store.users });
+
     return results.every(Boolean);
+  }
+
+  // ── 人员名册能力与核对 ──────────────────────────────────
+
+  _peoplePublic() {
+    return {
+      status: this.people.status,
+      error: this.people.error,
+      scannedAt: this.people.scannedAt,
+      allocationBlocked: Boolean(this.store.rosterConflict),
+      lastUserId: this.store.lastId,
+      pendingOperations: this.store.pendingOperations(),
+    };
+  }
+
+  _setPeople(gen, status, error = null) {
+    this.people = { gen, status, error, scannedAt: status === "ready" ? Date.now() : 0 };
+    this.broadcast({ type: "people", ...this._peoplePublic() });
+    return this.people;
+  }
+
+  _resetPeople(status = "unknown", error = null) {
+    this._peopleScan = null;
+    this._setPeople(-1, status, error);
+  }
+
+  /**
+   * 确保当前设备代次完成一次 LIST + NEXT 全量核对。
+   * 同一代次内 ready 直接复用；并发请求共享同一 promise，避免重复全量读取。
+   */
+  async _ensurePeopleScan() {
+    const gen = this.device.connGen;
+    if (this.people.gen === gen && this.people.status === "ready") return this.people;
+    if (this._peopleScan && this._peopleScan.gen === gen) return this._peopleScan.promise;
+    if (this.people.gen !== gen) {
+      this.people = { gen, status: "scanning", error: null, scannedAt: 0 };
+      this.broadcast({ type: "people", ...this._peoplePublic() });
+    }
+    const promise = this._scanPeople(gen).finally(() => {
+      if (this._peopleScan?.promise === promise) this._peopleScan = null;
+    });
+    this._peopleScan = { gen, promise };
+    return promise;
+  }
+
+  async _scanPeople(gen) {
+    const list = await this.device.send("USER", ["LIST"]).catch(() => ({ ok: false, code: 6, msg: "链路断开" }));
+    if (this.device.connGen !== gen || !this.device.online) return this._setPeople(-1, "unknown", "链路已变更");
+    if (!list.ok) {
+      if (list.code === 15) return this._setPeople(gen, "unsupported", "固件未支持 USER 15");
+      return this._setPeople(gen, "error", list.msg || `USER LIST 失败(${list.code})`);
+    }
+    const users = [];
+    let after = null;
+    for (let i = 0; i < 1024; i++) {
+      const args = after == null ? ["NEXT"] : ["NEXT", String(after)];
+      const res = await this.device.send("USER", args).catch(() => ({ ok: false, code: 6, msg: "链路断开" }));
+      if (this.device.connGen !== gen || !this.device.online) return this._setPeople(-1, "unknown", "链路已变更");
+      if (!res.ok) {
+        if (res.code === 15) return this._setPeople(gen, "unsupported", "固件未支持 USER NEXT 15");
+        return this._setPeople(gen, "error", res.msg || `USER NEXT 失败(${res.code})`);
+      }
+      if (!res.args.length) break;
+      const [rawId, name, flag] = res.args;
+      users.push({ id: Number(rawId), name, enabled: flag === "1" });
+      after = Number(rawId);
+      if (after == null || !Number.isSafeInteger(after)) return this._setPeople(gen, "error", "USER NEXT 应答无效");
+    }
+    this.store.applyDeviceRoster(users);
+    const saved = await this.store.save("users");
+    if (!saved) return this._setPeople(gen, "error", "名册落盘失败");
+    log.info("WS", `人员名册核对完成：设备 ${users.length} 人`);
+    this._setPeople(gen, "ready");
+    this.broadcast({ type: "users", items: this.store.users, people: this._peoplePublic() });
+    return this.people;
+  }
+
+  async _peopleCapabilityError() {
+    const cap = await this._ensurePeopleScan();
+    if (cap.status === "unsupported") return { code: 15, msg: "固件未支持人员管理（USER 15）" };
+    if (cap.status !== "ready") return { code: 1, msg: cap.error || "人员名册核对未完成，请稍后重试" };
+    return null;
+  }
+
+  /** 单锁写操作串行队列：前一个失败也不阻塞后续任务。 */
+  _enqueueWrite(task) {
+    const run = this._writeChain.then(task, task);
+    this._writeChain = run.catch(() => {});
+    return run;
   }
 
   _onRecords(ws, msg) {
@@ -821,18 +1028,22 @@ export class BrowserHub {
     this.broadcast({ type: "labels", ...this.store.labels });
   }
 
-  /** 某天考勤：用户 × 上班/下班。 */
+  /** 某天考勤：用户 × 上班/下班。人员已删除时保留编号并标注，历史仍可按编号查到。 */
   attendanceFor(date) {
     const day = this.store.attendance[date];
     if (!day) return [];
     return Object.entries(day)
-      .map(([userId, v]) => ({
-        userId: Number(userId),
-        name: this.store.findUser(userId)?.name ?? `用户 ${userId}`,
-        in: v.in,
-        out: v.out,
-        minutes: v.in && v.out ? Math.round((v.out - v.in) / 60000) : v.in ? 0 : null,
-      }))
+      .map(([userId, v]) => {
+        const u = this.store.findUser(userId);
+        return {
+          userId: Number(userId),
+          name: u?.name ?? null,
+          deleted: !u,
+          in: v.in,
+          out: v.out,
+          minutes: v.in && v.out ? Math.round((v.out - v.in) / 60000) : v.in ? 0 : null,
+        };
+      })
       .sort((a, b) => (a.in ?? 0) - (b.in ?? 0));
   }
 

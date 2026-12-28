@@ -4,6 +4,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { MAX_USER_ID, user as validUser, userName } from "./frame.js";
 import { log } from "./log.js";
 
@@ -59,11 +60,12 @@ export class Store {
       attendance: path.join(dataDir, "attendance.json"),
       labels: path.join(dataDir, "labels.json"),
       alerts: path.join(dataDir, "alerts.json"),
+      operations: path.join(dataDir, "operations.json"),
     };
 
     /** 开锁记录（环形，新的在后）。 */
     this.records = [];
-    /** 用户表：{ id, name, createdAt }[]。 */
+    /** 人员表：{ id, name, enabled, createdAt, syncState? }[]。 */
     this.users = [];
     /** 考勤：{ [date]: { [userId]: { in, out } } }，由服务端按自然日计算。 */
     this.attendance = {};
@@ -71,6 +73,10 @@ export class Store {
     this.labels = { cards: {}, fps: {}, users: {} };
     /** 告警记录（环形，新的在后）：{ deviceId, alertId, kind, status, ... }[]。 */
     this.alerts = [];
+    /** 人员写入意图日志（最小字段，不含口令/模板）：pending → confirmed/failed/unknown。 */
+    this.operations = [];
+    /** 设备名册存在网关未登记的高编号时为 true，禁止继续发号，避免撞号。 */
+    this.rosterConflict = false;
 
     /** 已提交的同步游标：{ deviceId, eventId }，优先于从 records 推导（docs/42 §3.B.5）。 */
     this._cursor = null;
@@ -80,12 +86,13 @@ export class Store {
 
   async init() {
     await fs.mkdir(this.dir, { recursive: true });
-    const [records, users, attendance, labels, alerts] = await Promise.all([
+    const [records, users, attendance, labels, alerts, operations] = await Promise.all([
       readJson(this.files.records, []),
       readJson(this.files.users, []),
       readJson(this.files.attendance, {}),
       readJson(this.files.labels, { cards: {}, fps: {} }),
       readJson(this.files.alerts, []),
+      readJson(this.files.operations, []),
     ]);
     this.records = Array.isArray(records) ? records : [];
     this.counterFile = path.join(this.dir, "last-user-id.json");
@@ -101,10 +108,28 @@ export class Store {
     }
     if (!Number.isInteger(this.lastId) || this.lastId < 0 || this.lastId > MAX_USER_ID ||
         !Array.isArray(users) || users.some(u => !Number.isInteger(u.id) || !validUser(u.id) ||
-          u.id > this.lastId || !userName(u.name)) || new Set(users.map(u => u.id)).size !== users.length) {
+          !userName(u.name) ||
+          (u.enabled !== undefined && u.enabled !== null && typeof u.enabled !== "boolean")) ||
+        new Set(users.map(u => u.id)).size !== users.length) {
       throw new Error("用户表或发号序列无效");
     }
-    this.users = users;
+    // 旧版本 users.json 没有 enabled：按 12 §0 标为待同步，绝不当作已启用。
+    this.users = users.map(u => ({
+      ...u,
+      enabled: typeof u.enabled === "boolean" ? u.enabled : null,
+      ...(typeof u.enabled === "boolean" ? {} : { syncState: u.syncState ?? "pending" }),
+    }));
+    this.rosterConflict = this.users.some(u => u.id > this.lastId);
+    this.operations = Array.isArray(operations)
+      ? operations.filter(o => o && typeof o.id === "string").slice(-200)
+      : [];
+    // 上次进程在发送后、确认前退出：不能断言设备未生效，标为结果未知待核对。
+    for (const op of this.operations) {
+      if (op.state === "pending") {
+        op.state = "unknown";
+        op.updatedAt = Date.now();
+      }
+    }
     this.attendance = attendance && typeof attendance === "object" ? attendance : {};
     this.labels = {
       cards: labels?.cards ?? {},
@@ -291,11 +316,57 @@ export class Store {
     return out;
   }
 
+  // ── 人员写入意图 ────────────────────────────────────────
+
+  /**
+   * 发送设备前先落盘一条最小意图（动作、目标编号、业务键、期望值、结果）。
+   * 不保存口令、PIN、指纹模板或完整帧。
+   */
+  beginOperation({ kind, target = null, key = null, desired = null, deviceId = null }) {
+    const op = {
+      id: randomUUID(),
+      deviceId,
+      kind: String(kind),
+      target: target == null ? null : String(target),
+      key: key == null ? null : String(key),
+      desired,
+      state: "pending",
+      code: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    this.operations.push(op);
+    if (this.operations.length > 200) this.operations.splice(0, this.operations.length - 200);
+    this.save("operations");
+    return op;
+  }
+
+  /** 记录设备确认结果；失败不自动重放，由页面显示待核对。 */
+  finishOperation(id, { state, code = null } = {}) {
+    const op = this.operations.find(o => o.id === id);
+    if (!op) return null;
+    op.state = ["confirmed", "failed", "unknown"].includes(state) ? state : "unknown";
+    op.code = code;
+    op.updatedAt = Date.now();
+    this.save("operations");
+    return op;
+  }
+
+  /** 尚未确认的写操作（用于页面“待同步”提示）。 */
+  pendingOperations() {
+    return this.operations
+      .filter(o => o.state === "pending" || o.state === "unknown" || (o.state === "failed" && o.code === 9))
+      .slice(-20);
+  }
+
   // ── 用户 ────────────────────────────────────────────────
 
   // 单进程独占目录。先持久保留，超时或设备拒绝也不回收。
   reserveUserId() {
     const next = this.allocations.then(async () => {
+      if (this.rosterConflict || this.users.some(u => u.id > this.lastId)) {
+        throw new RangeError("设备名册存在网关未登记编号，禁止发号");
+      }
       if (this.lastId >= MAX_USER_ID) throw new RangeError("用户编号已耗尽");
       const id = this.lastId + 1;
       await writeJsonAtomic(this.counterFile, id);
@@ -310,19 +381,73 @@ export class Store {
     return this.users.find((u) => String(u.id) === String(id)) ?? null;
   }
 
-  upsertUser(id, name) {
-    if (!validUser(id) || Number(id) > this.lastId || !userName(name)) throw new Error("用户数据无效");
+  /**
+   * 新建或更新人员。enabled 为设备确认的布尔状态；旧调用不传时按启用处理。
+   * syncState 仅用于体面地区分“待同步 / 设备有网关无 / 设备无网关有”。
+   */
+  upsertUser(id, name, enabled = true, syncState = undefined) {
+    if (!validUser(id) || Number(id) > this.lastId || !userName(name) ||
+        (enabled !== null && typeof enabled !== "boolean")) throw new Error("用户数据无效");
     const existing = this.findUser(id);
     if (existing) {
       existing.name = name;
+      existing.enabled = enabled;
+      if (syncState === undefined) delete existing.syncState;
+      else existing.syncState = syncState;
       this.save("users");
       return existing;
     }
-    const user = { id: Number(id), name, createdAt: Date.now() };
+    const user = { id: Number(id), name, enabled, createdAt: Date.now() };
+    if (syncState) user.syncState = syncState;
     this.users.push(user);
     this.users.sort((a, b) => a.id - b.id);
     this.save("users");
     return user;
+  }
+
+  renameUser(id, name) {
+    const u = this.findUser(id);
+    if (!u || !userName(name)) return null;
+    u.name = name;
+    this.save("users");
+    return u;
+  }
+
+  setUserEnabled(id, enabled) {
+    const u = this.findUser(id);
+    if (!u || typeof enabled !== "boolean") return null;
+    u.enabled = enabled;
+    this.save("users");
+    return u;
+  }
+
+  /**
+   * 设备 LIST/NEXT 全量核对后更新本地投影：
+   * - 已知人员：以设备为准更新 name/enabled；
+   * - 设备新出现：登记为 device-only（不因此重建发号高水位）；
+   * - 本地有设备无：保留记录并标 missing，供页面显示待同步，绝不静默删除历史。
+   */
+  applyDeviceRoster(deviceUsers) {
+    const seen = new Set();
+    for (const du of deviceUsers ?? []) {
+      if (!validUser(du.id) || !userName(du.name) || typeof du.enabled !== "boolean") continue;
+      seen.add(String(du.id));
+      const existing = this.findUser(du.id);
+      if (existing) {
+        existing.name = du.name;
+        existing.enabled = du.enabled;
+        delete existing.syncState;
+      } else {
+        this.users.push({ id: Number(du.id), name: du.name, enabled: du.enabled, createdAt: null, syncState: "device-only" });
+      }
+    }
+    for (const u of this.users) {
+      if (!seen.has(String(u.id)) && !u.syncState) u.syncState = "missing";
+    }
+    this.users.sort((a, b) => a.id - b.id);
+    this.rosterConflict = this.users.some(u => u.id > this.lastId);
+    this.save("users");
+    return { total: this.users.length, conflict: this.rosterConflict };
   }
 
   removeUser(id) {

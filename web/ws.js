@@ -35,11 +35,11 @@ function writeStoredSession(session) {
 /** 写操作超时意味着结果未知，页面不得自动重放。 */
 const WRITE_CMDS = new Set([
   "UNLOCK", "SETPW", "SETAPW", "CARDADD", "CARDBIND", "CARDDEL", "CARDCLR",
-  "FPADD", "FPDEL", "FPCLR", "FPBIND", "TEMPPW",
+  "FPADD", "FPDEL", "FPCLR", "FPBIND", "PINBIND", "TEMPPW",
 ]);
 function isWrite(cmd, args = []) {
   const c = String(cmd ?? "").toUpperCase();
-  if (c === "USER") return args[0] === "ADD" || args[0] === "DEL";
+  if (c === "USER") return ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0]);
   if (c === "MODE") return args.length > 1;
   if (c === "TEMPPW") return args[0] !== "LIST" && !(args.length === 1 && /^\d+$/.test(String(args[0])));
   return WRITE_CMDS.has(c);
