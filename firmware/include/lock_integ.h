@@ -167,7 +167,7 @@ typedef struct
  * 返回 0=业务已初始化；-1=lock_integ 尚未完成初始化（调用方不得把未就绪当就绪）。 */
 typedef struct
 {
-    uint8_t  state;          /* lock_auth_state（0..8） */
+    uint8_t  state;          /* 协议状态码（docs/04 §4.1）：0 待机/4 已开锁/5 验证失败/8 本地锁定（由 lock_auth 枚举映射） */
     uint16_t cards;          /* 已登记卡数 */
     uint16_t fps;            /* 已登记指纹数 */
     uint32_t pin_bound_user; /* 普通 PIN 归属用户，0=未绑定 */

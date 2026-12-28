@@ -1978,7 +1978,15 @@ int lock_integ_net_snapshot(lock_integ_net_snapshot_t *out)
     {
         return -1; /* 业务尚未初始化或凭据加载失败：不得当作就绪 */
     }
-    out->state = (uint8_t)lock_auth_state(&s_auth);
+    /* 协议状态码（docs/04 §4.1 0..8）≠ lock_auth 内部枚举（0 待机/1 已开锁/2 拒绝/3 锁定），
+     * 必须在此映射后再经 port_stat 进入 STAT，否则网关/页面会把锁定误显示为“验证指纹”。 */
+    switch (lock_auth_state(&s_auth))
+    {
+        case LOCK_AUTH_STATE_UNLOCKED: out->state = 4u; break; /* 已开锁 */
+        case LOCK_AUTH_STATE_DENIED:   out->state = 5u; break; /* 验证失败 */
+        case LOCK_AUTH_STATE_LOCKOUT:  out->state = 8u; break; /* 本地锁定 */
+        default:                       out->state = 0u; break; /* 待机 */
+    }
     out->cards = lock_access_card_count(&s_access);
     out->fps = lock_access_fp_count(&s_access);
     out->pin_bound_user = lock_access_pin_bound_user(&s_access);
