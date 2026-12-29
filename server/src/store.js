@@ -180,9 +180,9 @@ export class Store {
   async commitCursor(deviceId, eventId) {
     const next = { deviceId: String(deviceId ?? "unknown"), eventId: Number(eventId) };
     if (!Number.isSafeInteger(next.eventId) || next.eventId < 0) return false;
-    this._cursor = next;
     try {
       await writeJsonAtomic(this.cursorFile, next);
+      this._cursor = next;
       return true;
     } catch (err) {
       log.error("STORE", `写入 sync-cursor.json 失败：${err.message}`);

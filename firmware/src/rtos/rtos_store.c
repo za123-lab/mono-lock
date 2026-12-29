@@ -34,6 +34,7 @@
 #include <string.h>
 #include "rtos_admin.h"
 #include "lock_integ.h"
+#include "lock_event_log.h"
 #include "lock_store_w25q.h"
 #include "bus_spi.h"
 #include "bsp_spi1.h"
@@ -115,6 +116,16 @@ static const lock_store_w25q_io_t s_board_io =
     NULL
 };
 
+static lock_event_log_t s_log;
+static int load_events(lock_event_window_t *w)
+{
+    return lock_event_log_open(&s_log, &s_board_io, w);
+}
+static int save_event(const lock_event_t *e)
+{
+    return lock_event_log_append(&s_log, e);
+}
+
 static void store_report_line(int rc, uint8_t injected)
 {
     char line[40];
@@ -187,6 +198,7 @@ int rtos_store_board_boot(void)
         if (s_board_store_rc == LOCK_STORE_W25Q_OK)
         {
             lock_integ_set_access_store(&s_board_store);
+            lock_integ_set_event_log(load_events, save_event);
             s_board_store_injected = 1u;
         }
     }

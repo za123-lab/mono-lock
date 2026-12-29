@@ -46,6 +46,8 @@ uint16_t lock_integ_last_finger_page(void);
 /* 最近一次认证归属人员（02 lock_access 按卡/指纹页查询；0=未绑定）。只读观测。 */
 uint32_t lock_integ_last_person(void);
 #include "lock_event_window.h"
+void lock_integ_set_event_log(int (*load)(lock_event_window_t *),
+                              int (*append)(const lock_event_t *));
 
 /* 05 事件窗口当前保留条数（观测用，验证认证事件已记录）。 */
 uint32_t lock_integ_event_count(void);

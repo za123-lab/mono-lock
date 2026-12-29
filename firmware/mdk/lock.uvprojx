@@ -468,6 +468,7 @@
             <File><FileName>lock_pin_bridge.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_pin_bridge.c</FilePath></File>
             <File><FileName>lock_alert_port.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_alert_port.c</FilePath></File>
             <File><FileName>lock_event_window.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_event_window.c</FilePath></File>
+            <File><FileName>lock_event_log.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_event_log.c</FilePath></File>
             <File><FileName>lock_store_frame.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_store_frame.c</FilePath></File>
             <File><FileName>lock_store_w25q.c</FileName><FileType>1</FileType><FilePath>..\src\app\lock_store_w25q.c</FilePath></File>
             <File><FileName>rtos_admin.c</FileName><FileType>1</FileType><FilePath>..\src\rtos\rtos_admin.c</FilePath></File>

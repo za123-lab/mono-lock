@@ -73,6 +73,14 @@ static lock_pin_policy_t   s_pin;
 static lock_pin_bridge_t   s_bridge;
 static lock_alert_port_t   s_alert;
 static lock_event_window_t s_evwin;
+static int (*s_log_load)(lock_event_window_t *);
+static int (*s_log_append)(const lock_event_t *);
+void lock_integ_set_event_log(int (*load)(lock_event_window_t *),
+                              int (*append)(const lock_event_t *))
+{
+    s_log_load = load;
+    s_log_append = append;
+}
 static uint64_t            s_door_long_active_id;  /* 当前门久开 active 事件号（recovered 引用；0=无） */
 
 static uint32_t            s_last_person;         /* 最近认证归属人员（0=未绑定） */
@@ -297,6 +305,8 @@ static void integ_report_event_write_err(char mch)
  * - 写失败异常处理：unlock 通知已入队成功时不回滚 s_auth（避免门已动作而状态倒退），
  *   改为累加 g_integ_ev_err 并输出脱敏行 `EVW m=<m> err=1`，不静默吞掉丢事件。
  */
+static void integ_persist_event_high_water(void);
+
 static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
                                    uint32_t person, uint32_t cred_ref,
                                    uint8_t result, const uint8_t *uid,
@@ -335,28 +345,7 @@ static uint64_t integ_record_event(uint8_t ev_method, char mch, uint32_t now,
         return ev_id;
     }
 
-    /* 事件号高水位经 02 持久层保存（与接收端 event_cursor 语义不同，不可混用）。
-     * 仅 store_ready 时落盘；分区未确认（partition_confirmed=0）不注入 store → 不写 Flash，
-     * 此时事件号持久化待验证。落盘失败不回滚窗口/事件，仅回滚 RAM 高水位并计数，
-     * 旧快照保留旧高水位。 */
-    if (lock_integ_store_ready() != 0)
-    {
-        lock_event_window_state_t st;
-        uint64_t old_last;
-        uint64_t old_ev;
-
-        lock_event_window_export_state(&s_evwin, &st);
-        lock_access_event_high_water_get(&s_access, &old_last, &old_ev);
-        if (lock_access_event_high_water_set(&s_access, st.last_id, st.evicted_through) != LOCK_ACCESS_OK)
-        {
-            g_integ_ev_persist_err++;
-        }
-        else if (lock_access_flush(&s_access) != LOCK_ACCESS_OK)
-        {
-            (void)lock_access_event_high_water_set(&s_access, old_last, old_ev);
-            g_integ_ev_persist_err++;
-        }
-    }
+    integ_persist_event_high_water();
     return ev_id;
 }
 
@@ -375,6 +364,14 @@ static void integ_persist_event_high_water(void)
     {
         g_integ_ev_persist_err++;
         return;
+    }
+    /* Verified entries carry their own sequence. Do not erase the
+     * credential sector for each punch. On error save at least the ID. */
+    if (s_log_append != NULL && s_evwin.count != 0u)
+    {
+        uint32_t pos = (s_evwin.first + s_evwin.count - 1u) % LOCK_EVENT_WINDOW_CAPACITY;
+        if (s_log_append(&s_evwin.entries[pos]) == 0) { return; }
+        g_integ_ev_persist_err++;
     }
     if (lock_access_flush(&s_access) != LOCK_ACCESS_OK)
     {
@@ -1836,6 +1833,20 @@ static void integ_init(uint32_t now)
             evst.last_id = 0u;
             evst.evicted_through = 0u;
             (void)lock_event_window_restore_state(&s_evwin, &evst);
+        }
+    }
+
+    if (s_access_ok != 0u && s_log_load != NULL)
+    {
+        if (s_log_load(&s_evwin) != 0)
+        {
+            g_integ_ev_persist_err++;
+            s_access_ok = 0u; /* Never allocate IDs from an unverified journal. */
+        }
+        else
+        {
+            (void)lock_access_event_high_water_set(&s_access, s_evwin.last_id,
+                                                   s_evwin.evicted_through);
         }
     }
 

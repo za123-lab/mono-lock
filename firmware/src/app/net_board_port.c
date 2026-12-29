@@ -111,6 +111,7 @@ static uint32_t s_last_error;
 /* ---- v0.5.0 P1 手机配网（wifi_setup）状态 ---- */
 static wifi_setup_t s_ws;
 static uint8_t      s_ws_ready;        /* 1=热点凭据/RNG 有效，配网可用 */
+static uint32_t s_next_cfg_read;
 static uint8_t      s_link_ok;         /* 1=当前基线 net_link 配置已成功启动 */
 #if (NET_PROV_STORE_CONFIRMED != 0)
 static char         s_gw_host[64];     /* 有 24C02 记录时承接网关地址（s_link_cfg 指向它） */
@@ -1337,6 +1338,18 @@ void net_board_port_loop(uint32_t now_ms)
             lock_integ_set_clock(sec, 1u);
         }
         return;
+    }
+
+    /* Cold boot may leave the EEPROM bus busy. Retry only outside the
+     * provisioning window. Never invent a default gateway or rewrite it. */
+    if (s_link_ok == 0u && (int32_t)(now_ms - s_next_cfg_read) >= 0)
+    {
+        s_next_cfg_read = now_ms + 5000u;
+        if (port_load_store_link() != 0 &&
+            net_link_start(&s_link_cfg, &s_link_tls) == 0)
+        {
+            s_link_ok = 1u;
+        }
     }
 
     /* 1) 01 独占的 USART3/ESP 状态机泵（唯一所有者）。 */

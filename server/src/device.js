@@ -35,6 +35,8 @@ export class DeviceLink extends EventEmitter {
     this.stat = {state:0,cards:null,fps:null,at:0};
     /** 已提交的设备事件游标（持久优先，见 index.js）；事件号严格递增。 */
     this.cursor = cfg.cursor ?? 0;
+    this._writes = Promise.resolve();
+    this._savedCursor = this.cursor;
     // ── SYNC 回放上下文（docs/42 §3.B.1，每次 SYNC 独立）──
     this.syncRemaining = null;   // 本轮还需接收的快照帧数（null=非回放）
     this.syncLastSeq = 0;        // 本轮已接收的最大回放号（判严格递增/批内重复）
@@ -193,6 +195,7 @@ export class DeviceLink extends EventEmitter {
     }, this.cfg.timeSyncMs);
   }
 
+  get synced() { return this.syncDone && this.calibrated === true && !this.syncError; }
   get ready() { return this.handshaken && this.syncDone && this.calibrated === true; }
 
   /** 兼容既有字段名：lastEvent 即已提交游标（sim-sync 等既有消费者仍读取它）。 */
@@ -218,7 +221,7 @@ export class DeviceLink extends EventEmitter {
       fps: this.stat.fps,
       admin: Date.now() - this.adminSessionAt < this.cfg.sessionMs,
       adminAt: this.adminSessionAt,
-      synced: this.syncDone,
+      synced: this.synced,
       syncError: this.syncError,
       // 缺口诊断（docs/42 §3.C）：失败起点与时间；未知显示 null。recovering=空窗口等待新事件。
       conflict: (this.lastConflictAfter != null || this.lastConflictAt != null)
@@ -246,7 +249,14 @@ export class DeviceLink extends EventEmitter {
         this.socket.write(encode(seq,"reply","HELLO",[String(Math.floor(Date.now()/1000))]));
         this.emit("hello",this.info);
         this.emit("state",this.state());
-        this._requestSync();
+        // Wait for the prior connection's writes. Never skip an uncommitted
+        // replay tail when a link drops between frames.
+        const generation = this.connGen;
+        this._writes.then(() => {
+          if (generation !== this.connGen || !this.handshaken) return;
+          this.cursor = this._savedCursor;
+          this._requestSync();
+        });
       } else if (kind === "event") {
         this.lastSeen = Date.now();
         if (this.syncRemaining !== null) {
@@ -278,7 +288,11 @@ export class DeviceLink extends EventEmitter {
           this._commitAndReady();
           continue;
         }
-        this._persistCursor(); // 普通增量异步推进持久游标；失败仅告警不阻断接收
+        const generation = this.connGen;
+        this._saveThrough(seq).then(error => {
+          if (!error || generation !== this.connGen || !this.handshaken) return;
+          this._abortSync(error);
+        });
       } else if (kind === "reply" || kind === "error") {
         const i = this.pending.findIndex(p => p.seq === seq && p.cmd === cmd);
         if (i < 0) continue;
@@ -418,9 +432,20 @@ export class DeviceLink extends EventEmitter {
   }
 
   /** 提交持久游标；缺省 store 视为成功。 */
-  async _persistCursor() {
-    if (!this.store?.commitCursor) return true;
-    return await this.store.commitCursor(this.cfg.deviceId, this.cursor);
+  // Capture the target before awaiting I/O. A later frame may already
+  // have advanced this.cursor while the records file is being written.
+  _saveThrough(target) {
+    const task = this._writes.then(async () => {
+      if (!(await this._flushBusiness())) return "STORE";
+      if (target < this._savedCursor) return null;
+      if (this.store?.commitCursor && !(await this.store.commitCursor(this.cfg.deviceId, target))) {
+        return "STORE_CURSOR";
+      }
+      this._savedCursor = target;
+      return null;
+    }).catch(() => "STORE_CURSOR");
+    this._writes = task;
+    return task;
   }
 
   /**
@@ -446,17 +471,13 @@ export class DeviceLink extends EventEmitter {
     this.syncError = null;
     this.lastConflictAfter = null;
     this.lastConflictAt = null;
-    if (!(await this._flushBusiness())) {
+    const generation = this.connGen;
+    const error = await this._saveThrough(this.cursor);
+    if (generation !== this.connGen || !this.handshaken) return;
+    if (error) {
       this.syncDone = false;
-      this.syncError = "STORE";
-      log.error("NET", "业务记录落盘失败，保持未就绪");
-      this.emit("state", this.state());
-      return;
-    }
-    if (!(await this._persistCursor())) {
-      this.syncDone = false;
-      this.syncError = "STORE_CURSOR";
-      log.error("NET", "同步游标落盘失败，保持未就绪");
+      this.syncError = error;
+      log.error("NET", "事件或同步游标保存失败，保持未就绪");
       this.emit("state", this.state());
       return;
     }
@@ -464,6 +485,7 @@ export class DeviceLink extends EventEmitter {
     this._recovering = false;
     log.info("NET", "SYNC 回放完成，发送 STAT 校准");
     const res = await this.send("STAT", [], { silent: true }).catch(() => null);
+    if (generation !== this.connGen || !this.handshaken) return;
     if (res?.ok) {
       this.calibrated = true;
       this.emit("stat", res.args);

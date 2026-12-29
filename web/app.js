@@ -499,10 +499,21 @@ function gatewayLabel() {
   return { dot: "pending", text: "网关连接中" };
 }
 
+function syncLabel() {
+  if (!gatewayOpen()) return "网关未连接";
+  const d = state.device;
+  if (!d.online) return "设备离线";
+  if (d.syncError === "CONFLICT") return "补传缺口（CONFLICT）";
+  if (d.syncError === "STORE" || d.syncError === "STORE_CURSOR") return "记录保存失败";
+  if (d.syncError) return "同步失败";
+  if (d.ready && d.synced) return "已同步";
+  return "正在同步记录";
+}
+
 function deviceLabel() {
   if (!gatewayOpen()) return { dot: state.conn === "connecting" ? "pending" : "0", text: "设备状态未知" };
   if (!state.device.online) return { dot: "0", text: "设备离线" };
-  if (!state.device.ready) return { dot: "pending", text: "设备握手中" };
+  if (!state.device.ready) return { dot: "pending", text: syncLabel() };
   return { dot: "1", text: "设备在线" };
 }
 
@@ -559,7 +570,7 @@ function gateStatus() {
   if (!state.device.ready && state.device.syncError === "CONFLICT") {
     return { dot: "0", tone: "danger", text: "事件补传缺口（CONFLICT），暂不可登录" };
   }
-  if (!state.device.ready) return { dot: "pending", tone: "warn", text: "门锁握手中，稍候可登录…" };
+  if (!state.device.ready) return { dot: "pending", tone: "warn", text: syncLabel() + "，暂不可登录" };
   return { dot: "1", tone: "ok", text: "设备在线，可登录" };
 }
 
@@ -1056,7 +1067,7 @@ function currentWord() {
   if (!state.device.ready && state.device.syncError === "CONFLICT") {
     return { word: "待核对", sub: "事件补传缺口（CONFLICT）" + conflictSuffix() + "。", state: "denied", tone: "danger", dot: "0" };
   }
-  if (!state.device.ready) return { word: "握手中", sub: "设备正在握手 / 同步事件 / 校准状态……", state: "busy", tone: "warn", dot: "pending" };
+  if (!state.device.ready) return { word: syncLabel(), sub: "记录同步、设备校准完成后可操作", state: "busy", tone: "warn", dot: "pending" };
   switch (state.device.state) {
     case 1: return { word: "输入密码", sub: "门锁正在等待用户输入密码。", state: "busy", tone: "warn", dot: "pending" };
     case 2: return { word: "等待刷卡", sub: "门锁正在等待用户刷卡 / 录卡。", state: "busy", tone: "warn", dot: "pending" };
@@ -1088,7 +1099,7 @@ function renderCover() {
   // 门名旁只标「门锁是否在线」；状态词由上方大字承担，不重复成胶囊
   els.statePillDot.dataset.on = dv.dot;
   els.statePillText.textContent =
-    state.conn === "closed" ? "连接断开" : state.conn !== "open" ? "连接中" : !state.device.online ? "离线" : !state.device.ready ? "握手中" : "在线";
+    state.conn === "closed" ? "连接断开" : state.conn !== "open" ? "连接中" : !state.device.online ? "离线" : !state.device.ready ? syncLabel() : "在线";
   els.statePill.dataset.tone = dv.dot === "1" ? "ok" : dv.dot === "0" ? "danger" : "pending";
 
   els.factGateway.textContent = gw.text;
@@ -1103,12 +1114,12 @@ function renderCover() {
     ? state.device.online && state.device.ready
       ? { dot: dev.dot === "pending" ? "pending" : "1", text: STATE_TEXT[state.device.state] ?? "状态未知" }
       : state.device.online
-        ? { dot: "pending", text: "设备握手中" }
+        ? { dot: "pending", text: syncLabel() }
         : { dot: "0", text: "设备离线" }
     : state.conn === "closed"
       ? { dot: "0", text: "网关已断开" }
       : state.authed
-        ? { dot: "pending", text: "设备握手中" }
+        ? { dot: "pending", text: syncLabel() }
         : { dot: "pending", text: "会话未确认" };
   els.tocDot.dataset.on = side.dot;
   els.tocState.textContent = side.text;
@@ -1130,7 +1141,7 @@ function renderCover() {
     else if (state.conn === "connecting") { show = true; text = "正在连接网关……"; }
     else if (!state.device.online) { show = true; text = "设备离线"; }
     else if (!state.device.ready && state.device.syncError === "CONFLICT") { show = true; text = "事件补传缺口（CONFLICT）" + conflictSuffix(); }
-    else if (!state.device.ready) { show = true; text = "设备握手中……"; }
+    else if (!state.device.ready) { show = true; text = syncLabel(); }
     else if (state.reauth || !state.authed) {
       show = true;
       kind = "auth";
@@ -1169,7 +1180,7 @@ function renderCover() {
   } else if (!state.device.online) {
     hint = "门锁离线，暂不能远程开锁。";
   } else if (!state.device.ready) {
-    hint = "门锁握手中，暂不能远程开锁。";
+    hint = syncLabel() + "，暂不能远程开锁。";
   }
   els.unlockHint.textContent = hint;
   els.unlockHint.hidden = !hint;
@@ -1384,7 +1395,7 @@ function liveIssues() {
       if (!state.device.ready && state.device.syncError === "CONFLICT") {
         list.push({ tone: "danger", title: "事件补传缺口（CONFLICT）", desc: "核对来源后从 0 重拉保留窗口（不清历史），当前不就绪" + conflictSuffix() + "。", icon: "alert" });
       } else if (!state.device.ready) {
-        list.push({ tone: "warn", title: "设备尚未就绪", desc: "正在握手 / 同步事件 / 校准状态。", icon: "loader" });
+        list.push({ tone: "warn", title: "设备尚未就绪", desc: syncLabel(), icon: "loader" });
       }
       if (state.device.state === 8) {
         list.push({ tone: "danger", title: "门锁处于失败锁定", desc: "连续验证失败 5 次后进入 60 秒锁定，期间正确凭证也会被拒绝。", icon: "lock" });
@@ -2371,7 +2382,7 @@ function renderTemps() {
 
 /* ── 系统设置与日志 ───────────────────────────────────────────────────── */
 function renderSettings() {
-  const sync = state.conn !== "open" ? "网关未连接" : !state.device.online ? "设备离线" : state.device.ready ? "已同步" : state.device.syncError === "CONFLICT" ? "补传缺口（CONFLICT）" : "同步中";
+  const sync = syncLabel();
   const left = sessionLeftSeconds();
   const info = [
     ["设备型号", "GEC-M4（联网电子锁）", false],

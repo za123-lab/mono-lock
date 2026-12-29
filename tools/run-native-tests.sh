@@ -242,6 +242,11 @@ bash "${ROOT}/tools/run-lock_event_persist.sh"
 echo "[native] running 4-module joint smoke ..."
 bash "${ROOT}/tools/run-lock-joint.sh"
 
+"${CC}" "${CFLAGS[@]}" -DLOCK_INTEG "${ROOT}/firmware/test/host/test_event_log.c" \
+  "${ROOT}/firmware/src/app/lock_event_log.c" "${ROOT}/firmware/src/app/lock_event_window.c" \
+  "${ROOT}/firmware/src/app/lock_store_frame.c" -o "${BUILD_DIR}/test_event_log${EXE_SUFFIX}"
+"${BUILD_DIR}/test_event_log${EXE_SUFFIX}"
+
 echo "[native] all host tests passed"
 # P0 固件命令行模拟器 SIM-1：真实 lock_integ 编排 + BSP 替身，跑 S1~S9 回归。
 echo "[native] running SIM-1 lock simulator (S1~S10) ..."

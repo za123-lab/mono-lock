@@ -19,6 +19,7 @@
 
 static I2C_HandleTypeDef s_hi2c1;
 static int s_i2c1_inited = 0;
+static int s_recover_read;
 
 volatile uint32_t g_bsp_i2c1_nack_count = 0u;
 volatile uint32_t g_bsp_i2c1_timeout_count = 0u;
@@ -178,6 +179,7 @@ static int bsp_i2c1_bus_read(void *ctx, uint8_t mem_addr, uint8_t *data, uint16_
     status = HAL_I2C_Mem_Read(hi2c, BSP_I2C1_24C02_ADDR8, (uint16_t)mem_addr,
                               I2C_MEMADD_SIZE_8BIT, data, len, BSP_I2C1_TIMEOUT_MS);
     error_code = hi2c->ErrorCode;
+    if (status != HAL_OK) { s_recover_read = 1; }
     return bsp_i2c1_map_io(status, error_code);
 }
 
@@ -188,11 +190,55 @@ static const at24c02_bus_t s_i2c1_bus =
     bsp_i2c1_delay_ms
 };
 
+/* Only on a failed read, before the next configuration load, with the
+ * Net task owning the bus. Release a slave left mid-byte on power loss.
+ * Open drain only. Never clock a held-low SCL or issue an EEPROM write. */
+static int recover_config_bus(void)
+{
+    GPIO_InitTypeDef pins = {0};
+    const uint16_t scl = PIN_I2C1_SCL_MASK, sda = PIN_I2C1_SDA_MASK;
+    unsigned i;
+    __HAL_RCC_I2C1_FORCE_RESET();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+    HAL_GPIO_WritePin(GPIOB, scl | sda, GPIO_PIN_SET);
+    pins.Pin = scl | sda;
+    pins.Mode = GPIO_MODE_OUTPUT_OD;
+    pins.Pull = GPIO_PULLUP;
+    pins.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &pins);
+    bsp_i2c1_delay_ms(NULL, 1u);
+    for (i=0u; i<9u && HAL_GPIO_ReadPin(GPIOB,sda)==GPIO_PIN_RESET; ++i)
+    {
+        if (HAL_GPIO_ReadPin(GPIOB,scl)==GPIO_PIN_RESET) { return -1; }
+        HAL_GPIO_WritePin(GPIOB,scl,GPIO_PIN_RESET);
+        bsp_i2c1_delay_ms(NULL, 1u);
+        HAL_GPIO_WritePin(GPIOB,scl,GPIO_PIN_SET);
+        bsp_i2c1_delay_ms(NULL, 1u);
+    }
+    if (HAL_GPIO_ReadPin(GPIOB,scl)==GPIO_PIN_RESET ||
+        HAL_GPIO_ReadPin(GPIOB,sda)==GPIO_PIN_RESET) { return -1; }
+    /* STOP after the last clock. */
+    HAL_GPIO_WritePin(GPIOB,scl,GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB,sda,GPIO_PIN_RESET);
+    bsp_i2c1_delay_ms(NULL, 1u);
+    HAL_GPIO_WritePin(GPIOB,scl,GPIO_PIN_SET);
+    bsp_i2c1_delay_ms(NULL, 1u);
+    HAL_GPIO_WritePin(GPIOB,sda,GPIO_PIN_SET);
+    bsp_i2c1_delay_ms(NULL, 1u);
+    return 0;
+}
+
 int bsp_i2c1_init(void)
 {
     GPIO_InitTypeDef gpio;
     HAL_StatusTypeDef status;
 
+    if (s_recover_read != 0)
+    {
+        s_i2c1_inited = 0;
+        if (recover_config_bus() != 0) { return -1; }
+        s_recover_read = 0;
+    }
     if (s_i2c1_inited != 0)
     {
         return 0;
