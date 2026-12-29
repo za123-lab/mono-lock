@@ -1,3 +1,4 @@
+import { profileError, slotsLeft } from "../../web/roster.mjs";
 import { dateKey, describeDay, ruleFor, validDay, validRule } from "./attendance.js";
 import { WS_PATH, adminPassword, pack, unpack } from "../../web/contract.mjs";
 // 浏览器 ↔ 服务端：WebSocket JSON 消息（协议 v6 §7）。
@@ -610,6 +611,8 @@ export class BrowserHub {
     try {
       if (Object.hasOwn(msg, "args") || !Number.isSafeInteger(id) || id < 1) throw new TypeError();
       args = unpack("request", cmd, msg.payload, true);
+      if (Object.hasOwn(msg, "profile") &&
+          (cmd !== "USER" || args[0] !== "ADD" || profileError(msg.profile))) throw new TypeError();
     } catch {
       return this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "PARAM" });
     }
@@ -646,7 +649,7 @@ export class BrowserHub {
   }
 
   /** 执行已通过结构与授权检查的指令（写操作已在串行队列内）。 */
-  async _runCmd(ws, _msg, { id, cmd, args, t0, prelogin }) {
+  async _runCmd(ws, msg, { id, cmd, args, t0, prelogin }) {
     // 人员写操作必须先完成名册核对；旧固件 USER 15 显示“固件未支持”，绝不本地假成功。
     if (cmd === "USER" && ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0])) {
       const capErr = await this._peopleCapabilityError();
@@ -673,6 +676,14 @@ export class BrowserHub {
     if (cmd === "USER" && args[0] === "ADD") {
       if (args.length !== 2 || !userName(args[1])) {
         return this._send(ws, { type: "reply", id, ok: false, code: 7, msg: "仅需提供有效姓名" });
+      }
+      if (!this._isSessionValid(ws)) return this._staleReply(ws, id);
+      const number = msg.profile?.number;
+      if (number && this.store.users.some(u => u.profile?.number === number)) {
+        return this._send(ws, { type: "reply", id, ok: false, code: 10, msg: "学号/工号已存在" });
+      }
+      if (!slotsLeft(this.store.users)) {
+        return this._send(ws, { type: "reply", id, ok: false, code: 13, msg: "人员已满" });
       }
       const session = ws.session;
       try {
@@ -725,7 +736,7 @@ export class BrowserHub {
       }
       if (cmd === "STAT") this.protocol.applyStat(res.args);
       if (cmd === "USER" && ["ADD", "DEL", "RENAME", "SET_ENABLED"].includes(args[0])) {
-        const saved = await this._syncUserResult(args);
+        const saved = await this._syncUserResult(args, msg.profile);
         if (!saved) {
           if (op) this.store.finishOperation(op.id, { state: "unknown" });
           return this._send(ws, {
@@ -792,10 +803,10 @@ export class BrowserHub {
   }
 
   /** USER 子操作成功后同步服务端缓存，并把最新用户列表推给已授权页面。 */
-  async _syncUserResult(args) {
+  async _syncUserResult(args, profile) {
     const sub = args[0];
     if (sub === "ADD") {
-      this.store.upsertUser(args[1], args[2], true);
+      this.store.upsertUser(args[1], args[2], true, undefined, profile);
     } else if (sub === "DEL") {
       this.store.removeUser(args[1]);
       if (this.store.labels.users) delete this.store.labels.users[args[1]];

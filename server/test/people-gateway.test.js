@@ -254,3 +254,34 @@ test("人员写操作未登录被拒绝，解绑只接受显式 null", async () 
     c.ws.close();
   });
 });
+
+test("名单导入：网关串行去重、拒绝错误字段，设备只收到姓名与编号", async () => {
+  await withServer({}, async ({ wsUrl, dataDir }) => {
+    const { c, cmd } = await loggedInPeopleSession(wsUrl);
+    const profile = { number: "001", department: "一班" };
+    const add = (id, extra) => c.send({ type: "cmd", id, cmd: "USER", args: ["ADD", "李四"], profile: extra });
+    const reply = id => c.waitFor(m => m.type === "reply" && m.id === id);
+    add(101, { ...profile, number: 1 });
+    add(102, { ...profile, userId: 9 });
+    assert.equal((await reply(101)).code, 7);
+    assert.equal((await reply(102)).code, 7);
+    add(103, profile);
+    add(104, profile);
+    assert.equal((await reply(103)).userId, 1);
+    assert.equal((await reply(104)).code, 10);
+    add(105, { ...profile, number: "002" });
+    assert.equal((await reply(105)).userId, 2);
+    assert.deepEqual((await cmd("USER", ["NEXT"])).payload, { userId: 1, name: "李四", enabled: true });
+    const saved = JSON.parse(await fs.readFile(path.join(dataDir, "users.json"), "utf8"));
+    assert.deepEqual(saved[0].profile, profile);
+    assert.equal(saved.length, 2);
+    for (let i = 3; i <= 32; i++) {
+      add(200 + i, { ...profile, number: String(i) });
+      assert.equal((await reply(200 + i)).userId, i);
+    }
+    add(233, { ...profile, number: "33" });
+    assert.equal((await reply(233)).code, 13);
+    assert.deepEqual((await cmd("USER", ["LIST"])).payload, { value: "32" });
+    c.ws.close();
+  });
+});

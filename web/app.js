@@ -1,3 +1,4 @@
+import { mountRoster } from "./roster-ui.mjs";
 import { adminPassword, lockPinValid, LOCK_PIN_DEFAULT_LEN } from "./contract.mjs";
 // 上位机前端（06A · v0.5 视觉升级）：状态 → 重渲染章节（02 §3.3），网络层只有 ws.js 一个出口。
 // 数据只来自网关/设备的真实回报；缺失显示“待获取 / 暂不可用”，禁止伪造结果。
@@ -347,6 +348,7 @@ function confirmModal({ title, message, confirmText = "确认", cancelText = "�
 
 /* ── 会话与登录 ────────────────────────────────────────────────────────── */
 function clearSensitiveState() {
+  roster.reset();
   unmountDoorAlerts?.();
   unmountDoorAlerts = null;
   doors = { loaded: false, active: null };
@@ -1860,13 +1862,14 @@ function renderPeopleStatus() {
 }
 
 function renderUsers() {
+  roster.update();
   renderPeopleStatus();
   const q = state.userSearch.trim().toLowerCase();
   const all = state.users;
   const filtered = q
     ? all.filter((u) => {
         const label = state.labels.users?.[String(u.id)] || "";
-        return `${u.id} ${u.name} ${label}`.toLowerCase().includes(q);
+        return `${u.id} ${u.name} ${label} ${u.profile?.number ?? ""} ${u.profile?.department ?? ""}`.toLowerCase().includes(q);
       })
     : all;
   els.usersCount.textContent = state.usersLoaded && state.people.status === "ready" ? `${all.length} 人` : "—";
@@ -1913,6 +1916,7 @@ function renderUsers() {
         <span class="person__initial" aria-hidden="true">${initial}</span>
         <span class="person__id">
           <span class="person__name">${escapeHtml(u.name)}</span>
+          ${u.profile ? `<span class="person__meta">${escapeHtml([u.profile.number, u.profile.department].filter(Boolean).join(" · "))}</span>` : ""}
           <span class="person__meta">#${escapeHtml(u.id)} · <span class="person__state" data-state="${tone}">${escapeHtml(status)}</span>${label ? ` · ${escapeHtml(label)}` : ""}</span>
         </span>
         <span class="person__count">${creds.length ? `${creds.length} 项` : "—"}</span>
@@ -3566,6 +3570,10 @@ function boot() {
   link.connect();
 }
 
+const roster = mountRoster({
+  state, link, peopleReady, validPersonName, userStatusText, toast, refreshUsers,
+  epoch: () => sessionEpoch,
+});
 boot();
 
 

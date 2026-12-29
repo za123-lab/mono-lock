@@ -192,9 +192,9 @@ export class Link {
    * @param {number} timeoutMs 默认 10 秒，覆盖只读查询 3 秒 × 3 次的重试预算
    * @returns {Promise<{ok:boolean, args?:string[], userId?:number, code?:number, msg?:string, unknown?:boolean}>}
    */
-  async cmd(cmd, args = [], timeoutMs = 10000) {
+  async cmd(cmd, args = [], timeoutMs = 10000, profile) {
     const write = isWrite(cmd, args);
-    const res = await this._request({ type: "cmd", cmd, args }, timeoutMs);
+    const res = await this._request({ type: "cmd", cmd, args, profile }, timeoutMs);
     if (res.ok) res.args = unpack("reply", cmd, res.payload);
     if (!res.ok && res.code === 9 && write) {
       return { ...res, unknown: true, msg: UNKNOWN_MSG };
@@ -275,7 +275,7 @@ export class Link {
         }
       }, timeoutMs);
       this.pending.set(id, { resolve, timer, write: isWrite(msg.cmd, msg.args) });
-      this.ws.send(JSON.stringify({ type: "cmd", cmd: msg.cmd, payload, id }));
+      this.ws.send(JSON.stringify({ type: "cmd", cmd: msg.cmd, payload, id, profile: msg.profile }));
     });
   }
 }

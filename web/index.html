@@ -398,6 +398,29 @@
             </header>
             <p class="scope people-status" id="people-status">正在核对设备人员名册…</p>
 
+            <div class="roster-actions">
+              <button class="btn btn--primary btn--sm" id="roster-open" disabled>批量导入</button>
+              <button class="btn btn--quiet btn--sm" id="roster-export" disabled>导出名单</button>
+              <button class="btn btn--quiet btn--sm" id="roster-template">下载模板</button>
+            </div>
+            <dialog id="roster-dialog" aria-labelledby="roster-title">
+              <h3 id="roster-title">批量导入人员</h3>
+              <p class="scope">首张表 · 姓名必填，学号/工号与班级/部门选填。仅新增启用人员，不导入凭据、备注或状态。</p>
+              <input id="roster-file" type="file" accept=".xlsx,.csv" aria-label="选择 XLSX 或 UTF-8 CSV 名单" />
+              <p id="roster-summary" role="status"></p>
+              <progress id="roster-progress" hidden aria-label="导入进度"></progress>
+              <div class="roster-preview" hidden>
+                <table>
+                  <thead><tr><th>导入</th><th>行</th><th>姓名</th><th>学号/工号</th><th>班级/部门</th><th>结果</th></tr></thead>
+                  <tbody id="roster-body"></tbody>
+                </table>
+              </div>
+              <div class="roster-actions">
+                <button class="btn btn--quiet btn--sm" id="roster-close">取消</button>
+                <button class="btn btn--quiet btn--sm" id="roster-report" hidden>下载未导入明细</button>
+                <button class="btn btn--primary btn--sm" id="roster-start" disabled>确认导入</button>
+              </div>
+            </dialog>
             <div class="split" id="users-split">
               <div class="split__list">
                 <form class="addline" id="form-user">
@@ -411,7 +434,7 @@
                 <label class="search">
                   <span class="sr-only">搜索人员</span>
                   <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7" /><path d="m20.2 20.2-3.6-3.6" /></svg>
-                  <input id="user-search" type="search" placeholder="搜索姓名 / 编号 / 备注" autocomplete="off" />
+                  <input id="user-search" type="search" placeholder="姓名 / 编号 / 学号 / 班级 / 备注" autocomplete="off" />
                 </label>
 
                 <div class="roster" id="users-list"></div>

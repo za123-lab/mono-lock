@@ -1,3 +1,4 @@
+import { profileError } from "../../web/roster.mjs";
 import { dateKey, validDay, validRule, isPunch } from "./attendance.js";
 // 数据持久化：data/*.json（01 §7.1、02 §3.3）。
 // 写文件一律「临时文件 + rename」，避免进程被杀时留下半截 JSON。
@@ -118,7 +119,7 @@ export class Store {
     }
     if (!Number.isInteger(this.lastId) || this.lastId < 0 || this.lastId > MAX_USER_ID ||
         !Array.isArray(users) || users.some(u => !Number.isInteger(u.id) || !validUser(u.id) ||
-          !userName(u.name) ||
+          !userName(u.name) || (u.profile !== undefined && profileError(u.profile)) ||
           (u.enabled !== undefined && u.enabled !== null && typeof u.enabled !== "boolean")) ||
         new Set(users.map(u => u.id)).size !== users.length) {
       throw new Error("用户表或发号序列无效");
@@ -418,7 +419,7 @@ export class Store {
    * 新建或更新人员。enabled 为设备确认的布尔状态；旧调用不传时按启用处理。
    * syncState 仅用于体面地区分“待同步 / 设备有网关无 / 设备无网关有”。
    */
-  upsertUser(id, name, enabled = true, syncState = undefined) {
+  upsertUser(id, name, enabled = true, syncState = undefined, profile = undefined) {
     if (!validUser(id) || Number(id) > this.lastId || !userName(name) ||
         (enabled !== null && typeof enabled !== "boolean")) throw new Error("用户数据无效");
     const existing = this.findUser(id);
@@ -431,6 +432,7 @@ export class Store {
       return existing;
     }
     const user = { id: Number(id), name, enabled, createdAt: Date.now() };
+    if (profile) user.profile = profile;
     if (syncState) user.syncState = syncState;
     this.users.push(user);
     this.users.sort((a, b) => a.id - b.id);

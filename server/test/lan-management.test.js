@@ -196,6 +196,10 @@ test("局域网 HTTPS/WSS：白名单、精确来源、权限隔离、双端一�
     assert.match(home.body, /门序 MONO/);
     assert.match(String(home.headers["content-security-policy"]), /default-src 'none'/);
     assert.equal(home.headers["x-content-type-options"], "nosniff");
+    for (const module of ["/roster.mjs", "/roster-ui.mjs", "/xlsx.mjs"]) {
+      assert.equal((await httpsRequest(lanPort, cert, module)).status, 200, module);
+    }
+    assert.equal((await httpsRequest(lanPort, cert, "/node_modules/@e965/xlsx/package.json")).status, 404);
     assert.equal((await httpsRequest(lanPort, cert, "/sim/index.html")).status, 404);
     assert.equal((await httpsRequest(lanPort, cert, "/server/package.json")).status, 404);
     assert.ok([403, 404].includes((await httpsRequest(lanPort, cert, "/%2e%2e/server/package.json")).status));

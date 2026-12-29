@@ -3432,3 +3432,44 @@ details[open] > .filter__summary::before {
 @media(max-width:400px) {
   #att-current { order: 3; width: 100%; }
 }
+
+.roster-actions { display:flex; flex-wrap:wrap; gap:8px; margin-block:16px; }
+#roster-dialog {
+  background:var(--paper); color:var(--ink); border:1px solid var(--line);
+  border-radius:var(--radius); width:min(740px,94vw); max-height:90dvh;
+  padding:var(--pad-x-sm); margin:auto; font-size:var(--type-sm);
+}
+#roster-dialog::backdrop { background:rgb(27 29 28 / 50%); }
+#roster-dialog .scope, #roster-summary { margin-block:12px; line-height:1.6; }
+#roster-dialog .roster-actions { justify-content:flex-end; margin-bottom:0; }
+#roster-file { max-width:100%; }
+#roster-file::file-selector-button {
+  background:var(--paper-2); color:var(--ink); padding:8px 12px; margin-right:12px;
+  border:1px solid var(--line-2); border-radius:var(--radius-sm); cursor:pointer;
+}
+#roster-progress { width:100%; accent-color:var(--ok); }
+.roster-preview { max-height:38dvh; overflow:auto; }
+.roster-preview table { width:100%; border-collapse:collapse; text-align:left; }
+.roster-preview th { position:sticky; top:0; background:var(--paper-2); white-space:nowrap; }
+.roster-preview :is(th,td) { padding:10px 8px; border-bottom:1px solid var(--line); }
+.roster-preview td { overflow-wrap:anywhere; min-width:5em; }
+.roster-preview td:nth-child(-n+2) { min-width:3em; }
+.roster-preview td:last-child { min-width:8em; }
+.roster-preview input { accent-color:var(--ink); width:16px; height:16px; }
+.roster-preview .problem { color:var(--danger-ink); }
+
+@media (max-width: 620px) {
+  .roster-preview table, .roster-preview tbody { display:block; }
+  .roster-preview thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .roster-preview tr {
+    display:grid; grid-template-columns:var(--tap) 1fr 1fr;
+    align-items:center; border-top:1px solid var(--line); padding-block:8px;
+  }
+  .roster-preview tr td:nth-child(n) { min-width:0; padding:3px; border:0; }
+  .roster-preview td:first-child { grid-row:1 / span 3; text-align:center; }
+  .roster-preview td:nth-child(2) { color:var(--ink-3); grid-column:3; grid-row:1; text-align:right; }
+  .roster-preview td:nth-child(2)::before { content:"行 "; }
+  .roster-preview td:nth-child(3) { grid-column:2; grid-row:1; font-weight:600; }
+  .roster-preview td:nth-child(4), .roster-preview td:nth-child(5) { color:var(--ink-2); }
+  .roster-preview td:last-child { grid-column:2 / -1; font-size:var(--type-xs); }
+}

@@ -34,6 +34,9 @@ export const LAN_STATIC_ALLOW = new Set([
   "/ui.js",
   "/controls.js",
   "/contract.mjs",
+  "/roster.mjs",
+  "/roster-ui.mjs",
+  "/xlsx.mjs",
   "/door-alert.mjs",
 ]);
 
@@ -109,7 +112,9 @@ export function createStaticHandler(cfg, { lan = false } = {}) {
     if (!MIME[ext]) return send(res, 404, MIME[".txt"], "not found", security);
 
     try {
-      const body = await fs.readFile(target);
+      // Only expose the browser module, never the dependency directory.
+      const body = await fs.readFile(rel === "/xlsx.mjs"
+        ? new URL(import.meta.resolve("@e965/xlsx/xlsx.mjs")) : target);
       res.writeHead(200, {
         ...COMMON_HEADERS,
         ...security,
