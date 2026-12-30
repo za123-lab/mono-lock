@@ -1122,8 +1122,10 @@ static void scenario_s12_admin_management(void)
     chk("S12-3 改密前旧密码 123456 可开锁", s.unlock_notify == before + 1u);
     s12_wait_idle(5200u);
 
+    chk("S12-3 共享密码拒绝绑定人员",
+        lock_integ_admin_pin_set(SESS, "012345", 5001u) == (int)LOCK_ACCESS_ERR_CONFLICT);
     chk("S12-3 授权改密为 012345（前导零）成功",
-        lock_integ_admin_pin_set(SESS, "012345", 5001u) == 0);
+        lock_integ_admin_pin_set(SESS, "012345", 0u) == 0);
     chk("S12-3 改密日志不含 PIN 明码",
         (sim_uart_log_contains("012345") == 0) && (sim_uart_log_contains("123456") == 0));
     chk("S12-3 改密结果行脱敏 MG op=1 rc=0", sim_uart_log_contains("MG op=1 rc=0") != 0);
@@ -1139,14 +1141,14 @@ static void scenario_s12_admin_management(void)
     type_pin_hash("012345");
     sim_flush_events();
     sim_snapshot(&s);
-    chk("S12-3 改密后新密码 012345 生效且归属 5001",
-        (s.unlock_notify == before + 1u) && (lock_integ_last_person() == 5001u));
+    chk("S12-3 改密后新密码 012345 生效且无人员归属",
+        (s.unlock_notify == before + 1u) && (lock_integ_last_person() == 0u));
     s12_wait_idle(5200u);
 
     /* 写盘失败：新码不生效、旧码保持（内存回滚）。 */
     sim_store_fail_writes(1);
     chk("S12-3 改密写盘失败返回 ERR_STORE",
-        lock_integ_admin_pin_set(SESS, "999999", 5001u) == (int)LOCK_ACCESS_ERR_STORE);
+        lock_integ_admin_pin_set(SESS, "999999", 0u) == (int)LOCK_ACCESS_ERR_STORE);
     sim_store_fail_writes(0);
     type_pin_hash("999999");
     sim_flush_events();
@@ -1169,8 +1171,8 @@ static void scenario_s12_admin_management(void)
     type_pin_hash("012345");
     sim_flush_events();
     sim_snapshot(&s);
-    chk("S12-3 重启后新密码生效且归属保留",
-        (s.unlock_notify == 1u) && (lock_integ_last_person() == 5001u));
+    chk("S12-3 重启后新密码生效且仍无人员归属",
+        (s.unlock_notify == 1u) && (lock_integ_last_person() == 0u));
     s12_wait_idle(5200u);
 
     /* 4. 从读卡器登记一张卡：登记期间不触发开锁；成功后可认证；重复/取消/超时/写失败不报成功。 */

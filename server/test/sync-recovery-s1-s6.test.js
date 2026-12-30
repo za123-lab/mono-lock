@@ -126,20 +126,20 @@ test("S2 同源超窗：G=42 保留 50..55，回放 6 条就绪并持久续传�
 test("S3 重复回放：SYNC(0) 回 40..45 已提交至 42，仅新增 3 条且考勤不重复", async () => {
   const ts0 = Date.now() - 10_000;
   const pre = [40, 41, 42].map((id) => ({
-    ts: ts0, deviceId: DEV, eventId: id, kind: "UNLOCK", method: "P", id: null,
+    ts: ts0, deviceId: DEV, eventId: id, kind: "UNLOCK", method: "F", id: "5",
     user: "1", result: "ok", source: "event", timeStatus: "ok",
   }));
   const env = await makeEnv({ cursor: 42, records: pre, tag: "s3" });
-  let markCount = 0;
-  const realMark = env.store.markAttendance.bind(env.store);
-  env.store.markAttendance = (...a) => { markCount += 1; return realMark(...a); };
+  const punchIds = [];
+  const recordPunch = env.store.recordPunch.bind(env.store);
+  env.store.recordPunch = (rec) => { punchIds.push(rec.eventId); return recordPunch(rec); };
   const fake = connectFake(env.tcpPort, {
     onSync: (sock, f, after) => {
       if (after === 0) {
         sock.write(encode(f.seq, "reply", "SYNC", ["6"]));
         for (const id of [40, 41, 42, 43, 44, 45]) {
           const ts = id <= 42 ? ts0 : ts0 + id; // 40..42 与预置内容一致
-          sock.write(evt(id, "UNLOCK", ["P", "1"], ts));
+          sock.write(evt(id, "UNLOCK", ["F", "5", "1"], ts));
         }
       } else sock.write(encode(f.seq, "error", "SYNC", ["10"]));
     },
@@ -151,7 +151,8 @@ test("S3 重复回放：SYNC(0) 回 40..45 已提交至 42，仅新增 3 条且�
     const ids = env.store.records.map((r) => r.eventId).sort((a, b) => a - b);
     assert.deepEqual(ids, [40, 41, 42, 43, 44, 45], "重复帧去重后仅新增 43/44/45");
     assert.equal(env.store.records.length, 6);
-    assert.equal(markCount, 3, "已提交的 40/41/42 不重复计考勤，仅新增 3 条计入");
+    assert.deepEqual(punchIds, [43, 44, 45], "只处理新增指纹事件的考勤");
+    assert.equal(env.out.filter((m) => m.type === "attendanceChanged").length, 3);
   } finally { fake.sock.destroy(); await env.cleanup(); }
 });
 
