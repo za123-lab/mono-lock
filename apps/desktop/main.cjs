@@ -1,4 +1,4 @@
-const { utilityProcess, app, BrowserWindow, Tray, Menu, ipcMain, dialog } = require("electron");
+const { utilityProcess, app, BrowserWindow, WebContentsView, Tray, Menu, ipcMain, dialog } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -14,45 +14,79 @@ const ips = () => Object.values(os.networkInterfaces()).flat().filter(i =>
   !i.internal && i.family === "IPv4" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)
 ).map(i=>i.address);
 
+let inPanel = false;
 function show() {
-  const w = panel || setup;
-  if (!w) return;
-  if(w.isMinimized()) w.restore();
-  w.show();
-  w.focus();
+  if (!setup) return;
+  if (setup.isMinimized()) setup.restore();
+  setup.show();
+  setup.focus();
+}
+function settingsPage() {
+  inPanel = false;
+  panel?.setVisible(false);
+  setup.webContents.send("section",false);
+  show();
+}
+function destroyPanel() {
+  if (!panel) return;
+  const previous = panel;
+  panel = null;
+  inPanel = false;
+  setup.contentView.removeChildView(previous);
+  previous.webContents.close();
 }
 function lock() {
-  // Destroy the renderer so its sessionStorage cannot be restored from the tray.
-  panel?.destroy();
-  panel = null;
+  destroyPanel();
+  setup.webContents.send("section",false);
   setup.hide();
 }
-function windowFor(isSetup) {
-  const win = new BrowserWindow({
-    icon, width:isSetup?960:1360, height:isSetup?810:900, minWidth:820, minHeight:620,
-    autoHideMenuBar:false, backgroundColor:"#f5f4ef",
-    webPreferences:{sandbox:true, contextIsolation:true, nodeIntegration:false,
-      partition:isSetup?"setup":"business",
-      preload:isSetup?path.join(__dirname,"preload.cjs"):undefined}
+function resizePanel() {
+  if(!panel) return;
+  const [width,height]=setup.getContentSize();
+  panel.setBounds({x:0,y:48,width,height:Math.max(0,height-48)});
+}
+function guard(contents) {
+  contents.setWindowOpenHandler(()=>({action:"deny"}));
+  for(const name of ["will-navigate","will-redirect"]) contents.on(name,e=>e.preventDefault());
+  contents.session.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
+  contents.session.setPermissionCheckHandler(()=>false);
+}
+function createWindow() {
+  const win=new BrowserWindow({
+    icon,width:1250,height:850,minWidth:840,minHeight:620,frame:false,
+    backgroundColor:"#f5f5f2",
+    webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,
+      partition:"setup",preload:path.join(__dirname,"preload.cjs")}
   });
-  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
-  for(const name of ["will-navigate","will-redirect"]) win.webContents.on(name,e=>e.preventDefault());
-  win.webContents.session.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
-  win.webContents.session.setPermissionCheckHandler(()=>false);
-  win.on("close", e=>{ if(!quitting){ e.preventDefault(); lock(); }});
+  guard(win.webContents);
+  win.on("resize",resizePanel);
+  for(const name of ["maximize","unmaximize"])
+    win.on(name,()=>win.webContents.send("maximized",win.isMaximized()));
+  win.on("close", e=>{if(!quitting){e.preventDefault();lock();}});
   return win;
 }
 function open() {
   if(!running) return;
   if(!panel) {
-    panel = windowFor(false);
-    panel.on("closed",()=>{panel=null;});
-    panel.loadURL("http://127.0.0.1:"+config.web+"/").catch(()=>setup.show());
-    panel.webContents.on("page-title-updated",e=>e.preventDefault());
-    panel.setTitle("门序 MONO · "+(config.mode==="mock"?"演示门锁":"实板管理"));
+    const view = new WebContentsView({webPreferences:{
+      sandbox:true,contextIsolation:true,nodeIntegration:false,partition:"business"
+    }});
+    guard(view.webContents);
+    panel=view;
+    setup.contentView.addChildView(view);
+    resizePanel();
+    view.webContents.loadURL("http://127.0.0.1:"+config.web+"/").catch(()=>{
+      if(panel!==view) return;
+      destroyPanel();
+      error="管理台加载失败，请检查网关后重试";
+      settingsPage();
+    });
   }
-  setup.hide();
+  panel.setVisible(true);
+  inPanel=true;
+  setup.webContents.send("section",true);
   show();
+  panel.webContents.focus();
 }
 function handle(name, callback) {
   ipcMain.handle(name,(e,arg)=>{
@@ -93,9 +127,8 @@ async function start(input) {
       if(code && child.expected && !error) error="网关未正常关闭，请核对数据";
       running=false;
       url=qr="";
-      panel?.destroy();
-      panel=null;
-      if(!quitting){ setup.reload(); setup.show(); }
+      destroyPanel();
+      if(!quitting){ setup.reload(); show(); }
     });
     await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error("网关启动超时")),15000);
@@ -125,16 +158,20 @@ function shutdown() {
   return new Promise(resolve=>{
     const timeout=setTimeout(()=>{
       error="网关关闭超时，请核对记录与同步状态";
-      dialog.showErrorBox("门序 MONO",error);
+      if(quitting) dialog.showErrorBox("门序 MONO",error);
       child.kill();
     },10000);
     child.once("exit",()=>{ clearTimeout(timeout); resolve(); });
     child.postMessage({stop:true});
   });
 }
-async function confirmStop(exit) {
+async function confirmStop(exit,confirmed=false) {
   if(quitting) return;
-  if(worker && dialog.showMessageBoxSync({type:"question",message:"停止网关将断开手机。请先核对未完成操作，避免重复授权。",buttons:["取消","停止网关"],defaultId:0,cancelId:0})!==1) return;
+  if(worker && !confirmed) {
+    settingsPage();
+    setup.webContents.send("confirm-stop",exit);
+    return;
+  }
   quitting=exit;
   await shutdown();
   if(exit) app.quit();
@@ -148,10 +185,15 @@ else {
       try { config=JSON.parse(fs.readFileSync(settings,"utf8")); }
       catch { error="无法读取上次配置，请重新填写"; }
     }
-    setup=windowFor(true);
-    handle("state",()=>({config,ips:ips(),running,error,url,qr}));
+    setup=createWindow();
+    handle("state",()=>({config,ips:ips(),running,error,url,qr,inPanel}));
     handle("choose",async()=> (await dialog.showOpenDialog(setup,{properties:["openFile"]})).filePaths[0]);
     handle("start",start);
+    handle("min",()=>setup.minimize());
+    handle("max",()=>setup.isMaximized()?setup.unmaximize():setup.maximize());
+    handle("hide",lock);
+    handle("switch",()=>inPanel?settingsPage():open());
+    handle("confirm",exit=>confirmStop(exit===true,true));
     handle("stop",()=>confirmStop(false));
     handle("quit",()=>confirmStop(true));
     handle("open",open);
@@ -160,9 +202,9 @@ else {
     tray.setToolTip("门序 MONO");
     tray.on("double-click",show);
     const items=[{label:"管理台",click:()=>running?open():show()},
-      {label:"网关设置与二维码",click:()=>{setup.show();setup.focus();}},
+      {label:"网关设置与二维码",click:()=>{settingsPage();}},
       {label:"锁定并隐藏",click:lock},{label:"退出",click:()=>confirmStop(true)}];
     tray.setContextMenu(Menu.buildFromTemplate(items));
-    Menu.setApplicationMenu(Menu.buildFromTemplate([{label:"门序",submenu:items}]));
+    Menu.setApplicationMenu(null);
   });
 }

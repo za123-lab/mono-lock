@@ -3447,7 +3447,12 @@ details[open] > .filter__summary::before {
   background:var(--paper-2); color:var(--ink); padding:8px 12px; margin-right:12px;
   border:1px solid var(--line-2); border-radius:var(--radius-sm); cursor:pointer;
 }
-#roster-progress { width:100%; accent-color:var(--ok); }
+#roster-progress { width:100%; height:5px; appearance:none; border:0; background:var(--paper-3); border-radius:var(--radius-sm); overflow:hidden; }
+#roster-progress::-webkit-progress-bar { background:var(--paper-3); }
+#roster-progress::-webkit-progress-value { background:var(--ink); }
+#roster-progress::-moz-progress-bar { background:var(--ink); }
+#att-rule-form .picker__trigger { min-height:var(--tap); }
+#att-rule-form .picker { min-width:0; }
 .roster-preview { max-height:38dvh; overflow:auto; }
 .roster-preview table { width:100%; border-collapse:collapse; text-align:left; }
 .roster-preview th { position:sticky; top:0; background:var(--paper-2); white-space:nowrap; }

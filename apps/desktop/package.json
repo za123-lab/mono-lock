@@ -2,7 +2,7 @@
   "name": "mono-lock",
   "productName": "门序 MONO",
   "private": true,
-  "version": "1.1.0-dev.1",
+  "version": "1.1.0-dev.2",
   "description": "门序智能门锁管理台",
   "author": "门序",
   "main": "main.cjs",

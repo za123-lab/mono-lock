@@ -21,12 +21,13 @@ function listen(port=0) {
   const ports=[tcp.address().port,conflict.address().port];
   tcp.close();
   try {
-    await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=()=>1;});
+
     const page=await app.firstWindow();
     page.setDefaultTimeout(10000);
     page.on("pageerror",err=>console.error(err.message));
     await page.locator('[name=tcp]').fill(String(ports[0]));
     await page.locator('[name=web]').fill(String(ports[1]));
+    if(process.env.MONO_PREVIEW) await page.screenshot({path:path.join(process.env.MONO_PREVIEW,"setup.png")});
     const start=async()=>{
       await page.locator("[name=password]").fill(pass);
       await page.locator("#start").click();
@@ -36,22 +37,50 @@ function listen(port=0) {
     conflict.close();
     console.log("PASS conflict");
     await start();
-    const panel=await app.waitForEvent("window",{timeout:16000}).catch(()=>app.windows()[1]);
-    assert(panel,"missing panel");
-    await panel.locator("#login-pwd").fill(pass);
-    await panel.locator("#login-btn").click({timeout:12000});
-    await panel.locator("#gate").waitFor({state:"hidden",timeout:10000});
+    const business=code=>app.evaluate(({webContents},source)=>{
+      const w=webContents.getAllWebContents().find(w=>w.getURL().startsWith("http://127.0.0.1:"));
+      return w?.executeJavaScript(source);
+    },code);
+    async function waitFor(expression){
+      for(let i=0;i<100;i++){
+        if(await business(expression)) return;
+        await page.waitForTimeout(150);
+      }
+      throw Error("管理台初始化或登录超时");
+    }
+    await waitFor('document.querySelector("#login-btn")?.disabled===false');
+    await business('document.querySelector("#login-pwd").value='+JSON.stringify(pass)+'; document.querySelector("#login-btn").click()');
+    await waitFor('document.querySelector("#gate")?.hidden');
+    await page.locator("#gateway").click();
+    await page.locator("#open").click();
+    assert(await business('document.querySelector("#gate").hidden'));
+    console.log("PASS switch while authenticated");
+    assert.equal(await business('document.querySelectorAll("#att-rule-form .picker__trigger").length'),4);
+    const timeTest=await business(`(() => {
+      const input=document.querySelector("#att-rule-form input[type=time]");
+      input.value="08:35";
+      input.disabled=false;
+      input._pickerSync();
+      input.parentElement.querySelector("button").click();
+      document.querySelector(".cal__step-btn").click();
+      document.querySelector(".cal__link--primary").click();
+      return input.value;
+    })()`);
+    assert.equal(timeTest,"09:35");
+    console.log("PASS time picker");
     for(const asset of ["xlsx.mjs","roster.mjs","api/health"])
       assert((await fetch("http://127.0.0.1:"+ports[1]+"/"+asset)).ok);
     assert(!fs.readFileSync(path.join(dir,"gateway.json"),"utf8").includes(pass));
     console.log("PASS mock login, assets, config");
-    await page.evaluate(()=>window.mono.stop());
+    await page.locator("#gateway").click();
+    await page.locator("#stop").click();
+    await page.locator("#accept").click();
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("已停止"));
     for(const port of ports) (await listen(port)).close();
     console.log("PASS shutdown");
   } finally {
     conflict.close();
     for(const w of app.windows()) console.log(w.url(),(await w.locator("body").innerText({timeout:1500}).catch(()=>"")).slice(0,160));
-    await app.close();
+    await app.evaluate(({app})=>app.exit(0)).catch(()=>{});
   }
 })().catch(e=>{console.error(e);process.exitCode=1;});

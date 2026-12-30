@@ -247,7 +247,12 @@ function parseValue(raw, withTime) {
  */
 export function enhanceDate(input) {
   if (!input || input.dataset.picker === "1") return;
-  const withTime = input.type === "datetime-local";
+  const timeOnly = input.type === "time";
+  const withTime = timeOnly || input.type === "datetime-local";
+  const read = () => timeOnly
+    ? (/^([01]\d|2[0-3]):[0-5]\d$/.test(input.value) ? new Date("2000-01-01T"+input.value) : null)
+    : parseValue(input.value, withTime);
+  const prompt = timeOnly ? "选择时间" : "选择日期";
   if (!withTime && input.type !== "date") return;
   input.dataset.picker = "1";
 
@@ -264,7 +269,7 @@ export function enhanceDate(input) {
 
   const nativeType = input.type;
   input.classList.add("picker__native");
-  input.type = "text";
+  if (!timeOnly) input.type = "text";
   input.tabIndex = -1;
   input.setAttribute("aria-hidden", "true");
   input.after(wrap);
@@ -272,19 +277,19 @@ export function enhanceDate(input) {
 
   const fmt = (d) => (withTime ? `${ymd(d)} ${hm(d)}` : ymd(d));
   const syncLabel = () => {
-    const d = parseValue(input.value, withTime);
-    label.textContent = d ? fmt(d) : "选择日期";
+    const d = read();
+    label.textContent = d ? (timeOnly ? hm(d) : fmt(d)) : prompt;
     label.classList.toggle("picker__label--placeholder", !d);
     trigger.disabled = input.disabled;
     trigger.setAttribute("aria-invalid", input.getAttribute("aria-invalid") ?? "false");
     if (!trigger.getAttribute("aria-label")) {
       const lbl = input.closest("label")?.querySelector(".field__label")?.textContent?.trim();
-      trigger.setAttribute("aria-label", lbl || "选择日期");
+      trigger.setAttribute("aria-label", lbl || prompt);
     }
   };
 
   const write = (d, { close = false } = {}) => {
-    input.value = withTime ? `${ymd(d)}T${hm(d)}` : ymd(d);
+    input.value = timeOnly ? hm(d) : withTime ? `${ymd(d)}T${hm(d)}` : ymd(d);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
     syncLabel();
@@ -299,16 +304,16 @@ export function enhanceDate(input) {
     closeLayer();
     syncLabel();
 
-    const base = parseValue(input.value, withTime) ?? new Date();
+    const base = read() ?? new Date();
     let view = new Date(base.getFullYear(), base.getMonth(), 1);
-    let cursor = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    let cursor = new Date(base);
     let hour = base.getHours();
     let minute = base.getMinutes();
 
     const layer = document.createElement("div");
     layer.className = "picker__layer picker__layer--date";
     layer.setAttribute("role", "dialog");
-    layer.setAttribute("aria-label", "选择日期");
+    layer.setAttribute("aria-label", prompt);
 
     const head = document.createElement("div");
     head.className = "cal__head";
@@ -369,7 +374,7 @@ export function enhanceDate(input) {
       paint();
     });
 
-    layer.append(head, week, grid);
+    if (!timeOnly) layer.append(head, week, grid);
 
     let timeRow = null;
     if (withTime) {
@@ -440,10 +445,26 @@ export function enhanceDate(input) {
     okBtn.className = "cal__link cal__link--primary";
     okBtn.textContent = "确定";
     okBtn.addEventListener("click", () => write(cursor, { close: true }));
-    foot.append(todayBtn, okBtn);
+    if (!timeOnly) foot.append(todayBtn);
+    foot.append(okBtn);
     layer.append(foot);
 
     const onKey = (ev) => {
+      if (timeOnly && ev.target !== layer) return;
+      if (timeOnly && ev.key.startsWith("Arrow")) {
+        const delta = { ArrowLeft: -60, ArrowRight: 60, ArrowUp: 1, ArrowDown: -1 }[ev.key];
+        if (delta) {
+          cursor.setMinutes(cursor.getMinutes()+delta);
+          hour=cursor.getHours();
+          minute=cursor.getMinutes();
+          const values=timeRow.querySelectorAll(".cal__time-val");
+          values[0].textContent=pad2(hour);
+          values[1].textContent=pad2(minute);
+          write(cursor);
+          ev.preventDefault();
+        }
+        return;
+      }
       const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[ev.key];
       if (step) {
         cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + step, hour, minute);
@@ -460,7 +481,7 @@ export function enhanceDate(input) {
     };
     layer.addEventListener("keydown", onKey);
 
-    paint();
+    if (!timeOnly) paint();
     placeLayer(trigger, layer, { matchWidth: false });
     trigger.setAttribute("aria-expanded", "true");
     input._pickerOpen = true;
@@ -514,7 +535,7 @@ export function enhanceDate(input) {
 /** 给 root 下所有尚未增强的原生下拉与日期控件套上自制外观。 */
 export function enhanceControls(root = document) {
   for (const sel of root.querySelectorAll("select:not([data-picker])")) enhanceSelect(sel);
-  for (const inp of root.querySelectorAll('input[type="date"]:not([data-picker]), input[type="datetime-local"]:not([data-picker])')) {
+  for (const inp of root.querySelectorAll('input[type="date"]:not([data-picker]), input[type="datetime-local"]:not([data-picker]), input[type="time"]:not([data-picker])')) {
     enhanceDate(inp);
   }
 }
