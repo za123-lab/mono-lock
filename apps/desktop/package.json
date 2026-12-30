@@ -1,0 +1,78 @@
+{
+  "name": "mono-lock",
+  "productName": "门序 MONO",
+  "private": true,
+  "version": "1.1.0-dev.1",
+  "description": "门序智能门锁管理台",
+  "author": "门序",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:dir": "electron-builder --win dir --x64",
+    "dist:win": "node build.cjs",
+    "smoke": "node smoke.cjs"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "electron": "43.3.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1"
+  },
+  "build": {
+    "appId": "cn.edu.hbua.mono.lock",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "setup.*",
+      "mono.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "../../server",
+        "to": "server",
+        "filter": [
+          "src/**/*",
+          "package.json"
+        ]
+      },
+      {
+        "from": "../../web",
+        "to": "web",
+        "filter": [
+          "*.html",
+          "*.mjs",
+          "*.js",
+          "*.css",
+          "assets/**/*",
+          "sim/**/*"
+        ]
+      },
+      {
+        "from": "worker.cjs",
+        "to": "worker.cjs"
+      },
+      {
+        "from": "../../server/node_modules/ws",
+        "to": "server/node_modules/ws"
+      },
+      {
+        "from": "../../server/node_modules/@e965/xlsx",
+        "to": "server/node_modules/@e965/xlsx"
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "icon": "mono.ico",
+      "executableName": "MonoLock"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Mono-Setup-${version}.exe"
+    },
+    "compression": "store"
+  }
+}

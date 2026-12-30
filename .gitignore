@@ -49,3 +49,9 @@ npm-debug.log*
 Thumbs.db
 desktop.ini
 ~$*
+apps/desktop/dist/
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/local.properties
+*.jks
+*.keystore

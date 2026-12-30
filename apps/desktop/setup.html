@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data: 'self'; object-src 'none'">
+<title>门序 MONO · 网关</title><link rel="stylesheet" href="setup.css"></head>
+<body><header><b>门序 <small>MONO</small></b><span id="status">正在准备</span></header>
+<main><section><h1>连接门锁</h1><p>选择运行模式，启动后在管理台登录。</p>
+<form id="form"><fieldset id="inputs" disabled>
+<div class="tabs"><label><input type="radio" name="mode" value="mock" checked> 演示门锁</label><label><input type="radio" name="mode" value="real"> 连接实板</label></div>
+<label id="mock">演示管理员口令<input name="password" type="password" autocomplete="off" minlength="15" maxlength="64" placeholder="本次登录使用，15～64 个字符"></label>
+<div id="real" hidden><label>设备 ID<input name="LOCK_ID"></label><label>设备证书 SHA-256 指纹<input name="LOCK_SHA256"></label></div>
+<div class="row"><label>设备端口<input name="tcp" type="number" value="4001"></label><label>本机管理端口<input name="web" type="number" value="8080"></label></div>
+<label><input name="lan" type="checkbox"> 允许同一局域网的手机访问</label>
+<div id="mobile" hidden><div class="row"><label>电脑 IPv4<select name="ip"></select></label><label>HTTPS 端口<input name="port" value="8443" type="number"></label></div></div>
+</fieldset>
+<div id="error" role="alert"></div><button id="start" disabled>启动网关并打开管理台　→</button>
+</form><div id="actions" hidden><button id="open">返回管理台</button><button id="stop" class="minor">停止网关并修改配置</button></div></section>
+<aside><div class="mark">M<span>●</span></div><h2>手机连接</h2><p id="address">默认仅限本机管理。启用手机访问需要与所选 IP 匹配的 HTTPS 证书。</p><img id="qr" hidden alt="手机管理入口"><hr><p>关闭窗口后网关会在托盘运行。退出程序将断开所有客户端。</p><button id="quit" class="minor">退出程序</button></aside></main>
+<script src="setup.js"></script></body></html>
