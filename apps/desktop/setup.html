@@ -14,16 +14,23 @@
  </nav>
 </header>
 <main>
- <div class="heading"><div><div class="kicker">GATEWAY</div><h1>网关设置</h1></div><span id="status" role="status">正在准备</span></div>
+ <div class="heading"><div><span id="entry" class="kicker">GATEWAY</span><h1>网关设置</h1></div><span id="status" role="status">正在准备</span></div>
  <div class="layout"><section>
  <form id="form" novalidate><fieldset id="inputs" disabled>
- <div class="tabs"><label><input type="radio" name="mode" value="mock" checked>演示门锁</label><label><input type="radio" name="mode" value="real">连接实板</label></div>
- <label id="mock">演示管理员口令<input name="password" type="password" autocomplete="off" maxlength="64" placeholder="15～64 个字符，仅用于本次运行"></label>
- <div id="real" hidden><label>设备 ID<input name="LOCK_ID"></label><label>设备证书 SHA-256 指纹<input name="LOCK_SHA256"></label></div>
+ <div id="maintenance" hidden>
+  <div class="row"><b>本机维护</b><button id="done" type="button">收起</button></div>
+  <p>请先停止旧网关。首次导入会备份原实板库，再迁移到本机。已有实板库会保留。</p>
+  <button id="import" class="minor" type="button">一键导入实板配置</button>
+  <div class="tabs"><label><input type="radio" name="mode" value="real" checked>连接实板</label><label><input type="radio" name="mode" value="mock">虚拟网关</label></div>
+ </div>
+ <label id="mock" hidden>演示管理员口令<input name="password" type="password" autocomplete="off" maxlength="64" placeholder="15～64 个字符，仅用于本次运行"></label>
+ <div id="real"><label>设备 ID<input name="LOCK_ID"></label><label>设备证书 SHA-256 指纹<input name="LOCK_SHA256"></label></div>
  <div class="row"><label>设备端口<input name="tcp" inputmode="numeric" maxlength="5" value="4001"></label><label>本机管理端口<input name="web" inputmode="numeric" maxlength="5" value="8080"></label></div>
  <label class="switch">允许局域网手机访问<input name="lan" type="checkbox" role="switch"></label>
  <div id="mobile" hidden><div class="row"><div class="picker">电脑 IPv4<input type="hidden" name="ip"><button type="button" id="pick" aria-expanded="false" aria-controls="addresses"></button><div id="addresses" hidden></div></div><label>HTTPS 端口<input name="port" value="8443" inputmode="numeric" maxlength="5"></label></div></div>
  </fieldset>
+ <button id="inspect" class="minor" type="button">检测端口和证书</button>
+ <div id="report" role="status"></div>
  <div id="error" role="alert"></div><button id="start" class="primary" disabled>启动网关并打开管理台<span>→</span></button>
  </form>
  <div id="actions" hidden><button id="open" class="primary">返回管理台<span>→</span></button><button id="stop" class="minor">停止网关并修改配置</button></div>

@@ -6,7 +6,11 @@ for (const [name,title] of Object.entries({LOCK_CA:"设备 CA",LOCK_CERT:"设备
   input.name = name;
   input.placeholder = "点击选择文件";
   input.readOnly = true;
-  input.onclick = async () => input.value = await mono.choose() || input.value;
+  input.onclick = async () => {
+    input.value = await mono.choose() || input.value;
+    el("report").textContent="";
+  };
+  input.onkeydown = e=>{if(e.key==="Enter"){e.preventDefault();input.click();}};
   label.append(title,input);
   el(name.startsWith("LAN") ? "mobile":"real").append(label);
 }
@@ -17,13 +21,61 @@ function sync() {
   el("mobile").hidden = !fields.lan.checked;
 }
 el("form").onchange = sync;
+el("form").oninput = ()=>el("report").textContent="";
+function maintenance(visible) {
+  if(el("inputs").disabled) return;
+  el("maintenance").hidden=!visible;
+  if(!visible) {
+    fields.mode.value="real";
+    fields.password.value="";
+    el("report").textContent="";
+    sync();
+  }
+}
+let hits=0, last=0;
+el("entry").onclick=()=>{
+  const now=Date.now();
+  hits=now-last<800?hits+1:1;
+  last=now;
+  if(hits===5){hits=0;maintenance(true);}
+};
+document.addEventListener("keydown",e=>{
+  if(e.ctrlKey && e.shiftKey && e.code==="KeyM") maintenance(true);
+});
+el("done").onclick=()=>maintenance(false);
+function data(){
+  const values=Object.fromEntries(new FormData(el("form")));
+  if(values.mode==="mock") for(const k of Object.keys(values)) if(k.startsWith("LOCK_")) delete values[k];
+  return values;
+}
+async function check(importing){
+  const values=data();
+  delete values.password;
+  el("error").textContent="";
+  el("report").textContent=importing?"正在核对实板配置与数据库…":"正在检测…";
+  el("inputs").disabled=el("start").disabled=el("inspect").disabled=true;
+  try {
+    const result=importing?await mono.importBoard():await mono.inspect(values);
+    if(result?.report && importing) {
+      fields.password.value="";
+      el("maintenance").hidden=true;
+      await refresh();
+    }
+    el("report").textContent=result?.report || "";
+    el("error").textContent=typeof result==="string"?result:"";
+  } finally {
+    el("inputs").disabled=el("start").disabled=el("inspect").disabled=false;
+  }
+}
+el("inspect").onclick=()=>check(false);
+el("import").onclick=()=>check(true);
 async function refresh() {
   const {config,ips,running,error,url,qr,inPanel} = await mono.state();
   el("addresses").replaceChildren(...ips.map(ip=>{
     const b = document.createElement("button");
     b.textContent=ip;
     b.type="button";
-    b.onclick=()=>{ chooseIP(ip); togglePicker(false); el("pick").focus(); };
+    b.onclick=()=>{ el("report").textContent=""; chooseIP(ip); togglePicker(false); el("pick").focus(); };
     return b;
   }));
   for (const [key,value] of Object.entries(config)) {
@@ -31,6 +83,8 @@ async function refresh() {
   }
   chooseIP(ips.includes(config.ip)?config.ip:ips[0] || "");
   fields.lan.checked = !!config.lan;
+  el("inspect").hidden=running;
+  if(running) el("maintenance").hidden=true;
   el("gateway").hidden=!running;
   section(inPanel);
   el("mode").textContent=running?(config.mode==="mock"?"演示门锁":"实板管理"):"网关设置";
@@ -52,12 +106,15 @@ async function refresh() {
 }
 el("form").onsubmit = async event => {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(event.target));
+  const values=data();
+  el("inspect").disabled=true;
+  el("report").textContent="";
   fields.password.value = "";
   el("inputs").disabled=true;
   el("start").disabled = true;
   el("status").textContent = "正在启动…";
-  el("error").textContent = await mono.start(data);
+  el("error").textContent = await mono.start(values);
+  el("inspect").disabled=false;
   await refresh();
 };
 for (const key of ["open","stop","quit"]) el(key).onclick = () => mono[key]();

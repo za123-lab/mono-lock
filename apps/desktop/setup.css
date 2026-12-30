@@ -40,3 +40,12 @@ input:disabled,#pick:disabled{color:#575956!important;background:var(--muted)!im
 #actions .minor{margin-top:10px}dialog{border:none;border-radius:16px;padding:28px;width:390px;color:var(--ink);background:var(--paper)}dialog::backdrop{background:#14171466}dialog p{margin:14px 0 24px}
 ::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:#cfcdc6;border-radius:8px}
 body:has(dialog[open]) header{-webkit-app-region:no-drag}#pick{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.primary span{position:absolute;right:4%;margin-right:0}.primary{position:relative}
+
+#entry{user-select:none;cursor:default}
+#maintenance{border-bottom:1px solid var(--line);margin-bottom:20px}
+#maintenance .row{justify-content:space-between}
+#maintenance p,#report{color:var(--grey);font-size:13px}
+#maintenance .tabs{margin:14px 0 20px}
+#inspect{margin:2px 0 12px}
+#report:not(:empty){margin:0 0 14px;overflow-wrap:anywhere;line-height:1.8}
+#done:hover{color:var(--ok)}

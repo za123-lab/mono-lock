@@ -28,6 +28,10 @@ function listen(port=0) {
     await page.locator('[name=tcp]').fill(String(ports[0]));
     await page.locator('[name=web]').fill(String(ports[1]));
     if(process.env.MONO_PREVIEW) await page.screenshot({path:path.join(process.env.MONO_PREVIEW,"setup.png")});
+    assert(await page.locator("#maintenance").isHidden());
+    assert(await page.locator("[name=LOCK_ID]").isVisible());
+    await page.locator("#entry").click({clickCount:5});
+    await page.locator("[value=mock]").click();
     const start=async()=>{
       await page.locator("[name=password]").fill(pass);
       await page.locator("#start").click();
@@ -70,7 +74,7 @@ function listen(port=0) {
     console.log("PASS time picker");
     for(const asset of ["xlsx.mjs","roster.mjs","api/health"])
       assert((await fetch("http://127.0.0.1:"+ports[1]+"/"+asset)).ok);
-    assert(!fs.readFileSync(path.join(dir,"gateway.json"),"utf8").includes(pass));
+    assert(!fs.existsSync(path.join(dir,"gateway.json")), "演示配置不得写入实板配置文件");
     console.log("PASS mock login, assets, config");
     await page.locator("#gateway").click();
     await page.locator("#stop").click();

@@ -5,6 +5,8 @@ const os = require("node:os");
 const {pathToFileURL} = require("node:url");
 const QR = require("qrcode");
 
+const board = require("./board.cjs");
+let busy=false, realConfig={mode:"real"};
 const icon = path.join(__dirname,"mono.ico");
 const local = pathToFileURL(path.join(__dirname,"setup.html")).href;
 const profile = app.getPath("userData");
@@ -100,6 +102,7 @@ function validate(c) {
   const ports = [c.tcp,c.web,...(c.lan?[c.port]:[])];
   if(ports.some(p=>!/^\d{1,5}$/.test(p)||+p<1||+p>65535) || new Set(ports.map(Number)).size!==ports.length)
     throw Error("端口必须在 1～65535 范围内，且不能重复");
+  if(c.lan && +c.port===443) throw Error("手机端口需显式显示，请改用 8443 或 28443");
   if(c.lan && !ips().includes(c.ip)) throw Error("请选择当前电脑的局域网 IP");
   const env={PORT_TCP:String(+c.tcp),PORT_WEB:String(+c.web),DATA_DIR:path.join(profile,c.mode==="mock"?"mock-u32":"device-u32")};
   if(c.mode==="mock") Object.assign(env,{MOCK:"1",MOCK_ADMIN_PASSWORD:c.password});
@@ -111,6 +114,49 @@ function validate(c) {
     LAN_KEY:c.LAN_KEY,LAN_CERT:c.LAN_CERT,LAN_ORIGINS:"https://"+c.ip+":"+Number(c.port)});
   return env;
 }
+function withIdentity(input) {
+  const c={...input};
+  if(c.mode==="real" && c.LOCK_CA===realConfig.LOCK_CA && realConfig.imported) c.imported=true;
+  if(c.LAN_CERT===realConfig.LAN_CERT && realConfig.phoneCA) c.phoneCA=realConfig.phoneCA;
+  return c;
+}
+async function exclusive(fn) {
+  if(worker||busy) return "请先停止网关或等待检测完成";
+  busy=true;
+  try {return await fn();}
+  catch(e){ return e.message; }
+  finally {busy=false;}
+}
+async function importBoard() {
+  const prior=realConfig.imported ? path.resolve(path.dirname(realConfig.LOCK_CA),"../../..") : null;
+  let root=board.locate(prior);
+  if(!root){
+    const result=await dialog.showOpenDialog(setup,{title:"选择含 .security 和 _scratch 的项目根目录",properties:["openDirectory"]});
+    if(result.canceled) return {cancelled:true};
+    root=result.filePaths[0];
+  }
+  const c=board.readBoard(root,ips(),path.join(process.env.LOCALAPPDATA,"MonoClassroom","app63"));
+  validate(c);
+  let report=await board.inspect(c);
+  if(c.LAN_CERT) {
+    try {
+      const phone={...c,lan:true};
+      validate(phone);
+      report=await board.inspect(phone);
+      if(realConfig.lan) c.lan="on";
+    } catch(e) {
+      if(realConfig.lan) throw e;
+      report+="。手机访问未启用："+e.message;
+    }
+  }
+  const info=board.migrate(root,profile,c.LOCK_ID);
+  fs.writeFileSync(settings,JSON.stringify(c));
+  realConfig=c;
+  config=c;
+  error="";
+  const action=info.existing?"保留已有实板库，未覆盖":"已备份并迁移原库";
+  return {report:action+" · "+info.users+" 人 · "+info.records+" 条通行记录 · 游标 "+info.cursor+"。"+report};
+}
 async function start(input) {
   if(worker) return "网关正在运行";
   error="";
@@ -118,6 +164,7 @@ async function start(input) {
   config=safe;
   try {
     const env=validate(input);
+    await board.inspect(input);
     const child=utilityProcess.fork(path.join(app.isPackaged?process.resourcesPath:__dirname,"worker.cjs"),[],
       {env:{SystemRoot:process.env.SystemRoot,TEMP:os.tmpdir(),TMP:os.tmpdir()},serviceName:"Mono Gateway"});
     worker=child;
@@ -125,6 +172,7 @@ async function start(input) {
       worker=null;
       if(!child.expected && !error) error="网关意外退出，请检查配置并重新启动";
       if(code && child.expected && !error) error="网关未正常关闭，请核对数据";
+      if(running && config.mode==="mock") config=realConfig;
       running=false;
       url=qr="";
       destroyPanel();
@@ -142,7 +190,10 @@ async function start(input) {
       qr=await QR.toDataURL(url,{width:360,margin:4});
     }
     if(worker!==child) throw Error("网关已退出");
-    fs.writeFileSync(settings,JSON.stringify(safe));
+    if(safe.mode==="real") {
+      fs.writeFileSync(settings,JSON.stringify(safe));
+      realConfig=safe;
+    }
     running=true;
     open();
   } catch(err) {
@@ -185,10 +236,18 @@ else {
       try { config=JSON.parse(fs.readFileSync(settings,"utf8")); }
       catch { error="无法读取上次配置，请重新填写"; }
     }
+    if(config.mode==="real") realConfig=config;
+    config=realConfig;
     setup=createWindow();
     handle("state",()=>({config,ips:ips(),running,error,url,qr,inPanel}));
     handle("choose",async()=> (await dialog.showOpenDialog(setup,{properties:["openFile"]})).filePaths[0]);
-    handle("start",start);
+    handle("start",data=>exclusive(()=>start(withIdentity(data))));
+    handle("importBoard",()=>exclusive(importBoard));
+    handle("inspect",data=>exclusive(async()=>{
+      const c=withIdentity(data);
+      validate(c);
+      return {report:await board.inspect(c)};
+    }));
     handle("min",()=>setup.minimize());
     handle("max",()=>setup.isMaximized()?setup.unmaximize():setup.maximize());
     handle("hide",lock);
