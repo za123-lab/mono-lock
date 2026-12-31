@@ -73,7 +73,13 @@ async function makeEnv(opts = {}) {
     );
   }
   await link.start();
-  const cleanup = async () => { link.stop(); await fs.rm(dir, { recursive: true, force: true }); };
+  const cleanup = async () => {
+    link.stop();
+    // 仿 Windows CI：等待在途保存与断线回调收尾后再删临时目录
+    await new Promise((r) => setTimeout(r, 50));
+    await store.flush().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  };
   return { tcpPort, dir, store, link, protocol, out, hub, cleanup };
 }
 

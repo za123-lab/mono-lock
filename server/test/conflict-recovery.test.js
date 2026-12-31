@@ -74,7 +74,13 @@ async function makeEnv(extra = {}) {
   };
   const msgOf = (pred) => sent.find(pred);
   const send = async (o) => hub._onMessage(ws, Buffer.from(JSON.stringify(o)));
-  const cleanup = async () => { link.stop(); await fs.rm(dir, { recursive: true, force: true }); };
+  const cleanup = async () => {
+    link.stop();
+    // 等待断线回调/在途落盘结束，避免 Windows 上目录仍被临时文件占用导致 ENOTEMPTY
+    await sleep(50);
+    await store.flush().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  };
   return { tcpPort, link, hub, store, dir, sent, ws, msgOf, send, cleanup };
 }
 

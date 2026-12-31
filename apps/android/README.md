@@ -15,4 +15,4 @@
 
 发布构建需要 MONO_KEYSTORE 指向仓库外已有签名库，别名 mono，MONO_STORE_PASSWORD 和 MONO_KEY_PASSWORD 仅经受限进程环境注入。未指定密钥时产生未签名产物。执行 apksigner verify --print-certs 后再用 adb install -r 安装，覆盖更新保持签名一致。不要自行卸载不同签名的已有应用。
 
-默认配置只使用系统 CA。课程联调构建额外指定 MONO_DEMO_RES 为仓库外的独立资源目录，仅允许放置 raw/mono_ca.pem（经核验的公开 CA）和 xml/network_security_config.xml。后者沿用源码配置，在 trust-anchors 内增加一行 `<certificates src="@raw/mono_ca"/>`。只给这套台架使用。不要把签名库、CA 私钥、HTTPS 私钥放入资源目录。电脑证书的 IP SAN 须匹配实际 IPv4。更换 IP 时重新签发服务器证书并重启电脑网关，同一 CA 下无需重装 APK。
+默认配置只使用系统 CA。联调构建额外指定 MONO_DEMO_RES 为仓库外的独立资源目录，仅允许放置 raw/mono_ca.pem（经核验的公开 CA）和 xml/network_security_config.xml。后者沿用源码配置，在 trust-anchors 内增加一行 `<certificates src="@raw/mono_ca"/>`。只给这套台架使用。不要把签名库、CA 私钥、HTTPS 私钥放入资源目录。电脑证书的 IP SAN 须匹配实际 IPv4。更换 IP 时重新签发服务器证书并重启电脑网关，同一 CA 下无需重装 APK。

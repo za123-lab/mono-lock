@@ -10,7 +10,7 @@ import { createHttpServer, createLanHttpServer } from "./http.js";
 export async function startGateway(cfg) {
   initLog(cfg);
 
-  log.info("BOOT", "二周目联网电子锁 · 服务端启动");
+  log.info("BOOT", "门序 MONO 联网智能门锁 · 服务端启动");
   log.info("BOOT", `模式 ${cfg.mock ? "mock（虚拟门锁）" : "正常（等待真板子）"}  Node ${process.version}`);
 
   const store = await new Store(cfg.dataDir, cfg).init();

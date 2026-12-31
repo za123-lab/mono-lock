@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "fixture": "仅用于隔离测试。管理员已登录，设备 ready，名册为空，100、101 从未分配，存在未绑定卡 1A2B3C4D、指纹页 3 和普通 PIN。依序执行。实板用实际编号、测试卡和测试页替换，不清库。",
+  "cases": [
+    {"case":"P01","op":"USER","payload":{"action":"ADD","userId":100,"name":"张 三"},"reply":{}},
+    {"case":"P02","op":"USER","payload":{"action":"ADD","userId":101,"name":"张 三"},"reply":{}},
+    {"case":"P03","op":"USER","payload":{"action":"LIST"},"reply":{"value":"2"}},
+    {"case":"P04","op":"USER","payload":{"userId":100},"reply":{"value":"张 三"}},
+    {"case":"P05","op":"USER","payload":{"action":"NEXT"},"reply":{"userId":100,"name":"张 三","enabled":true}},
+    {"case":"P06","op":"USER","payload":{"action":"NEXT","afterUserId":100},"reply":{"userId":101,"name":"张 三","enabled":true}},
+    {"case":"P07","op":"USER","payload":{"action":"NEXT","afterUserId":101},"reply":{}},
+    {"case":"P08","op":"USER","payload":{"action":"RENAME","userId":101,"name":"张 乙"},"reply":{}},
+    {"case":"P09","op":"CARDBIND","payload":{"uid":"1A2B3C4D","userId":100},"reply":{}},
+    {"case":"P10","op":"FPBIND","payload":{"page":3,"userId":100},"reply":{}},
+    {"case":"P11","op":"PINBIND","payload":{"userId":101},"reply":{}},
+    {"case":"P12","op":"USER","payload":{"action":"SET_ENABLED","userId":100,"enabled":false},"reply":{}},
+    {"case":"P13","op":"USER","payload":{"action":"NEXT"},"reply":{"userId":100,"name":"张 三","enabled":false}},
+    {"case":"P14","op":"USER","payload":{"action":"DEL","userId":100},"code":10},
+    {"case":"P15","op":"FPBIND","payload":{"page":3,"userId":null},"code":10},
+    {"case":"P16","op":"USER","payload":{"action":"SET_ENABLED","userId":100,"enabled":true},"reply":{}},
+    {"case":"P17","op":"FPBIND","payload":{"page":3,"userId":null},"reply":{}},
+    {"case":"P18","op":"CARDBIND","payload":{"uid":"1A2B3C4D","userId":null},"reply":{}},
+    {"case":"P19","op":"PINBIND","payload":{"userId":null},"reply":{}},
+    {"case":"P20","op":"USER","payload":{"action":"DEL","userId":100},"reply":{}},
+    {"case":"P21","op":"USER","payload":{"action":"ADD","userId":100,"name":"张 甲"},"code":10},
+    {"case":"P22","op":"USER","payload":{"action":"RENAME","userId":999,"name":"未知"},"code":13},
+    {"case":"P23","op":"USER","payload":{"userId":101},"reply":{"value":"张 乙"}}
+  ]
+}
